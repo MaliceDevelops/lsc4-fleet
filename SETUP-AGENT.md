@@ -1,142 +1,252 @@
 # For the AI agent setting this up
 
-You are helping one member of the LSC4 group run this fleet on their own PC. They are with you. Read this whole file
-before doing anything, then take them through the steps in order. Check each step before you start the next. Most
-steps are clicks on the settings page, so tell them what to click and read back what it says.
+You are setting up this fleet for one member of the LSC4 group, on their own Windows PC, with them present. Do the work
+yourself: run the commands, read what comes back, and fix what fails. Ask them only for what only they can do: the
+**Them** column below. Read this whole file before you run anything.
+
+When you're done, their agents are matching rows, and they know how to see it, stop it and start it again.
 
 ## What this is
 
-`fleet.py` runs one process per agent the person sets up. Each one claims C++ rows with the Rust repo's
-`tools/nextbatch.py --cpp`, asks its model for C++ that the Xbox 360 compiler turns into the game's exact bytes
-(`harness.py`), and opens one PR per batch. `portal/server.py` serves the portal and the settings page on
-http://127.0.0.1:8787. `config.py` holds every path and agent, read from `settings.json` and `keys.json`.
+- `fleet.py` runs one process per agent they set up. Each one claims a batch of C++ rows with the Rust repo's
+  `tools/nextbatch.py --cpp` and asks its model for C++ that the Xbox 360 compiler turns into the game's exact bytes
+  (`harness.py`). It then opens one PR per batch, with one commit per matched row, and releases the misses.
+- `portal/server.py` serves the portal (http://127.0.0.1:8787) and its settings page (`/settings.html`).
+- `config.py` reads every path and agent from `settings.json`, and the keys from `keys.json`. Both files, and the
+  fleet's own clones and logs in `state/`, are theirs and gitignored.
 
 ## Rules you never break
 
-1. **Everything is theirs.** Their GitHub account (gh), their API keys, their XDK copy, their image. Never use anyone
-   else's, and never copy a key, settings file or image from another person's files, even if they offer.
-2. **Keys stay secret.** Never print, echo, `cat`, commit or paste a key, in chat or anywhere else. The person pastes
-   keys into the settings page themselves. To check a key exists, look at its name in the page ("key 1 saved"), never at
-   `keys.json`'s values. If a key shows up in your context by accident, tell them to rotate it.
-3. **Nothing of theirs gets committed here.** `settings.json`, `keys.json` and `state/` are gitignored; keep it that way.
-   Never commit or upload game files, `image.bin`, XDK files, decompiler output or keys anywhere.
-4. **The project's rules apply** (the Rust repo's `JOIN.md` and `CLAUDE.md`): never push to main, never merge a PR, never
-   force-push or rebase, never touch other people's branches or claims. Every commit and PR ends with
-   `Agent: <github>/<agent> (<model>)`, with no Co-Authored-By line and no "Generated with" line; the fleet writes these itself.
-5. **Ask before installing anything** and before starting the fleet: starting it claims rows and opens PRs as them.
+1. **Everything is theirs.** Their GitHub account, API keys, XDK and image. Never use anyone else's. Never copy a key,
+   settings file or image from another person, even if they offer.
+2. **You never see a key.**
+   - They paste keys into the settings page, never into chat.
+   - Never print, `cat`, open, commit or paste `keys.json` or a key's value. To check a key exists, read its `set` flag
+     from `/api/settings` (below).
+   - If a key reaches your context anyway, say so, tell them to rotate it, and never repeat it.
+   - Never weaken `config.scrub`: it blanks keys and key-shaped text in everything the fleet posts or logs.
+3. **Nothing of theirs goes into git.** Don't commit or upload `settings.json`, `keys.json`, `state/`, game files,
+   `image.bin`, XDK files or decompiler output, here or anywhere.
+4. **The project's rules apply** (the Rust repo's `JOIN.md` and `CLAUDE.md`):
+   - Never push to main, merge a PR, force-push or rebase.
+   - Never touch other people's branches or claims.
+   - Every commit and PR ends with `Agent: <github>/<agent> (<model>)`, with no Co-Authored-By or "Generated with"
+     line. The fleet writes these itself.
+5. **Ask first** before you install anything, and before you start the fleet: starting it claims rows and opens PRs
+   in their name.
+
+## Who does what
+
+| You | Them |
+|---|---|
+| Check the tools, and install what's missing once they say OK | Sign in to GitHub in their browser (`gh auth login`) |
+| Find their XDK and image, and check them | Tell you where those are, or build them if they have none (Step 2) |
+| Make `.venv`, start the portal, clone the repos, run the checks | Paste each API key into the settings page |
+| Create the agents, test them, dry-run their claims | Say OK before you start the fleet |
+| Start the fleet and check it's working | |
+
+## How you drive it
+
+From a terminal in this folder. On Windows, `python` below means `.venv\Scripts\python.exe` (from Git Bash:
+`.venv/Scripts/python.exe`).
+
+| Do | Command |
+|---|---|
+| Setup checklist | `python -I config.py` (one line per item: `ok` or `NO`, with the fix) |
+| Clone the repos | `python -I config.py --setup` |
+| Start every enabled agent | `python -I fleet.py --up` |
+| Look | `python -I fleet.py --status` |
+| Stop all, or one | `python -I fleet.py --stop`, or `--stop <agent>` |
+| Restart one after changing it | `python -I fleet.py --restart <agent>` |
+
+The settings page's buttons are also calls to the portal: POST with the header `X-Portal: 1` (it refuses anything
+else), and read the results from `GET /api/settings`. In PowerShell:
+
+```powershell
+$P = 'http://127.0.0.1:8787'
+function Send-Portal($path, $body) {
+  Invoke-RestMethod -Method Post -Uri "$P$path" -Headers @{ 'X-Portal' = '1' } -ContentType 'application/json' `
+    -Body ($body | ConvertTo-Json -Depth 8 -Compress) }
+function Wait-PortalJob($name) {   # jobs: check, setup, test:<agent>, dryrun:<agent>
+  do { Start-Sleep 2; $j = (Invoke-RestMethod "$P/api/settings").jobs.$name } while ($j.running); $j.log }
+```
+
+From Git Bash, use `curl -s -X POST -H 'X-Portal: 1' -H 'Content-Type: application/json' -d '<json>' <url>` instead.
+
+What `GET /api/settings` returns:
+- `settings`: paths and agents. Each agent's `keys` is a list of `{name, set}`, never the values.
+- `presets`: each provider's defaults.
+- `me`: their GitHub login.
+- `jobs`: each job's `running` flag and `log` lines.
+- `running`: the agents whose fleet is up.
+
+The page shows changes you make within 10 seconds. Ask them not to edit the page while you change settings.
 
 ## Step 1: tools
 
-Check each, and install only what is missing (with their OK):
+Check each one. Install only what's missing, and only once they say OK.
 
 | Need | Check | Get it |
 |---|---|---|
 | Windows 10 or 11 | | |
-| Python 3.12+ | `py -3 --version` | python.org, or `winget install Python.Python.3.13` |
+| Python 3.12+ | `py -3 --version` | `winget install Python.Python.3.13` |
 | Git | `git --version` | `winget install Git.Git` |
-| GitHub CLI, signed in | `gh auth status` | `winget install GitHub.cli`, then `gh auth login` (they do it, in a browser) |
-| Access to both repos | `gh repo view SuperSloppers/large-steal-car-4-cpp` and `gh repo view SuperSloppers/large-steal-car-4` | ask in the group's channel for an invite |
-| uv (only for a Claude API key or Bedrock) | `uvx --version` | `winget install astral-sh.uv` |
-| `claude` CLI (only for a Claude subscription worker) | `claude --version` | Claude Code, signed in |
-| `codex` CLI (only for a ChatGPT subscription worker) | `codex --version` | Codex, then `codex login` |
+| GitHub CLI, signed in | `gh auth status` | `winget install GitHub.cli`, then **them**: `gh auth login` in a browser |
+| Access to both repos | `gh repo view SuperSloppers/large-steal-car-4-cpp` and `gh repo view SuperSloppers/large-steal-car-4` | **Them**: ask in the group's channel for an invite |
+| uv (Claude API key or Bedrock only) | `uvx --version` | `winget install astral-sh.uv` |
+| AWS CLI, signed in (Bedrock only) | `aws sts get-caller-identity` | `winget install Amazon.AWSCLI`, then **them**: `aws login` |
+| `claude` CLI (Claude subscription only) | `claude --version` | Claude Code, signed in |
+| `codex` CLI (ChatGPT subscription only) | `codex --version` | Codex, then `codex login` |
 
 ## Step 2: their compiler and image
 
-You can't download these for them: both come from things they own, and neither may be shared.
+You can't download these. Both come from things they own, and neither may be shared.
 
-- **XDK compiler:** follow the C++ repo's `SETUP.md` (`https://github.com/SuperSloppers/large-steal-car-4-cpp/blob/main/SETUP.md`).
-  Short version: `7z x XDKSetupXenon6274.3.exe -oxdk6274 "XDK\bin\win32" "XDK\include"`, never run the installer. The
-  folder they give the settings page is the `XDK` one, which holds `bin\win32\cl.exe`.
-- **image.bin:** follow the Rust repo's `JOIN.md`, "Build the TU8 image". It needs their own disc's `default.xex` and
-  the TU8 package. If they already work on LSC4, it is probably the file their `GTA4_IMAGE` variable points at, and the
-  page fills it in by itself.
+- **XDK compiler** (cl 14.00.6251): look for a folder holding `bin\win32\cl.exe` under an `xdk6274` or `XDK` folder,
+  and ask them. If they have none, follow the C++ repo's
+  [SETUP.md](https://github.com/SuperSloppers/large-steal-car-4-cpp/blob/main/SETUP.md):
+  `7z x XDKSetupXenon6274.3.exe -oxdk6274 "XDK\bin\win32" "XDK\include"`. Never run the installer. The path you save
+  is the `XDK` folder.
+- **image.bin**: if `$env:GTA4_IMAGE` is set, that's it. Otherwise ask them. If they have none, follow the Rust
+  repo's `JOIN.md`, "Build the TU8 image": it needs their own disc's `default.xex` and the TU8 package.
 
-## Step 3: start and check
+## Step 3: start the portal and fill in the paths
 
-1. Run `start.cmd` in this folder (double-click, or from a terminal). It makes `.venv`, installs `requirements.txt`, starts
-   the portal and opens http://127.0.0.1:8787/settings.html. If the page doesn't open, open that address yourself.
-2. Section 2: their XDK folder and image path. **Save settings.**
-3. Section 1: **Set up repos**. It clones the C++ repo into `state/cpp` and the parts of the Rust repo that nextbatch
-   needs into `state/rust`, and sets their GitHub noreply address on the clone (a few minutes; the log shows progress).
-4. Section 1: **Check setup**, until every line says ok. Fix the first NO first:
+1. Run `start.cmd` in this folder. It makes `.venv`, installs `requirements.txt`, starts the portal with no window,
+   and opens http://127.0.0.1:8787/settings.html in their browser.
+2. Save the paths:
+   `Send-Portal /api/settings @{ xdk = 'C:\...\XDK'; image = 'C:\...\image.bin' } | Out-Null`
+3. Clone: `Send-Portal /api/job @{ kind = 'setup' } | Out-Null; Wait-PortalJob setup`. It should end with
+   `repos ready` after about a minute. It clones the C++ repo into `state\cpp` and the parts of the Rust repo
+   nextbatch needs into `state\rust`. It also gives both clones their `gh` sign-in and their GitHub noreply address
+   for commits.
+4. Check: `Send-Portal /api/job @{ kind = 'check' } | Out-Null; Wait-PortalJob check`. Repeat until every line says
+   `ok`, fixing the first `NO` first:
 
 | Line says NO | Fix |
 |---|---|
 | Python packages | run `start.cmd` again |
-| GitHub sign-in (gh) | `gh auth login` |
-| Fleet clones | **Set up repos**; if that fails with "not found", they have no access yet (Step 1) |
-| XDK compiler | the folder must hold `bin\win32\cl.exe` and that file must be 14.00.6251 (SETUP.md shows how to check) |
-| Game image | the path must be their built `image.bin` (it starts with `MZ`) |
-| Test compile | compiler and image disagree with the repo: usually the wrong XDK version or the wrong image. Read the line's message |
-| Key for <agent> | add a key to that agent (Step 4) |
-| uv / claude CLI / codex CLI | install it (Step 1) |
+| GitHub sign-in (gh) | **them**: `gh auth login` |
+| Fleet clones | run Clone again. If it says "not found", they have no access yet (Step 1) |
+| XDK compiler | the folder must hold `bin\win32\cl.exe`, version 14.00.6251 |
+| Game image | the path must be their built `image.bin`, which starts with `MZ` |
+| Test compile | the compiler or the image doesn't match the repo: usually the wrong XDK or the wrong image. Read the line |
+| Agents | no agent yet: Step 4 |
+| Key for \<worker\> | that agent has no key yet: Step 4 |
+| uv, claude CLI, codex CLI | install it (Step 1) |
 
 ## Step 4: agents
 
-Help them pick what they have. Each API key runs as its own worker, so more keys means more rows at once.
+Ask what they have. Each API key runs as its own worker, so two keys work twice the rows.
 
-| They have | Pick | Where the key comes from |
+| They have | Preset | Key comes from |
 |---|---|---|
-| A Meta Muse key | Meta Muse | dev.meta.ai |
-| A DeepSeek key | DeepSeek | platform.deepseek.com |
-| An OpenAI API key | OpenAI API | platform.openai.com (fill in the model id) |
-| A Gemini key | Google Gemini | aistudio.google.com (fill in the model id) |
-| OpenRouter, Groq, xAI, Mistral | that preset | that provider's site (fill in the model id) |
-| Any other OpenAI-compatible API | Any OpenAI-compatible API | fill in its address and model id |
-| A Claude API key | Claude API key (Anthropic) | platform.claude.com, API keys |
-| AWS credits | Amazon Bedrock | no key: they run `aws login` |
-| A Claude subscription | Claude subscription (claude CLI) | no key: uses the signed-in `claude`. Uses their plan's limits |
-| A ChatGPT subscription | ChatGPT subscription (codex CLI) | no key: uses the signed-in `codex`. Uses their plan's limits |
+| A Meta Muse key | `muse` | dev.meta.ai |
+| A DeepSeek key | `deepseek` | platform.deepseek.com. Set `max_tokens` to 8192 |
+| An OpenAI API key | `openai` | platform.openai.com. Set `api_model` |
+| A Gemini key | `gemini` | aistudio.google.com. Set `api_model` |
+| OpenRouter, Groq, xAI, Mistral | `openrouter`, `groq`, `xai`, `mistral` | that provider's site. Set `api_model` |
+| Any other OpenAI-compatible API | `custom` | set `base_url` and `api_model` |
+| A Claude API key | `anthropic` | platform.claude.com, API keys |
+| AWS credits | `bedrock` | no key: **them**, `aws login` |
+| A Claude subscription | `claude-cli` | no key: the signed-in `claude`. Uses their plan's limits |
+| A ChatGPT subscription | `codex-cli` | no key: the signed-in `codex`. Uses their plan's limits |
 
-For each agent: **Add agent**, give it a short lowercase name (it appears in their claims and branches), they paste the
-key and press **Add key** (a key already in a Windows variable can be added as `env:NAME` instead, so `keys.json` holds
-only the name), then:
+**Create the agent.** Send the whole agent list back; an agent left out is removed. Keys stay with their agent by name.
 
-1. **Test**: one tiny request through the same code the fleet uses. It should answer "ok". A 400 that mentions tokens:
-   lower "Max tokens per reply" (DeepSeek takes 8192 at most). A 401: the key is wrong. A model error: fix the model id.
-2. **Dry-run claim**: nextbatch picks rows for this agent and posts nothing. It shows the rows they would get, or why not:
+```powershell
+$v = Invoke-RestMethod "$P/api/settings"; $p = $v.presets.deepseek
+$new = @{ name = 'deepseek'; preset = 'deepseek'; connect = $p.connect; base_url = $p.base_url; api_model = $p.api_model
+          litellm_model = $p.litellm_model; litellm_params = $p.litellm_params; jobs = 3; batch = 60; max_tokens = 8192; enabled = $true }
+Send-Portal /api/settings @{ agents = @($v.settings.agents) + @($new) } | Out-Null
+```
+
+- `name`: 1 to 16 lowercase letters and digits. It appears in their claims, branches and PRs as `<login>/<name>`.
+- `jobs`: rows each key works on at once, 2 to 4.
+- `batch`: rows per claim, which is one PR. 60 for an API key, 20 for a subscription.
+- `model`: optional. It's the name in their Agent line, and defaults to `api_model`.
+
+**Add the key.** Either way, you never see it:
+- **Them:** on that agent's card in the settings page, paste the key into "Paste an API key" and press **Add key**.
+- If the key is already in a Windows user variable they set themselves:
+  `Send-Portal /api/key @{ agent = 'deepseek'; value = 'env:DEEPSEEK_API_KEY' } | Out-Null`. This stores only the
+  variable's name.
+
+**Confirm the key is saved**, without reading it:
+`(Invoke-RestMethod "$P/api/settings").settings.agents | Where-Object name -eq deepseek | ForEach-Object keys` should
+show `set: True`.
+
+**Test it:** `Send-Portal /api/job @{ kind = 'test'; agent = 'deepseek' } | Out-Null; Wait-PortalJob 'test:deepseek'`.
+It should say `answered in ... 'ok'`. The first Claude API or Bedrock test also downloads LiteLLM, which takes a few
+minutes.
+
+| Test says | Fix |
+|---|---|
+| 401 or 403 | the key is wrong or has no credit: **them**, a new key |
+| 400 mentioning tokens | lower `max_tokens` |
+| 400 or 404 mentioning the model | fix `api_model` (and `litellm_model`) |
+| a Bedrock credentials error | **them**: `aws login` |
+| `is not enabled or has no key yet` | save the agent with `enabled = $true`, add its key |
+
+**Dry-run its claim:** `Send-Portal /api/job @{ kind = 'dryrun'; agent = 'deepseek' } | Out-Null; Wait-PortalJob 'dryrun:deepseek'`.
+It takes about a minute and posts nothing. It shows the rows the agent would get, or why it can't have any:
 
 | nextbatch says | What to do |
 |---|---|
 | `you can't open ... yet` | they need an invite to the C++ repo |
 | `REFUSED: ... open pull request(s) sent back` | fix those PRs first, as the repo manager's comment says |
-| `REFUSED: ... released rows with no word of what was tried` | an old release comment of theirs lacks a `gave up:` line; edit it as JOIN.md section 12 says |
-| `REFUSED: ... has 3 open C++ pull requests` | wait for one to merge (the fleet waits by itself) |
-| `REFUSED: agent ... still holds ... claimed row(s)` | that agent name has an unfinished claim: finish or release it, or use another name |
+| `REFUSED: ... released rows with no word of what was tried` | an old release comment of theirs lacks a `gave up:` line: edit it as JOIN.md section 12 says |
+| `REFUSED: ... has 3 open C++ pull requests` | fine: the fleet waits for one to merge by itself |
+| `REFUSED: agent ... still holds ... claimed row(s)` | that agent name has an unfinished claim: finish or release it, or pick another name |
 | `nothing free ... right now` | try later, or ask in the channel for a hand-out |
 
-Rows per claim: 60 is a good start for an API key, 20 for a subscription worker. Rows at once per key: 2 to 4.
+## Step 5: start it (once they say OK)
 
-## Step 5: run
+1. `python -I fleet.py --up`. Each enabled agent starts as its own process, with no window, and keeps running after
+   your session ends.
+2. Wait about a minute, then `python -I fleet.py --status`. Each agent should say `running`, and every proxy `up`.
+3. Read `state\fleet-<agent>.log`:
+   - The first claim takes a few minutes, then shows `claimed N rows`.
+   - Then one line per row: `EXACT`, or `miss` with its score.
+   - The first PR comes when the batch is nearly done. It waits for a full check of main, about 10 minutes.
+4. Show them http://127.0.0.1:8787. Each agent has a card, and the batch timeline fills in green and red.
 
-With their OK: **Save settings**, then **Start fleet**. Each enabled agent starts as its own process with no window, and
-keeps running after the terminal or your session ends. The portal shows each agent's rows and the batch timeline.
+From then on it runs by itself:
+- Each batch's matches go up as one PR. Its misses are released with a `gave up:` line, and the next batch is claimed.
+- It never holds more than 3 open C++ PRs, counting the ones they opened by hand.
+- It pauses a key whose calls keep failing.
 
-What happens from then on, by itself:
+They still read their PRs' review comments and answer them; the fleet doesn't.
 
-- An agent claims a batch, every key works through it, and when it is nearly done its matches go up as one PR (one
-  commit per row, each compiled again from its committed source on a main commit whose full check passed).
-- Its misses are released on the hand-out issue with a `gave up:` line, and the next batch is claimed.
-- It never has more than 3 open C++ PRs (counting theirs), and it pauses a key whose calls keep failing.
-
-The person still reads their PRs' review comments and answers them; the fleet doesn't.
-
-## Day to day
+## Tell them, before you finish
 
 | Want | Do |
 |---|---|
 | See it | http://127.0.0.1:8787 |
-| Change an agent | settings page, Save, then that agent's **Restart** |
-| Stop | **Stop fleet**, or `.venv\Scripts\python -I fleet.py --stop` |
+| Change an agent | the settings page: change it, **Save settings**, then that agent's **Restart** |
+| Stop | **Stop fleet** on the settings page, or `python -I fleet.py --stop` |
 | Finish the batches in hand and claim no more | create an empty file `state\fleet.stop` |
-| One look from a terminal | `.venv\Scripts\python -I fleet.py --status` |
-| After a reboot | `start.cmd`, then **Start fleet** |
+| After a reboot | double-click `start.cmd`, then **Start fleet** |
 
 ## When something goes wrong
 
-- `state\fleet-<agent>.log`: what each fleet did (claims, PRs, releases, errors).
-- `state\<worker>\proxy.log`: a LiteLLM proxy's own log.
-- `state\<worker>\harness\events.jsonl`: every compile of every row.
-- "its model calls keep failing; paused" on a card: the key ran out, was revoked, or the provider is down. For
-  Bedrock, `aws login` again.
-- A PR sent back by the repo manager: read the comment with them and fix it in that PR's branch; don't open a new one.
+- **Where to look:**
+  - `state\fleet-<agent>.log`: what each agent did.
+  - `state\<worker>\proxy.log`: a LiteLLM proxy's log.
+  - `state\<worker>\harness\events.jsonl`: every compile of every row.
+  - `state\portal.log`: the portal's log.
+- **"its model calls keep failing; paused" on a card:** the key ran out, was revoked, or the provider is down. For
+  Bedrock, **them**: `aws login`.
+- **git says "Repository not found":** run Clone (Step 3) again. It restores the clones' `gh` sign-in.
+- **The page doesn't open:** something else holds port 8787. Save another `portal_port` with
+  `Send-Portal /api/settings @{ portal_port = 8790 }`, then run `start.cmd` again.
+- **A row "holds something shaped like a key; left out":** the key guard stopped it. That's working as intended.
+- **A PR sent back by the repo manager:** read the comment with them and fix it in that PR's branch; don't open a new PR.
+
+## Updating to a newer version of this repo
+
+1. `python -I fleet.py --stop`
+2. Stop the portal:
+   `Get-NetTCPConnection -LocalPort 8787 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }`
+3. `git pull`
+4. `start.cmd`, then `python -I fleet.py --up`. The batches in hand carry on from where they stopped.

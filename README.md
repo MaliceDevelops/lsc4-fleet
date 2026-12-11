@@ -1,36 +1,56 @@
 # LSC4 fleet
 
 Your AI agents byte-match GTA IV functions for the C++ repo (`SuperSloppers/large-steal-car-4-cpp`) while you do
-something else. Each agent claims a batch of rows with the Rust repo's `tools/nextbatch.py --cpp`, works through it, and
-opens one PR per batch with one commit per matched row. Misses are released with the `gave up:` line JOIN.md asks for.
-A local page shows each agent, a timeline of every batch, and your PRs.
+something else.
 
-It works with any model that has an API key (Muse, DeepSeek, OpenAI, Gemini, OpenRouter, Groq, xAI, Mistral, or anything
-OpenAI-compatible), with Claude API keys and Amazon Bedrock through LiteLLM, and with your Claude or ChatGPT
-subscription through the `claude` or `codex` CLI.
+- Each agent claims a batch of rows with the Rust repo's `tools/nextbatch.py --cpp` and works through it.
+- Each batch becomes one PR, with one commit per matched row.
+- Misses are released with the `gave up:` line JOIN.md asks for.
+- A page on your PC shows each agent, a timeline of every batch, and your PRs.
+
+It works with:
+- any model that has an API key: Muse, DeepSeek, OpenAI, Gemini, OpenRouter, Groq, xAI, Mistral, or anything
+  OpenAI-compatible;
+- Claude API keys and Amazon Bedrock, through LiteLLM;
+- your Claude or ChatGPT subscription, through the `claude` or `codex` CLI.
+
+## The easy way: let your agent do it
+
+Open this folder in Claude Code or Codex and say **"set this up for me"**. It reads [SETUP-AGENT.md](SETUP-AGENT.md),
+checks and installs what's missing (with your OK), and does the setup. It starts the fleet once you say OK. Your part:
+- sign in to GitHub in your browser;
+- tell it where your XDK and game image are;
+- paste your API keys into the settings page.
+
+## By hand
+
+1. Double-click `start.cmd`. It installs what Python needs and opens the settings page:
+   http://127.0.0.1:8787/settings.html.
+2. Under **You and your files**, fill in your XDK folder and game image, then press **Save settings**.
+3. Under **Setup check**, press **Set up repos**, then **Check setup** until every line has a green tick.
+4. Under **Agents**, pick your provider in **Add an agent**, then press **Save settings**. Paste a key and press
+   **Add key**.
+5. Press **Test**, then **Dry-run claim** to see which rows it would get.
+6. Press **Start fleet**. The portal, http://127.0.0.1:8787, shows it working.
 
 ## What you need
 
 - Windows 10 or 11, Python 3.12 or newer, Git, and the GitHub CLI signed in (`gh auth login`) with access to both repos.
 - **Your own** XDK compiler (cl 14.00.6251): the C++ repo's `SETUP.md`.
 - **Your own** TU8 `image.bin`, built from your own disc: the Rust repo's `JOIN.md`, "Build the TU8 image".
-- **Your own** API keys or subscriptions. Nobody else's: every claim and PR is made as you.
+- **Your own** API keys or subscriptions, never anyone else's: every claim and PR is made as you.
 - uv, only for Claude API keys or Bedrock (`winget install astral-sh.uv`).
-
-## Start
-
-1. Double-click `start.cmd`. It sets up Python's packages and opens the settings page, http://127.0.0.1:8787/settings.html.
-2. Fill in your XDK folder and image, press **Set up repos**, then **Check setup** until every line says ok.
-3. Add an agent, paste its key, press **Test**, then **Dry-run claim** to see what it would get.
-4. Press **Start fleet**. The portal (http://127.0.0.1:8787) shows it working.
-
-Easier still: open this folder in Claude Code or Codex and say "set this up for me". It reads
-[SETUP-AGENT.md](SETUP-AGENT.md) and walks you through it.
 
 ## Safe by design
 
-- Keys live in `keys.json` on your PC. The page never shows them again, and they go only to their own provider.
-- `settings.json`, `keys.json` and `state/` are in `.gitignore`. Nothing of yours goes into this repo.
-- The portal only answers this PC (127.0.0.1), and only its own pages can change settings.
-- Commits use your GitHub noreply address. The fleet never pushes to main, never merges, never force-pushes, and keeps
-  to 3 open C++ PRs per person.
+- **Your keys stay on your PC.**
+  - They live in `keys.json`, go only to their own provider, and the page never shows them again.
+  - Everything the fleet posts to GitHub, and everything it logs, has your keys and anything shaped like a key
+    blanked out first.
+- **Nothing of yours goes into this repo.** `settings.json`, `keys.json` and `state/` are in `.gitignore`.
+- **Only your PC can reach the page.** The portal only answers this PC (127.0.0.1), and only its own pages can change
+  settings.
+- **It follows the project's rules.**
+  - Commits use your GitHub noreply address, never your email.
+  - The fleet never pushes to main, merges, or force-pushes.
+  - It keeps to 3 open C++ PRs per person.

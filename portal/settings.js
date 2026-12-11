@@ -213,4 +213,6 @@ api('/api/settings').then(o => {
   if (!o.jobs.check && !o.jobs.setup) job('check').catch(() => {});   // the checklist fills itself the first time
   else if (Object.values(o.jobs).some(j => j.running)) poll();
 });
-setInterval(() => api('/api/settings').then(drawLive).catch(() => {}), 10000);
+// a setup agent (or another tab) changed the settings: show them, unless this page holds unsaved edits of its own
+setInterval(() => api('/api/settings').then(o => !dirty && JSON.stringify(o.settings) !== JSON.stringify(V.settings) ? draw(o) : drawLive(o))
+  .catch(() => {}), 10000);
