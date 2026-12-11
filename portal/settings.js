@@ -5,6 +5,12 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const CONNECT = { direct: 'API key, direct', litellm: 'API key or cloud login, through LiteLLM', 'claude-cli': 'Claude subscription (claude CLI)', 'codex-cli': 'ChatGPT subscription (codex CLI)' };
 let V = null;   // the last /api/settings answer
+let dirty = false;
+
+// the portal's wallpaper, the same one it shows (app.js keeps the choice in localStorage)
+fetch('walls/walls.json').then(r => r.ok ? r.json() : []).then(w => {
+  if (w.length) $('#bg').style.backgroundImage = `url("walls/${encodeURI(w[(+(localStorage.getItem('portal-wall') || 0)) % w.length])}")`;
+}).catch(() => {});
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? { cache: 'no-store' } : {
@@ -16,32 +22,46 @@ async function api(path, body) {
   return o;
 }
 
-const field = (a, k, label, help, attrs = '') => `<label>${label}<input data-k="${k}" value="${esc(a[k] ?? '')}" ${attrs} spellcheck="false">${help ? `<small>${help}</small>` : ''}</label>`;
+const logo = p => p.logo ? `<div class="logo"><img src="${esc(p.logo)}" alt=""></div>` : `<div class="logo letter">${esc((p.label || '?')[0])}</div>`;
+const field = (a, k, label, help, attrs = '') => `<label class="f"><span>${label}</span><input data-k="${k}" value="${esc(a[k] ?? '')}" ${attrs} spellcheck="false">${help ? `<small>${help}</small>` : ''}</label>`;
+const pill = (on, off) => off ? '<span class="pill off">off</span>' : on ? '<span class="pill working"><span class="still"></span>running</span>' : '<span class="pill">stopped</span>';
 
 function agentForm(a, i) {
   const p = V.presets[a.preset] || {}, cli = a.connect.endsWith('-cli'), nokey = p.nokey || cli;
-  const run = V.running.includes(a.name);
-  const keys = (a.keys || []).map((k, n) => `<span class="chip ${k.set ? '' : 'lo'}">key ${n + 1} ${k.set ? 'saved' : 'empty'} <a href="#" data-drop="${esc(k.name)}" title="Remove this key">✕</a></span>`).join(' ');
-  return `<div class="agent-form" data-i="${i}">
-    <div class="row-h"><b>${esc(a.name || 'new agent')}</b> <span class="muted small">${esc(p.label || 'custom')}${run ? ' · <span class="ok">running</span>' : ''}</span>
-      <label class="inline small"><input type="checkbox" data-k="enabled" ${a.enabled === false ? '' : 'checked'}> enabled</label></div>
-    <div class="form two">
-      ${field(a, 'name', 'Name', 'lowercase, no spaces: it names your claims, branches and PRs (yourlogin/<b>name</b>)')}
-      <label>How it connects<select data-k="connect">${Object.entries(CONNECT).map(([k, v]) => `<option value="${k}" ${a.connect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-      ${a.connect === 'direct' || a.connect === 'litellm' ? field(a, 'base_url', 'API address', a.connect === 'direct' ? 'the provider\'s OpenAI-compatible base URL, ending before /chat/completions' : 'leave empty unless the provider needs one') : ''}
-      ${field(a, 'api_model', 'Model id', cli ? 'empty for the CLI\'s default' : 'exactly as the provider names it')}
-      ${a.connect === 'litellm' ? field(a, 'litellm_model', 'LiteLLM model', 'provider/model, as LiteLLM names it (docs.litellm.ai/docs/providers)') : ''}
-      ${field(a, 'model', 'Model name in your Agent line', 'empty: the model id')}
-      ${field(a, 'jobs', 'Rows at once, per key', 'how many rows each key works on together', 'type="number" min="1" max="16"')}
-      ${field(a, 'batch', 'Rows per claim', 'a batch, one PR; nextbatch hands out the smallest rows first', 'type="number" min="1" max="200"')}
-      ${cli ? '' : field(a, 'max_tokens', 'Max tokens per reply', 'lower it if the provider refuses 24000; 0 sends none', 'type="number" min="0"')}
+  const keys = (a.keys || []).map((k, n) => `<span class="chip ${k.set ? 'hi' : 'lo'}">key ${n + 1} ${k.set ? 'saved' : 'empty'}<button class="x" data-drop="${esc(k.name)}" title="Remove key ${n + 1}" aria-label="Remove key ${n + 1}">✕</button></span>`).join('');
+  const more = [
+    a.connect === 'litellm' ? field(a, 'litellm_model', 'LiteLLM model', 'provider/model, as LiteLLM names it') : '',
+    a.connect === 'litellm' ? field(a, 'base_url', 'API address', 'empty unless the provider needs one') : '',
+    field(a, 'model', 'Model in your Agent line', 'empty: the model id'),
+    cli ? '' : field(a, 'max_tokens', 'Max tokens per reply', 'empty: 24000. Lower it if the provider refuses; 0 sends none', 'type="number" min="0"'),
+  ].join('');
+  return `<div class="agent agent-form${a.enabled === false ? ' offline' : ''}" data-i="${i}" data-name="${esc(a.name)}">
+    <div class="a-head">${logo(p)}
+      <div><div class="a-name">${esc(a.name || 'new agent')}</div><div class="a-model">${esc(a.api_model || p.label || 'Custom')}</div></div>
+      ${pill(V.running.includes(a.name), a.enabled === false)}
+      <input type="checkbox" class="switch" data-k="enabled" ${a.enabled === false ? '' : 'checked'} title="Enabled" aria-label="${esc(a.name)} enabled"></div>
+    <div class="fields">
+      ${field(a, 'name', 'Name', 'Lowercase. Names your claims, branches and PRs.')}
+      <label class="f"><span>How it connects</span><select data-k="connect">${Object.entries(CONNECT).map(([k, v]) => `<option value="${k}" ${a.connect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      ${a.connect === 'direct' ? field(a, 'base_url', 'API address', 'base URL, before /chat/completions') : ''}
+      ${field(a, 'api_model', 'Model id', cli ? 'empty: the CLI\'s default' : 'exactly as the provider names it')}
+      ${field(a, 'jobs', 'Rows at once, per key', '', 'type="number" min="1" max="16"')}
+      ${field(a, 'batch', 'Rows per claim', 'one batch, one PR', 'type="number" min="1" max="200"')}
     </div>
-    ${nokey ? `<div class="small muted">${cli ? 'Uses the subscription the CLI is signed in to on this PC. Its usage limits apply.' : 'No key: it signs in another way (for Bedrock, run aws login).'}</div>`
-      : `<div class="keys">${keys || '<span class="small bad">no key yet</span>'} <input type="password" class="newkey" placeholder="paste an API key" autocomplete="off"> <button data-act="key">Add key</button></div>`}
-    <div class="btns"><button data-act="test" title="One tiny request through the same code the fleet uses">Test</button>
+    <details class="more"><summary>More options</summary><div class="fields">${more}</div></details>
+    <div class="row">${nokey ? `<span class="small muted">${cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`
+      : `<div class="keys">${keys || '<span class="chip lo">no key yet</span>'}</div>
+         <div class="keyrow"><input type="password" class="newkey" placeholder="Paste an API key" autocomplete="off" aria-label="New API key for ${esc(a.name)}"><button data-act="key">Add key</button></div>`}</div>
+    <div class="a-foot"><button data-act="test" title="One tiny request through the same code the fleet uses">Test</button>
       <button data-act="dryrun" title="nextbatch picks rows for this agent and posts nothing">Dry-run claim</button>
-      ${run ? '<button data-act="restart">Restart</button>' : ''}<button data-act="remove" class="quiet">Remove</button></div>
+      <button data-act="restart" ${V.running.includes(a.name) ? '' : 'hidden'}>Restart</button>
+      <button data-act="remove" class="quiet">Remove</button></div>
     <div class="joblog" data-log="${esc(a.name)}"></div></div>`;
+}
+
+function addTile(o) {
+  return `<div class="add-agent"><h3>Add an agent</h3><p class="muted small">Pick what you have. Each API key runs as its own worker.</p>
+    <div class="providers">${Object.entries(o.presets).map(([k, p]) => `<button class="prov" data-preset="${k}">${logo(p)}<span>${esc(p.label)}</span></button>`).join('')}</div></div>`;
 }
 
 function readForm() {
@@ -59,39 +79,65 @@ function readForm() {
 function draw(o) {
   V = o;
   const s = o.settings;
-  $('#me').textContent = o.me || 'not signed in: run  gh auth login';
+  $('#me').innerHTML = o.me ? `<span class="dot on"></span> ${esc(o.me)}` : '<span class="bad">not signed in: run <span class="mono">gh auth login</span></span>';
   for (const k of ['xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs']) $('#' + k).value = s[k] ?? '';
-  $('#agents').innerHTML = s.agents.length ? s.agents.map(agentForm).join('') : '<p class="small muted">No agents yet. Pick a provider below and press Add agent.</p>';
-  $('#preset').innerHTML = Object.entries(o.presets).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join('');
+  $('#agents').innerHTML = s.agents.map(agentForm).join('') + addTile(o);
   drawLive(o);
+}
+
+function lines(l) {   // check lines are "ok <item>  <detail>" / "NO <item>  <fix>"; the rest are plain log lines
+  const m = /^(ok|NO) (.+?) {2}(.*)$/.exec(l);
+  return m ? `<div class="ck ${m[1] === 'ok' ? 'ok' : 'no'}"><i aria-label="${m[1] === 'ok' ? 'passed' : 'failed'}">${m[1] === 'ok' ? '✓' : '✕'}</i><b>${esc(m[2])}</b><span title="${esc(m[3])}">${esc(m[3])}</span></div>`
+    : `<div class="ck log ${/^error/.test(l) ? 'no' : ''}"><span>${esc(l)}</span></div>`;
 }
 
 function drawLive(o) {
   V.running = o.running;
   V.jobs = o.jobs;
-  $('#running').innerHTML = o.running.length ? `Running: <b class="ok">${o.running.map(esc).join(', ')}</b>` : '<span class="muted">No fleet running.</span>';
-  const log = (name, el) => {
-    const j = o.jobs[name];
-    if (!j || !el) return;
-    el.innerHTML = (j.running ? '<div class="doing">⏳ working…</div>' : '') + j.log.map(l =>
-      `<div class="${/^ok /.test(l) ? 'ok' : /^NO |^error/.test(l) ? 'bad' : ''}">${esc(l)}</div>`).join('');
-  };
-  log(o.jobs.setup && (!o.jobs.check || o.jobs.setup.started > o.jobs.check.started) ? 'setup' : 'check', $('#check'));
+  const on = o.running.length > 0;
+  $('#pulse').className = 'dot ' + (on ? 'on' : '');
+  $('#fleet-state').className = 'fleet-state ' + (on ? 'on' : 'off');
+  $('#fleet-state').textContent = on ? 'Running' : 'Stopped';
+  $('#b-up').classList.toggle('primary', !on);   // the button that matters now stands out
+  $('#fleet-agents').innerHTML = V.settings.agents.map(a => `<span class="fa">${esc(a.name)} ${pill(o.running.includes(a.name), a.enabled === false)}</span>`).join('')
+    || '<span class="muted small">No agents yet: add one below.</span>';
+  $('#fleet-age').textContent = 'checked ' + new Date().toLocaleTimeString();
+  for (const el of document.querySelectorAll('.agent-form')) {   // pills and Restart follow the fleet without redrawing the forms
+    const a = V.settings.agents[+el.dataset.i], run = o.running.includes(a.name);
+    el.querySelector('.pill').outerHTML = pill(run, a.enabled === false);
+    el.querySelector('[data-act="restart"]').hidden = !run;
+  }
+  // the setup card shows whichever of Check setup / Set up repos ran last
+  const k = o.jobs.setup && (!o.jobs.check || o.jobs.setup.started > o.jobs.check.started) ? 'setup' : 'check', j = o.jobs[k];
+  if (j) {
+    $('#check').innerHTML = j.log.map(lines).join('') + (j.running ? '<div class="ck log"><span class="doing">working…</span></div>' : '');
+    const bad = j.log.filter(l => /^NO |^error/.test(l)).length, good = j.log.filter(l => /^ok /.test(l)).length;
+    $('#check-sum').className = 'tag ' + (j.running ? 'OPEN' : bad ? 'CLOSED' : 'MERGED');
+    $('#check-sum').textContent = j.running ? 'checking' : bad ? `${bad} to fix` : k === 'check' ? `all ${good} pass` : 'repos ready';
+  }
   for (const el of document.querySelectorAll('[data-log]')) {
     const a = el.dataset.log, last = ['test', 'dryrun'].map(k => k + ':' + a).filter(k => o.jobs[k]).sort((x, y) => o.jobs[y].started - o.jobs[x].started)[0];
-    if (last) log(last, el);
+    const lj = last && o.jobs[last];
+    if (lj) el.innerHTML = (lj.running ? '<div class="doing">working…</div>' : '') + lj.log.map(l =>
+      `<div class="${/^answered|^DRY RUN/.test(l) ? 'ok' : /^REFUSED|^error/.test(l) ? 'bad' : ''}">${esc(l)}</div>`).join('');
   }
+}
+
+function setDirty(d) {
+  dirty = d;
+  $('#saved').textContent = d ? 'Unsaved changes' : 'All changes saved';
+  $('#saved').className = 'small ' + (d ? 'mid' : 'muted');
 }
 
 async function save() {
   const o = await api('/api/settings', readForm());
   draw(o);
-  $('#saved').textContent = 'saved ' + new Date().toLocaleTimeString();
+  setDirty(false);
   return o;
 }
 
 async function job(kind, agent) {
-  await save();
+  if (dirty) await save();
   drawLive(await api('/api/job', { kind, agent }));
   poll();
 }
@@ -113,31 +159,38 @@ async function poll() {
 $('#b-save').onclick = () => save().catch(() => {});
 $('#b-check').onclick = () => job('check').catch(() => {});
 $('#b-setup').onclick = () => job('setup').catch(() => {});
-$('#b-add').onclick = () => {
-  const k = $('#preset').value, p = V.presets[k], s = readForm(), taken = new Set(s.agents.map(a => a.name));
-  let name = k.replace(/[^a-z0-9]/g, '');
-  for (let n = 2; taken.has(name); n++) name = k.replace(/[^a-z0-9]/g, '') + n;
-  s.agents.push({ name, preset: k, connect: p.connect, base_url: p.base_url || '', api_model: p.api_model || '', litellm_model: p.litellm_model,
-    litellm_params: p.litellm_params, jobs: p.connect.endsWith('-cli') ? 1 : 3, batch: p.connect.endsWith('-cli') ? 20 : 60, enabled: true, keys: [] });
-  V.settings = s;
-  draw(V);
-};
+document.querySelector('main').addEventListener('input', e => { if (!e.target.classList.contains('newkey')) setDirty(true); });
 $('#agents').onclick = async e => {
-  const el = e.target.closest('.agent-form');
+  const t = e.target.closest('button');
+  if (!t) return;
+  if (t.dataset.preset) {   // a provider tile: a new agent with that provider's defaults
+    const k = t.dataset.preset, p = V.presets[k], s = readForm(), taken = new Set(s.agents.map(a => a.name));
+    let name = k.replace(/[^a-z0-9]/g, '');
+    for (let n = 2; taken.has(name); n++) name = k.replace(/[^a-z0-9]/g, '') + n;
+    s.agents.push({ name, preset: k, connect: p.connect, base_url: p.base_url || '', api_model: p.api_model || '', litellm_model: p.litellm_model,
+      litellm_params: p.litellm_params, jobs: p.connect.endsWith('-cli') ? 1 : 3, batch: p.connect.endsWith('-cli') ? 20 : 60, enabled: true, keys: [] });
+    V.settings = s;
+    draw(V);
+    setDirty(true);
+    document.querySelectorAll('.agent-form')[s.agents.length - 1].querySelector('[data-k="name"]').focus();
+    return;
+  }
+  const el = t.closest('.agent-form');
   if (!el) return;
-  const a = V.settings.agents[+el.dataset.i], act = e.target.dataset.act, drop = e.target.dataset.drop;
+  const a = V.settings.agents[+el.dataset.i], act = t.dataset.act, drop = t.dataset.drop;
+  const name = () => el.querySelector('[data-k="name"]').value.trim().toLowerCase();
   try {
-    if (drop) { e.preventDefault(); await save(); draw(await api('/api/key', { agent: a.name, drop })); }
+    if (drop) { await save(); draw(await api('/api/key', { agent: a.name, drop })); }
     else if (act === 'key') {
       const v = el.querySelector('.newkey').value;
       if (!v.trim()) return;
-      const name = el.querySelector('[data-k="name"]').value.trim().toLowerCase();
+      const n = name();
       await save();
-      draw(await api('/api/key', { agent: name, value: v }));
+      draw(await api('/api/key', { agent: n, value: v }));
     } else if (act === 'remove') {
       if (!confirm(`Remove ${a.name}? Its keys stay in keys.json until you remove them.`)) return;
       V.settings = readForm(); V.settings.agents.splice(+el.dataset.i, 1); draw(V); await save();
-    } else if (act === 'test' || act === 'dryrun') await job(act, el.querySelector('[data-k="name"]').value.trim().toLowerCase());
+    } else if (act === 'test' || act === 'dryrun') await job(act, name());
     else if (act === 'restart') { await save(); $('#fleet-out').textContent = (await api('/api/fleet', { action: 'restart', agent: a.name })).output; }
   } catch (err) { /* shown in #err */ }
 };
@@ -145,7 +198,7 @@ $('#agents').onclick = async e => {
 $('#agents').onchange = e => { if (e.target.dataset.k === 'connect') { V.settings = readForm(); draw(V); } };
 const fleet = action => async () => {
   try {
-    await save();
+    if (dirty) await save();
     $('#fleet-out').textContent = 'working…';
     const o = await api('/api/fleet', { action });
     $('#fleet-out').textContent = o.output;
@@ -155,5 +208,9 @@ const fleet = action => async () => {
 $('#b-up').onclick = fleet('up');
 $('#b-stop').onclick = fleet('stop');
 
-api('/api/settings').then(o => { draw(o); if (Object.values(o.jobs).some(j => j.running)) poll(); });
+api('/api/settings').then(o => {
+  draw(o);
+  if (!o.jobs.check && !o.jobs.setup) job('check').catch(() => {});   // the checklist fills itself the first time
+  else if (Object.values(o.jobs).some(j => j.running)) poll();
+});
 setInterval(() => api('/api/settings').then(drawLive).catch(() => {}), 10000);

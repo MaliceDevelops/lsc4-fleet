@@ -182,28 +182,108 @@ footer { margin-top: 10px; text-align: center; }
 .strip i:hover { filter: brightness(1.7); box-shadow: 0 0 0 1px #fff inset; }
 .timer { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); } .timer.done { color: var(--ink-2); }
 
-/* settings page and the shared bits it adds */
+/* settings page, and the two bits the portal shares with it */
 a.btn { display: inline-block; color: var(--ink); text-decoration: none; background: var(--glass-2); border: 1px solid var(--line);
   border-radius: 999px; padding: 6px 14px; }
 a.btn:hover { background: rgba(255, 255, 255, .1); }
 .logo.letter { font: 700 18px var(--display); color: #2b2d33; }
-.settings .card { margin-bottom: 18px; }
-.btns { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
-button.primary { border-color: var(--amber); color: var(--amber); font-weight: 600; }
-button.quiet { color: var(--muted); }
-.save-bar { position: sticky; bottom: 0; padding: 10px 0; z-index: 5; }
-.form { display: grid; gap: 12px; }
-.form.two { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
-.form label { display: grid; gap: 4px; font-weight: 600; font-size: 13px; }
-.form small { font-weight: 400; color: var(--muted); }
-.form details label { margin-top: 10px; }
-label.inline { display: inline-flex; gap: 6px; align-items: center; margin-left: auto; font-weight: 400; }
-input, select { font: inherit; color: var(--ink); background: rgba(0, 0, 0, .35); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; }
-input[type=checkbox] { padding: 0; }
-.agent-form { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 14px 16px; margin: 12px 0; background: var(--glass-2); }
-.agent-form .row-h { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
-.keys { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
-.keys .newkey { min-width: 260px; }
-.keys a { color: var(--muted); text-decoration: none; margin-left: 4px; }
-.joblog { font: 12px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; white-space: pre-wrap; margin: 8px 0 0; max-height: 340px; overflow: auto; }
+
+.settings main { padding-bottom: 96px; }
+.btns { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 14px 0 0; }
+button.primary { background: var(--amber); border-color: var(--amber); color: #1b1408; font-weight: 700; }
+button.primary:hover { background: #ffbe55; }
+button.quiet { color: var(--muted); background: transparent; border-color: transparent; }
+button.quiet:hover { color: var(--fg-wasted); background: rgba(224, 72, 62, .1); }
+button[hidden] { display: none; }
+
+/* fields: small labels over glassy inputs, the help line faint under them */
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px 16px; }
+.f { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.f > span { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.f small { font-size: 11.5px; line-height: 1.4; color: var(--faint); }
+.f .value { display: flex; align-items: center; gap: 8px; height: 36px; font-weight: 600; }
+input, select { font: inherit; font-size: 13px; color: var(--ink); background: rgba(0, 0, 0, .34); border: 1px solid var(--line);
+  border-radius: 10px; padding: 0 11px; height: 36px; width: 100%; min-width: 0; transition: border-color .15s, box-shadow .15s; }
+input:hover, select:hover { border-color: rgba(255, 255, 255, .18); }
+input:focus, select:focus { outline: none; border-color: rgba(240, 169, 59, .75); box-shadow: 0 0 0 3px rgba(240, 169, 59, .16); }
+input::placeholder { color: var(--faint); }
+select option { background: #15171d; }
+details.more { margin-top: 14px; }
+details.more > summary { cursor: pointer; width: fit-content; font-size: 12.5px; color: var(--muted); list-style: none; }
+details.more > summary::before { content: "+"; display: inline-block; width: 14px; color: var(--amber); font-weight: 700; }
+details.more[open] > summary::before { content: "\2212"; }
+details.more > summary:hover { color: var(--ink); }
+details.more > .fields { margin-top: 12px; }
+
+/* setup check: one row per item */
+.checks { display: flex; flex-direction: column; }
+.checks:empty::before { content: "Checking your setup\2026"; color: var(--faint); font-size: 13px; }
+.ck { display: grid; grid-template-columns: 20px auto minmax(0, 1fr); color: var(--ink); gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.ck:last-child { border-bottom: 0; }
+.ck i { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 800; }
+.ck.ok i { background: rgba(108, 195, 90, .18); color: var(--fg-cash); }
+.ck.no i { background: rgba(224, 72, 62, .2); color: var(--fg-wasted); }
+.ck b { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.ck span { font-size: 12px; color: var(--muted); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ck.no span { color: #ffd6d1; white-space: normal; }
+.ck.log { grid-template-columns: 1fr; }
+.ck.log span { text-align: left; white-space: normal; color: var(--ink-2); }
+.ck.log.no span { color: var(--fg-wasted); }
+
+/* fleet: the big state word, like the portal's money counter */
+.fleet-state { font-family: var(--display); font-size: 52px; font-weight: 800; letter-spacing: -.035em; line-height: 1; margin: 4px 0 14px; }
+.fleet-state.on { background: var(--grad-cash); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.fleet-state.off { color: var(--faint); }
+.fleet-agents { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.fa { display: inline-flex; align-items: center; gap: 8px; font-family: var(--display); font-weight: 700; }
+.fa .pill { margin-left: 0; }
+.fleet-card p { margin: 14px 0 0; }
+.pill.off { color: var(--faint); background: rgba(255, 255, 255, .06); }
+
+/* agents: the portal's agent cards, with their settings inside */
+.agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 470px), 1fr)); gap: 16px; align-items: start; }
+.agent-form { gap: 14px; }
+.agent-form .a-head > div:nth-child(2) { min-width: 0; }
+.agent-form.offline { opacity: .7; }
+.switch { appearance: none; -webkit-appearance: none; width: 36px; height: 20px; padding: 0; border: 0; border-radius: 999px; flex: none;
+  background: rgba(255, 255, 255, .16); position: relative; cursor: pointer; transition: background .2s; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--ink);
+  transition: transform .2s; }
+.switch:checked { background: var(--cash); }
+.switch:checked::after { transform: translateX(16px); }
+.switch:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; box-shadow: none; }
+.keys { display: flex; flex-wrap: wrap; gap: 6px; }
+.keys .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 3px 4px 3px 9px; }
+button.x { padding: 0 5px; border: 0; background: none; color: inherit; opacity: .55; font-size: 11px; line-height: 1.6; border-radius: 999px; }
+button.x:hover { opacity: 1; background: rgba(0, 0, 0, .25); }
+.keyrow { display: flex; gap: 8px; margin-top: 10px; }
+.keyrow input { flex: 1; }
+.agent-form .a-foot { align-items: center; gap: 8px; }
+.agent-form .a-foot .quiet { margin-left: auto; }
+
+/* add an agent: the dashed free slot, as on the portal */
+.add-agent { border: 1px dashed rgba(255, 255, 255, .18); border-radius: var(--radius); padding: 16px 18px; background: rgba(14, 15, 20, .45);
+  backdrop-filter: blur(14px); }
+.add-agent h3 { margin: 0 0 2px; color: var(--ink); font-size: 15px; }
+.add-agent p { margin: 0 0 12px; }
+.providers { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+button.prov { display: flex; align-items: center; gap: 10px; text-align: left; border-radius: var(--radius-sm); padding: 7px 10px 7px 7px;
+  font-size: 12.5px; line-height: 1.3; }
+button.prov:hover { border-color: rgba(240, 169, 59, .5); }
+button.prov .logo { width: 30px; height: 30px; border-radius: 9px; }
+button.prov .logo img { width: 19px; height: 19px; }
+button.prov .logo.letter { font-size: 14px; }
+
+/* job output: a dark inset console */
+.joblog { font: 12px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; white-space: pre-wrap; word-break: break-word; margin: 0;
+  max-height: 300px; overflow: auto; background: rgba(0, 0, 0, .4); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; color: var(--ink-2); }
+.fleet-card .joblog { margin-top: 14px; }
 .joblog:empty { display: none; }
+
+/* save: a floating glass bar */
+.save-bar { position: fixed; right: max(20px, calc((100% - 1320px) / 2)); bottom: 20px; z-index: 6; display: flex; align-items: center; gap: 14px;
+  padding: 8px 8px 8px 18px; background: rgba(14, 15, 20, .88); border: 1px solid var(--line); border-radius: 999px;
+  backdrop-filter: blur(14px); box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+.save-bar button { padding: 8px 18px; }
+.settings .two > .card { min-width: 0; }
+@media (max-width: 640px) { .ck { grid-template-columns: 20px minmax(0, 1fr); } .ck span { grid-column: 2; text-align: left; } .fleet-state { font-size: 40px; } }
