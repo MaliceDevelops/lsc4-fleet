@@ -22,7 +22,8 @@ DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'Sup
             'agents': []}
 
 # What the settings page offers. connect: direct (OpenAI-format chat completions, key sent to base_url), litellm (a local
-# LiteLLM proxy translates; for providers that don't speak that format), claude-cli / codex-cli (your subscription).
+# LiteLLM proxy translates; for providers that don't speak that format), claude-cli / codex-cli (your subscription),
+# opencode-cli (OpenCode's free models, through the OpenCode app).
 PRESETS = {
     'muse': dict(label='Meta Muse', connect='direct', base_url='https://api.meta.ai/v1', api_model='muse-ember-1.1', logo='meta.svg'),
     'deepseek': dict(label='DeepSeek', connect='direct', base_url='https://api.deepseek.com/v1', api_model='deepseek-chat'),
@@ -42,6 +43,9 @@ PRESETS = {
     'bedrock': dict(label='Amazon Bedrock (aws login, no key)', connect='litellm', api_model='global.amazon.ergo-1.0',
                     litellm_model='bedrock/converse/global.amazon.ergo-1.0',
                     litellm_params={'aws_profile_name': 'default', 'aws_region_name': 'us-east-1'}, nokey=True, logo='amazon-badge.svg'),
+    # OpenCode's free models, through the OpenCode app's CLI: they answer only its stock agent, which can use tools on this PC.
+    'opencode-free': dict(label='OpenCode free models (OpenCode app, no key)', connect='opencode-cli',
+                          api_model='opencode/muse-ember-1.1-free', nokey=True),
     'claude-cli': dict(label='Claude subscription (claude CLI)', connect='claude-cli', api_model='claude-opus-5-5', nokey=True,
                        logo='claude-code.svg'),
     'codex-cli': dict(label='ChatGPT subscription (codex CLI)', connect='codex-cli', api_model='', nokey=True, logo='openai.svg'),
@@ -142,7 +146,7 @@ def workers(s=None):
             continue
         p = PRESETS.get(a.get('preset'), {})
         names = a.get('keys') or [None]
-        if p.get('nokey') or a.get('connect') in ('claude-cli', 'codex-cli'):
+        if p.get('nokey') or a.get('connect', '').endswith('-cli'):
             names = [None]
         for i, kn in enumerate(names):
             w = a['name'] + (str(i + 1) if i else '')
@@ -277,7 +281,14 @@ def check():
         add('claude CLI', shutil.which('claude'), '', 'install Claude Code and sign in')
     if 'codex-cli' in conns:
         add('codex CLI', shutil.which('codex'), '', 'install Codex and sign in: codex login')
+    if 'opencode-cli' in conns:
+        add('OpenCode CLI', os.path.exists(opencode_exe()), opencode_exe(), 'install the OpenCode app (opencode.ai/download)')
     return out
+
+
+def opencode_exe():
+    """opencode on PATH, else the CLI the OpenCode desktop app ships."""
+    return shutil.which('opencode') or os.path.expandvars(r'%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe')
 
 
 def smoke(s):
@@ -301,19 +312,20 @@ def selftest():
                                   dict(name='ergo', preset='bedrock', connect='litellm', **{k: PRESETS['bedrock'][k] for k in
                                        ('api_model', 'litellm_model', 'litellm_params')}, keys=[], jobs=2, batch=60),
                                   dict(name='cc', preset='claude-cli', connect='claude-cli', api_model='claude-opus-5-5', jobs=1, batch=20),
+                                  dict(name='oc', preset='opencode-free', connect='opencode-cli', keys=['x']),
                                   dict(name='off', connect='direct', enabled=False)]))
         assert add_key('muse', ' sk-a ') == 'muse_1' and add_key('muse', 'sk-b') == 'muse_2'
         os.environ['LSC4_T'] = 'sk-env'
         k = json.load(open(KEYS_FILE)); k['muse_2'] = 'env:LSC4_T'; write(KEYS_FILE, k)
         ws = workers()
-        assert list(ws) == ['muse', 'muse2', 'ergo', 'cc'], ws
+        assert list(ws) == ['muse', 'muse2', 'ergo', 'cc', 'oc'], ws
         assert ws['muse']['url'] == 'https://api.meta.ai/v1/chat/completions' and ws['muse']['key'] == 'sk-a'
         assert ws['muse2']['key'] == 'sk-env' and ws['muse2']['of'] == 2
         assert ws['ergo']['port'] == 4100 and ws['ergo']['key'] == '' and ws['cc']['url'] is None
         p = ws['ergo']['litellm']['model_list'][0]['litellm_params']
         assert p == {'model': 'bedrock/converse/global.amazon.ergo-1.0', 'aws_profile_name': 'default', 'aws_region_name': 'us-east-1'}
         drop_key('muse', 'muse_1')
-        assert list(workers()) == ['muse', 'ergo', 'cc'] and workers()['muse']['key'] == 'sk-env'
+        assert list(workers()) == ['muse', 'ergo', 'cc', 'oc'] and workers()['muse']['key'] == 'sk-env'
         assert 'keys' not in open(SETTINGS_FILE).read() or 'sk-' not in open(SETTINGS_FILE).read()   # keys never in settings
         add_key('muse', 'museKEY12345')
         assert scrub('401: bad key museKEY12345 / sk-proj-abcdefghijklmnop1234 / ghp_abcdefghijklmnopqrstuvwxyz') == \

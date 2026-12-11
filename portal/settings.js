@@ -3,7 +3,7 @@
 // one way only: typed here, stored by the server, never sent back.
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const CONNECT = { direct: 'API key, direct', litellm: 'API key or cloud login, through LiteLLM', 'claude-cli': 'Claude subscription (claude CLI)', 'codex-cli': 'ChatGPT subscription (codex CLI)' };
+const CONNECT = { direct: 'API key, direct', litellm: 'API key or cloud login, through LiteLLM', 'claude-cli': 'Claude subscription (claude CLI)', 'codex-cli': 'ChatGPT subscription (codex CLI)', 'opencode-cli': 'OpenCode free models (OpenCode app)' };
 let V = null;   // the last /api/settings answer
 let dirty = false;
 
@@ -53,7 +53,7 @@ function agentForm(a, i) {
       ${field(a, 'batch', 'Rows per claim', 'one batch, one PR', 'type="number" min="1" max="200"')}
     </div>
     <details class="more"><summary>More options</summary><div class="fields">${more}</div></details>
-    <div class="row">${nokey ? `<span class="small muted">${cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`
+    <div class="row">${nokey ? `<span class="small muted">${a.connect === 'opencode-cli' ? 'No key: OpenCode\'s free models, through the OpenCode app on this PC. Its daily free limit applies, and its agent can use tools on this PC.' : cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`
       : `<div class="keys">${keys || '<span class="chip lo">no key yet</span>'}</div>
          <div class="keyrow"><input type="password" class="newkey" placeholder="Paste an API key" autocomplete="off" aria-label="New API key for ${esc(a.name)}"><button data-act="key">Add key</button></div>`}</div>
     <div class="a-foot"><button data-act="test" title="One tiny request through the same code the fleet uses">Test</button>

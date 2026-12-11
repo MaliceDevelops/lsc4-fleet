@@ -159,7 +159,7 @@ def shared_checks():
     """Full checks either fleet process has passed (each saves its own in its state file)."""
     for f in glob.glob(T + '/fleet-state-*.json'):
         try:
-            CHECKED.update((k, tuple(v)) for k, v in json.load(open(f, encoding='utf-8')).get('_checked', {}).items())
+            CHECKED.update((k, tuple(v)) for k, v in json.load(open(f, encoding='utf-8')).get('_checked', {}).items() if v[1])
         except (OSError, ValueError):   # the other process is writing it: next time
             pass
 
@@ -398,6 +398,13 @@ def worker(ag, key, guide):
             doing(ag, None)
 
 
+def check_counts(out):
+    """(EXACT, rows) from match.py --all's summary line "N of M EXACT"; (0, 0) when it has none (12-11, cpp#427: --all
+    prints only the rows that aren't EXACT, so counting row lines saw 0 of 0)."""
+    m = re.search(r'^(\d+) of (\d+) EXACT', out, re.M)
+    return (int(m[1]), int(m[2])) if m else (0, 0)
+
+
 def full_check(sha):
     """match.py --all in the worktree at sha; remembered only when every row is EXACT."""
     with CHECK_LOCK, flock('fleet-check', 2400):   # both fleets check out in the one worktree: never at once
@@ -412,9 +419,9 @@ def full_check(sha):
             if ACTIVITY.get(ag.name, [''])[0].startswith('batch'):
                 ACTIVITY[ag.name][0] += '; waiting for the full check of main %s (about 10 min)' % sha[:8]
         r = subprocess.run([PY, 'tools/match.py', '--all'], cwd=WT, env=env, capture_output=True, text=True, errors='replace')
-        n, tot = r.stdout.count('-> EXACT'), len(harness.SUMMARY.findall(r.stdout))
+        n, tot = check_counts(r.stdout)
         log('full check of main %s: %d of %d EXACT, exit %d' % (sha[:8], n, tot, r.returncode))
-        if r.returncode == 0 and n == tot:
+        if r.returncode == 0 and tot and n == tot:
             CHECKED[sha] = (n, tot)
             with LOCK:
                 save()
@@ -792,6 +799,8 @@ def selftest():
     assert hist([1, 1, 3, 16, 40]) == '1: 2 · 2-3: 1 · 4-8: 0 · 9-15: 0 · 16-30: 1 · 31+: 1'
     assert words(['** 8221cac0  lis r10, 0        | li r11, 0xdac']) == '`lis r10, 0` | `li r11, 0xdac`'
     assert describe('// 0x82000000: a | b.\nint x;') == 'a / b'
+    assert check_counts('running all 3\n82000000 f /O2: 1/2 equal, mine 2, theirs 2, same order 50% -> NOT EXACT\n'
+                        '2 of 3 EXACT; not exact: 82000000') == (2, 3) and check_counts('') == (0, 0)
     config.ME[:] = ['tester']
     mk = lambda agent, model, port=None: dict(agent=agent, model=model, port=port, litellm={'x': 'bedrock/y'} if port else None)
     keep_ws, keep_settings = dict(harness.BACKENDS), dict(SETTINGS)

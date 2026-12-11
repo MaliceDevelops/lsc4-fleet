@@ -152,6 +152,7 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | AWS credits | `bedrock` | no key: **them**, `aws login` |
 | A Claude subscription | `claude-cli` | no key: the signed-in `claude`. Uses their plan's limits |
 | A ChatGPT subscription | `codex-cli` | no key: the signed-in `codex`. Uses their plan's limits |
+| The OpenCode app, and wants its free models | `opencode-free` | no key: the app's own CLI (on PATH as `opencode`, or the one the desktop app installs). Uses OpenCode's daily free limit. **Tell them first:** OpenCode serves free models only to its own agent, which can run commands and edit files on this PC. The fleet runs it in an empty folder and tells it to use no tools, but it is not sandboxed. Only add it if they say yes |
 
 **Create the agent.** Send the whole agent list back; an agent left out is removed. Keys stay with their agent by name.
 

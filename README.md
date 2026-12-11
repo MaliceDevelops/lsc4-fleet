@@ -12,7 +12,10 @@ It works with:
 - any model that has an API key: Muse, DeepSeek, OpenAI, Gemini, OpenRouter, Groq, xAI, Mistral, OpenCode, or
   anything OpenAI-compatible;
 - Claude API keys and Amazon Bedrock, through LiteLLM;
-- your Claude or ChatGPT subscription, through the `claude` or `codex` CLI.
+- your Claude or ChatGPT subscription, through the `claude` or `codex` CLI;
+- OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent, which can
+  run commands and edit files on your PC. The fleet runs it in an empty folder and tells it to use no tools, but
+  it isn't sandboxed.
 
 ## The easy way: let your agent do it
 

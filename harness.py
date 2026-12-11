@@ -85,7 +85,7 @@ def log_event(args, what, addr, n='', rnd=0, out='', best=(-1.0,), usage=(0, 0),
 
 def ask(worker, messages, usage):
     b = BACKENDS[worker]
-    if b['connect'] in ('claude-cli', 'codex-cli'):
+    if b['connect'].endswith('-cli'):
         return ask_cli(b, messages, usage)
     body = {'model': b['api_model'], 'messages': messages}
     if b.get('max_tokens', MAX_TOKENS):   # some providers cap it lower (settings: max_tokens, 0 = don't send)
@@ -117,12 +117,43 @@ def transcript(messages):
             '\n\n'.join('=== %s ===\n%s' % (m['role'].upper(), m['content']) for m in messages) + '\n\n=== ASSISTANT ===\n')
 
 
+def opencode_reply(out, tmp, usage):
+    """The reply in opencode run --format json output (one event per line). Its agent may write the file with a tool
+    instead of answering in text: then the source files it left in tmp are the code."""
+    text, err = [], ''
+    for l in out.splitlines():
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        p = e.get('part') or {}
+        if e.get('type') == 'text':
+            text.append(p.get('text') or '')
+        elif e.get('type') == 'step_finish':
+            t = p.get('tokens') or {}
+            usage[0] += t.get('input', 0) + (t.get('cache') or {}).get('read', 0); usage[1] += t.get('output', 0)
+        elif e.get('type') == 'error':
+            err = (e.get('error') or {}).get('message') or str(e.get('error'))
+    reply = '\n'.join(text)
+    if '```' not in reply:
+        for f in sorted(glob.glob(tmp + '/**/*.cpp', recursive=True) + glob.glob(tmp + '/**/*.c', recursive=True)):
+            reply += '\n```cpp\n%s\n```\n' % open(f, encoding='utf-8', errors='replace').read()
+    if err or not reply.strip():   # e.g. the free daily limit: the fleet pauses this worker and retries later
+        raise RuntimeError('opencode: %s' % (err or out)[-300:])
+    return reply
+
+
 def ask_cli(b, messages, usage):
-    """One reply from your Claude or ChatGPT subscription through its CLI, run in an empty folder with no tools to use."""
+    """One reply from your Claude or ChatGPT subscription, or OpenCode's free models, through its CLI, run in an empty folder."""
     tmp = tempfile.mkdtemp(prefix='lsc4-')
     try:
-        run = lambda cmd: subprocess.run(cmd, input=transcript(messages), cwd=tmp, capture_output=True, text=True, encoding='utf-8',
-                                         errors='replace', timeout=1800, creationflags=config.NOWIN)
+        run = lambda cmd, pre='': subprocess.run(cmd, input=pre + transcript(messages), cwd=tmp, capture_output=True, text=True,
+                                                 encoding='utf-8', errors='replace', timeout=1800, creationflags=config.NOWIN)
+        if b['connect'] == 'opencode-cli':
+            # OpenCode serves its free models only to its stock agent, which has tools; ask it not to use them.
+            r = run([config.opencode_exe(), 'run', '--format', 'json', '--archived', '-m', b['api_model'] or 'opencode/muse-ember-1.1-free'],
+                    'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n')
+            return opencode_reply(r.stdout + r.stderr[-300:] * (not r.stdout.strip()), tmp, usage)
         if b['connect'] == 'claude-cli':
             r = run([shutil.which('claude') or 'claude', '-p', '--output-format', 'json', '--tools', '', '--no-session-persistence',
                      '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
@@ -343,6 +374,17 @@ def selftest():
     e = json.loads(open(TOOLS + '/w/harness/events.jsonl', encoding='utf-8').read())
     assert (e['what'], e['eq'], e['tot'], e['best'], e['tok'], e['exact'], e['round']) == ('compile', 3, 8, 0.5, [10, 5], False, 2)
     TOOLS = keep
+    u, e0 = [0, 0], tempfile.mkdtemp()
+    ev = '{"type":"step_start"}\n{"type":"text","part":{"text":"a"}}\n{"type":"step_finish","part":{"tokens":{"input":5,"output":2,"cache":{"read":3}}}}\n'
+    assert opencode_reply(ev, e0, u) == 'a' and u == [8, 2]
+    d = tempfile.mkdtemp()
+    open(d + '/f.cpp', 'w').write('int f();')
+    assert opencode_reply('{"type":"text","part":{"text":"symbol: f"}}', d, u) == 'symbol: f\n```cpp\nint f();\n```\n'
+    for bad in ('{"type":"error","error":{"type":"provider.free-limit","message":"Free usage limit reached"}}', ''):
+        try:
+            opencode_reply(bad, e0, u); assert False
+        except RuntimeError as e:
+            assert 'opencode' in str(e)
     print('selftest ok')
 
 

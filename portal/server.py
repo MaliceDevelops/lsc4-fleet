@@ -706,7 +706,7 @@ def save_settings(new):
             name = str(a.get('name', '')).strip().lower()
             if not NAME.match(name) or name in seen:
                 raise ValueError('agent name "%s": use 1-16 lowercase letters and digits, starting with a letter, each name once' % name)
-            if a.get('connect') not in ('direct', 'litellm', 'claude-cli', 'codex-cli'):
+            if a.get('connect') not in ('direct', 'litellm', 'claude-cli', 'codex-cli', 'opencode-cli'):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
