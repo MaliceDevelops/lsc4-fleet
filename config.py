@@ -223,6 +223,9 @@ def setup_repos(say=print):
         say('cloning the parts of %s that nextbatch needs into state/rust' % s['rust_repo'])
         git('clone', '-q', '--depth', '1', '--filter=blob:none', '--sparse', 'https://github.com/%s' % s['rust_repo'], RN)
         git('sparse-checkout', 'set', 'tools', 'rust/docs/function-index', cwd=RN)
+    for d in (WT, RN):   # file contents download on demand, and plain git can't sign in to a private repo: use gh in both
+        git('config', '--replace-all', 'credential.helper', '', cwd=d)
+        git('config', '--add', 'credential.helper', '!gh auth git-credential', cwd=d)
     # commits carry your GitHub noreply address, never a private one
     uid = subprocess.run(['gh', 'api', 'user', '-q', '.id'], capture_output=True, text=True, creationflags=NOWIN).stdout.strip()
     git('config', 'user.name', me(), cwd=WT)
@@ -246,8 +249,9 @@ def check():
         add('GitHub sign-in (gh)', True, me())
     except Exception as e:
         add('GitHub sign-in (gh)', False, '', str(e) if shutil.which('gh') else 'install the GitHub CLI, then gh auth login')
-    add('Fleet clones (state/cpp, state/rust)', os.path.exists(WT + '/.git') and os.path.exists(RN + '/.git'), '',
-        'press "Set up repos"')
+    ok = all(os.path.exists(d + '/.git') and 'gh auth' in subprocess.run(['git', 'config', '--get-all', 'credential.helper'],
+             cwd=d, capture_output=True, text=True, creationflags=NOWIN).stdout for d in (WT, RN))
+    add('Fleet clones (state/cpp, state/rust)', ok, '', 'press "Set up repos"')
     cl = xdk(s) + '/bin/win32/cl.exe'
     ok = os.path.exists(cl) and '14.00.6251' in open(cl, 'rb').read().decode('utf-16le', 'ignore')
     add('XDK compiler (cl 14.00.6251)', ok, cl, 'set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')

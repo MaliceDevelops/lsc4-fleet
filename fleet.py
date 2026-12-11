@@ -252,7 +252,7 @@ def running(name=None):
     """PIDs of fleet.py runs, of one fleet when name is given (the venv launcher and its python both count)."""
     out = subprocess.run(['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
                           "? { $_.CommandLine -like '*%s/fleet.py*' -and $_.CommandLine -match '--fleet' } | "
-                          "% { '' + $_.ProcessId + ' ' + $_.CommandLine }" % config.HERE.replace("'", "''")],
+                          "ForEach-Object { '' + $_.ProcessId + ' ' + $_.CommandLine }" % config.HERE.replace("'", "''")],
                          capture_output=True, text=True, creationflags=config.NOWIN).stdout.splitlines()
     return [int(l.split()[0]) for l in out if l.strip() and (not name or re.search(r'--fleet\s+"?%s=' % name, l))]
 
