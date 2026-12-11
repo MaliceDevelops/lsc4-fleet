@@ -29,7 +29,7 @@ const logo = (n, src) => (src = src || LOGO[n] || LOGO[String(n).split(' ')[0]])
 const EVERY = { me: 300, agents: 5, fleet: 3, feed: 60, prs: 60, usage: 60, mycpp: 1800, near: 600 };
 const REPO = { cpp: 'C++', rust: 'Rust' };
 
-// ---- wallpaper: put your own images in portal/walls/ and list them in walls/walls.json (["a.jpg", ...]); none is fine ----
+// ---- wallpaper: images in portal/walls/, listed in walls/walls.json; add your own or empty the list ----
 let WALLS = [], wall = +(localStorage.getItem('portal-wall') || 0);
 const setWall = () => { if (!WALLS.length) return; wall %= WALLS.length; $('#bg').style.backgroundImage = `url("walls/${encodeURI(WALLS[wall])}")`; localStorage.setItem('portal-wall', wall); };
 fetch('walls/walls.json').then(r => r.ok ? r.json() : []).then(w => { WALLS = w; $('#btn-wall').hidden = !w.length; setWall(); }).catch(() => {});
