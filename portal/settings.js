@@ -37,12 +37,13 @@ function agentForm(a, i) {
     a.connect === 'litellm' ? field(a, 'litellm_model', 'LiteLLM model', 'provider/model, as LiteLLM names it') : '',
     a.connect === 'litellm' ? field(a, 'base_url', 'API address', 'empty unless the provider needs one') : '',
     field(a, 'model', 'Model in your Agent line', 'empty: the model id'),
+    field(a, 'helps', 'Only retries the misses of', 'another agent\'s name: this one then claims nothing and gives each row that agent misses one more try. Empty: it claims its own rows'),
     cli ? '' : field(a, 'max_tokens', 'Max tokens per reply', 'empty: 24000. Lower it if the provider refuses; 0 sends none', 'type="number" min="0"'),
   ].join('');
   return `<div class="agent agent-form${a.enabled === false ? ' offline' : ''}" data-i="${i}" data-name="${esc(a.name)}">
     <div class="a-head">${logo(p)}
       <div><div class="a-name">${esc(a.name || 'new agent')}</div><div class="a-model">${esc(a.api_model || p.label || 'Custom')}</div></div>
-      ${pill(V.running.includes(a.name), a.enabled === false)}
+      ${a.helps && a.enabled !== false ? `<span class="pill">helps ${esc(a.helps)}</span>` : pill(V.running.includes(a.name), a.enabled === false)}
       <input type="checkbox" class="switch" data-k="enabled" ${a.enabled === false ? '' : 'checked'} title="Enabled" aria-label="${esc(a.name)} enabled"></div>
     <div class="fields">
       ${field(a, 'name', 'Name', 'Lowercase. Names your claims, branches and PRs.')}

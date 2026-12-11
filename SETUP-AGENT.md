@@ -146,7 +146,7 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | An OpenAI API key | `openai` | platform.openai.com. Set `api_model` |
 | A Gemini key | `gemini` | aistudio.google.com. Set `api_model` |
 | OpenRouter, Groq, xAI, Mistral | `openrouter`, `groq`, `xai`, `mistral` | that provider's site. Set `api_model` |
-| An OpenRouter key with no credit | `openrouter` | openrouter.ai/keys. Only `:free` models work: set `api_model` to one (the biggest is a good pick, e.g. `nvidia/nemotron-3-ultra-550b-a55b:free`), `jobs` 1, `batch` 10. It gets 50 requests a day (1000 once the account has bought $10 of credit, ever); `GET https://openrouter.ai/api/v1/key` shows `free_model_daily_requests`. When the day's run out, the worker pauses and retries every 5 minutes |
+| An OpenRouter key with no credit | `openrouter` | openrouter.ai/keys. Only `:free` models work: set `api_model` to the biggest (e.g. `nvidia/nemotron-3-ultra-550b-a55b:free`). It gets 50 requests a day (1000 once the account has bought $10 of credit, ever; `GET https://openrouter.ai/api/v1/key` shows `free_model_daily_requests`), so make it a helper: `helps` = their main agent's name (below) |
 | OpenCode Console credit or a Go plan | `opencode` | opencode.ai/console. Set `api_model` to a paid model id. Its free models (`*-free`, `big-pickle`) don't work with a key |
 | Any other OpenAI-compatible API | `custom` | set `base_url` and `api_model` |
 | A Claude API key | `anthropic` | platform.claude.com, API keys |
@@ -168,6 +168,10 @@ Send-Portal /api/settings @{ agents = @($v.settings.agents) + @($new) } | Out-Nu
 - `jobs`: rows each key works on at once, 2 to 4.
 - `batch`: rows per claim, which is one PR. 60 for an API key, 20 for a subscription.
 - `model`: optional. It's the name in their Agent line, and defaults to `api_model`.
+- `helps`: optional, another agent's name. This agent then claims nothing: each row that agent misses gets one more
+  conversation on this one's model, from the best source so far, one row at a time. A match goes in the other agent's
+  PR with this agent's own Agent line on its commit. When its calls fail (a daily limit ran out) it rests an hour and
+  misses go out as usual. Use it for a big model with a small allowance, so it isn't spent on rows the main one can do.
 
 **Add the key.** Either way, you never see it:
 - **Them:** on that agent's card in the settings page, paste the key into "Paste an API key" and press **Add key**.

@@ -13,6 +13,8 @@ It works with:
   anything OpenAI-compatible;
 - Claude API keys and Amazon Bedrock, through LiteLLM;
 - your Claude or ChatGPT subscription, through the `claude` or `codex` CLI;
+- a big model with a small daily allowance (OpenRouter's free models, say) as a helper: it claims nothing and gives
+  each row your main agent misses one more try;
 - OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent, which can
   run commands and edit files on your PC. The fleet runs it in an empty folder and tells it to use no tools, but
   it isn't sandboxed.

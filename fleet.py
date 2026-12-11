@@ -88,7 +88,7 @@ def describe(src):
 
 def near_miss(r):
     """The best score before the EXACT compile, from the key's events.jsonl."""
-    ev = [json.loads(l) for l in open('%s/%s/harness/events.jsonl' % (T, r['key']), encoding='utf-8') if r['addr'] in l]
+    ev = [json.loads(l) for l in open('%s/%s/harness/events.jsonl' % (T, r.get('helper') or r['key']), encoding='utf-8') if r['addr'] in l]
     ev = [e for e in ev if e['addr'] == r['addr']]
     last = max((i for i, e in enumerate(ev) if e['what'] == 'start'), default=0)
     c = [(e['eq'], e['tot']) for e in ev[last:] if e['what'] in ('start', 'compile') and e['tot'] and not e['exact']]
@@ -98,7 +98,7 @@ def near_miss(r):
 
 def change(r):
     """What the last step to EXACT changed: the previous different source in the conversation against the final one."""
-    p = '%s/%s/harness/%s.json' % (T, r['key'], r['addr'])
+    p = '%s/%s/harness/%s.json' % (T, r.get('helper') or r['key'], r['addr'])
     msgs = json.load(open(p, encoding='utf-8')) if os.path.exists(p) else []
     srcs = [harness.parse_reply(m['content'])[0] for m in msgs if m['role'] == 'assistant']
     prev = next((s for s in reversed(srcs) if s and s.strip() != r['src'].strip()), None)
@@ -127,6 +127,33 @@ class Agent:
 
 
 AGENTS = []
+HELP_LOCK, HELP_REST = threading.Lock(), {}   # one helper row at a time; helper worker -> when it may try again
+
+
+def rescue(ag, key, a, guide, matched, row, r):
+    """One more conversation on a row ag just missed, by the agent whose settings say `helps: <ag>` (a bigger model with
+    a small daily allowance), from the best source so far. While it is busy or resting, misses go out as before."""
+    h = next((w for w, i in harness.BACKENDS.items() if i.get('helps') == ag.name), None)
+    if not h or time.time() < HELP_REST.get(h, 0) or not HELP_LOCK.acquire(blocking=False):
+        return r
+    hb = harness.BACKENDS[h]
+    try:
+        os.makedirs('%s/%s/harness' % (T, h), exist_ok=True)
+        log('%s %s: %s takes one more try' % (key, row[1], h))
+        r2 = harness.work(types.SimpleNamespace(**dict(vars(a), worker=h, passes=1)), guide, matched, row)
+    except Exception as e:   # most likely its daily allowance ran out
+        log('%s %s error: %s; it rests for an hour' % (h, row[1], e))
+        HELP_REST[h] = time.time() + 3600
+        return r
+    finally:
+        HELP_LOCK.release()
+    log('%s %s %s %s in %s compiles' % (h, row[1], 'EXACT' if r2['exact'] else 'miss', r2['score'], r2['runs']))
+    ratio = lambda x: int(x['score'].split('/')[0]) / max(1, int(x['score'].split('/')[1]))
+    out = dict(r2 if r2['exact'] or ratio(r2) > ratio(r) else r, key=key, size=row[2], helped=hb['model'],
+               runs=r['runs'] + r2['runs'], tokens=r['tokens'], helper_tokens=r2['tokens'])
+    if r2['exact']:
+        out.update(helper=h, line=config.line(h, hb))   # its commit carries the helper's own Agent line
+    return out
 
 
 @contextlib.contextmanager
@@ -193,7 +220,7 @@ def fleets():
     ws, out = harness.BACKENDS, {}
     for a in SETTINGS['agents']:
         mine = [w for w, i in ws.items() if i['agent'] == a['name']]
-        if mine:
+        if mine and not a.get('helps'):   # a helper claims nothing: it runs inside the fleet it helps
             out[a['name']] = ['--wt', config.WT, '--fleet', '%s=%s:%d:%d' % (a['name'], ','.join(mine), int(a.get('batch', 100)),
                                                                              int(a.get('jobs', 2)))] + (['--keep-portal'] if not out else [])
     return out
@@ -368,6 +395,8 @@ def worker(ag, key, guide):
             r = harness.work(a, guide, matched, row)
             r.update(key=key, size=row[2])
             log('%s %s %s %s in %s compiles' % (key, addr, 'EXACT' if r['exact'] else 'miss', r['score'], r['runs']))
+            if not r['exact']:
+                r = rescue(ag, key, a, guide, matched, row, r)
         except Exception as e:   # the model call failed four times: try the row again, up to three times
             log('%s %s error: %s' % (key, addr, e))
             r = None
@@ -492,7 +521,7 @@ def build(ag, parent, rows):
             blob = git('hash-object', '-w', '--stdin', inp=text.encode('utf-8')).strip()
             git('update-index', '--add', '--cacheinfo', '100644,%s,%s' % (blob, p), env=env)
         tree = git('write-tree', env=env).strip()
-        tip = git('commit-tree', tree, '-p', tip, '-m', '%s: match %s (past the table)\n\nAgent: %s' % (r['issue'], a, ag.line)).strip()
+        tip = git('commit-tree', tree, '-p', tip, '-m', '%s: match %s (past the table)\n\nAgent: %s' % (r['issue'], a, r.get('line') or ag.line)).strip()
         kept.append(r)
     return tip, kept
 
@@ -525,7 +554,16 @@ def pr_body(ag, b):
             % (ag.model, len(miss), len(res), tin / 1e6, tout / 1e6),
             'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '',
             '| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|']
-    out += ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), ag.by(r['key']), r['runs']) for r in ex]
+    out += ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), '%s after %s' % (r['helper'].capitalize(), ag.by(
+        r['key'])) if r.get('helper') else ag.by(r['key']), r['runs']) for r in ex]
+    helped = [r for r in res if r.get('helped')]
+    if helped:
+        won = [r['addr'] for r in ex if r.get('helper')]
+        out += ['', '**One more try:** %d rows that missed on %s got one more conversation on %s, from the best source so '
+                'far; %d matched%s, and their commits carry its Agent line. Their Runs count both. It used %.2fM input and '
+                '%.2fM output tokens.' % (len(helped), ag.model, helped[0]['helped'], len(won), ' (%s)' % ' '.join('`%s`' % x for x in won)
+                                         if won else '', sum(r['helper_tokens'][0] for r in helped) / 1e6,
+                                         sum(r['helper_tokens'][1] for r in helped) / 1e6)]
     hard = [r for r in ex if r['runs'] > 15]
     out += ['', '**Fix lines** (the rows over 15 runs):' if hard else '**Fix lines:** none; no row took over 15 runs.']
     out += ['- `%s` (%s -> EXACT, %d runs): %s.' % (r['addr'], near_miss(r), r['runs'], change(r)) for r in hard]
@@ -545,7 +583,7 @@ def pr_body(ag, b):
 
 
 def release(ag, b, misses, why=None):
-    """why: (the comment's opening line, the gave-up line's tail) when these rows didn't simply miss."""
+    """why: (the comment's opening line, the gave-up line after "gave up: ", reason first) when these rows didn't simply miss."""
     if not misses:
         return
     misses = sorted(misses, key=lambda r: int(r['addr'], 16))
@@ -555,10 +593,12 @@ def release(ag, b, misses, why=None):
            'each, each from the best earlier source. Their best sources stay on %s\'s machine. '
            'Differing words are written as ours | the game\'s.' % (ag.name.capitalize(), b['num'], len(misses), config.me()), '']
     for r in misses:
-        out.append('- %s: %s' % (r['addr'], 'still running on %s, not finished' % r['stopped'] if r.get('stopped') else
+        out.append('- %s: %s' % (r['addr'], 'not started' if r.get('untried') else
+                                 'still running on %s, not finished' % r['stopped'] if r.get('stopped') else
                                  'the model calls kept failing; not tried' if r.get('error') else
-                                 'best %s.%s' % (r['score'], ' First differing words: ' + words(r['diff']) if r.get('diff') else '')))
-    out += ['', 'gave up: out-of-budget: ' + (why[1] if why else 'missed within the harness budget of two conversations of 10-15 compile runs'),
+                                 'best %s.%s%s' % (r['score'], ' First differing words: ' + words(r['diff']) if r.get('diff') else '',
+                                                   ' Also given one more conversation on %s.' % r['helped'] if r.get('helped') else '')))
+    out += ['', 'gave up: ' + (why[1] if why else 'out-of-budget: missed within the harness budget of two conversations of 10-15 compile runs'),
             '', 'Agent: ' + ag.line]
     url = gh_body(['issue', 'comment', b['issue'], '-R', CPP], '\n'.join(out))
     b['released'] += [r['addr'] for r in misses]
@@ -723,7 +763,7 @@ def drop_tail(ag, addrs):
             release(ag, b, [dict(addr=a, stopped=b['running'].get(a, 'no key yet')) for a in rows],
                     ('%s batch %d\'s PR merged while these %d rows were still running; they are handed back so the next batch '
                      'can start.' % (ag.name.capitalize(), b['num'], len(rows)),
-                     'still running when its batch\'s PR merged; handed back so the next batch could start'))
+                     'out-of-budget: still running when its batch\'s PR merged; handed back so the next batch could start'))
             hit = True
     if hit:
         with LOCK:
@@ -806,7 +846,9 @@ def selftest():
     keep_ws, keep_settings = dict(harness.BACKENDS), dict(SETTINGS)
     harness.BACKENDS.clear()
     harness.BACKENDS.update(muse=mk('muse', 'muse-ember-1.1'), muse2=mk('muse', 'muse-ember-1.1'), ergo=mk('ergo', 'amazon-ergo-1.0', 4100))
-    SETTINGS['agents'] = [dict(name='muse', batch=200, jobs=4), dict(name='ergo', batch=60, jobs=2), dict(name='idle')]
+    harness.BACKENDS['big'] = dict(mk('big', 'big-model'), helps='muse')
+    SETTINGS['agents'] = [dict(name='muse', batch=200, jobs=4), dict(name='ergo', batch=60, jobs=2), dict(name='idle'),
+                          dict(name='big', helps='muse')]
     assert fleets() == {'muse': ['--wt', config.WT, '--fleet', 'muse=muse,muse2:200:4', '--keep-portal'],
                         'ergo': ['--wt', config.WT, '--fleet', 'ergo=ergo:60:2']}
     AGENTS[:] = [Agent('muse=muse,muse2:200:3')]
@@ -853,9 +895,20 @@ def selftest():
         except StopIteration:
             pass
         assert STREAK['muse'] == 0 and 'muse' not in ACTIVITY
+        a0, row, miss = types.SimpleNamespace(worker='muse', passes=2), ['-', 'C', 8, ''], dict(exact=False, score='3/9', runs=20, tokens=[7, 1])
+        harness.work = lambda args, *x: dict(exact=True, score='9/9', runs=4, tokens=[2, 2], worker=args.worker, passes=args.passes)
+        r = rescue(ag, 'muse2', a0, '', {}, row, miss)
+        assert (r['worker'], r['passes'], r['key'], r['helper'], r['line'], r['runs'], r['tokens'], r['helper_tokens']) == \
+            ('big', 1, 'muse2', 'big', 'tester/big (big-model)', 24, [7, 1], [2, 2])
+        harness.work = lambda *x: dict(exact=False, score='1/9', runs=4, tokens=[2, 2])
+        r = rescue(ag, 'muse2', a0, '', {}, row, miss)
+        assert r['score'] == '3/9' and r['helped'] == 'big-model' and 'helper' not in r
+        harness.work = boom
+        assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss and HELP_REST['big'] > time.time()
+        assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss   # resting: no call at all
     finally:
         harness.work, g['proxy_up'], g['save'], g['log'], time.sleep = old
-        STREAK.clear()
+        STREAK.clear(); HELP_REST.clear()
     src = 'struct S { int volatile a; volatile int b; };  // volatile here stays\nvoid f(volatile S* p) { p->a = 0; }\n'
     assert fewer_volatile(src, lambda t: 'volatile int b' in t) == \
         'struct S { int a; volatile int b; };  // volatile here stays\nvoid f(S* p) { p->a = 0; }\n'

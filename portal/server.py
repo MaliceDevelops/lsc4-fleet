@@ -710,7 +710,12 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled') if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps') if k in a}
+            b['helps'] = str(b.get('helps') or '').strip().lower()
+            if b['helps'] and (b['helps'] == name or not NAME.match(b['helps'])):
+                raise ValueError('agent %s: "helps" takes another agent\'s name, or nothing' % name)
+            if not b['helps']:
+                del b['helps']
             for k in ('jobs', 'batch', 'max_tokens'):
                 if str(b.get(k, '')).strip():
                     b[k] = int(b[k])

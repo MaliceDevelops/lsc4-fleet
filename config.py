@@ -152,7 +152,7 @@ def workers(s=None):
             w = a['name'] + (str(i + 1) if i else '')
             model = a.get('model') or a.get('api_model') or a['connect']
             d = dict(agent=a['name'], model=model, connect=a['connect'], api_model=a.get('api_model', ''), port=None,
-                     key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
+                     key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
             if a['connect'] == 'direct':
                 d['url'] = a.get('base_url', '').rstrip('/') + '/chat/completions'
             elif a['connect'] == 'litellm':
