@@ -146,6 +146,7 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | An OpenAI API key | `openai` | platform.openai.com. Set `api_model` |
 | A Gemini key | `gemini` | aistudio.google.com. Set `api_model` |
 | OpenRouter, Groq, xAI, Mistral | `openrouter`, `groq`, `xai`, `mistral` | that provider's site. Set `api_model` |
+| An OpenCode account | `opencode` | opencode.ai, Console, API keys. `muse-ember-1.1-free` is free with a daily request limit; other ids are paid per token |
 | Any other OpenAI-compatible API | `custom` | set `base_url` and `api_model` |
 | A Claude API key | `anthropic` | platform.claude.com, API keys |
 | AWS credits | `bedrock` | no key: **them**, `aws login` |
@@ -155,9 +156,9 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 **Create the agent.** Send the whole agent list back; an agent left out is removed. Keys stay with their agent by name.
 
 ```powershell
-$v = Invoke-RestMethod "$P/api/settings"; $p = $v.presets.deepseek
-$new = @{ name = 'deepseek'; preset = 'deepseek'; connect = $p.connect; base_url = $p.base_url; api_model = $p.api_model
-          litellm_model = $p.litellm_model; litellm_params = $p.litellm_params; jobs = 3; batch = 60; max_tokens = 8192; enabled = $true }
+$v = Invoke-RestMethod "$P/api/settings"; $pre = $v.presets.deepseek   # not $p: PowerShell names ignore case, $p is $P
+$new = @{ name = 'deepseek'; preset = 'deepseek'; connect = $pre.connect; base_url = $pre.base_url; api_model = $pre.api_model
+          litellm_model = $pre.litellm_model; litellm_params = $pre.litellm_params; jobs = 3; batch = 60; max_tokens = 8192; enabled = $true }
 Send-Portal /api/settings @{ agents = @($v.settings.agents) + @($new) } | Out-Null
 ```
 
