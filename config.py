@@ -79,6 +79,18 @@ def keys():
     return {k: env(v[4:]) if v.startswith('env:') else v for k, v in d.items()}   # env:NAME reads a variable
 
 
+# Shapes of well-known API keys and tokens (OpenAI-style sk-, GitHub, AWS access key ids, Slack, Google).
+TOKEN = re.compile(r'\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|A[KS]IA[0-9A-Z]{16}|xox[abpr]-[\w-]{10,}|AIza[\w-]{30,})')
+
+
+def scrub(text):
+    """text with every saved key, and anything shaped like a key or token, blanked: run on all that is posted or logged."""
+    text = str(text)
+    for v in sorted({v for v in keys().values() if len(v) >= 8}, key=len, reverse=True):
+        text = text.replace(v, '[hidden]')
+    return TOKEN.sub('[hidden]', text)
+
+
 def add_key(agent, value):
     """Store a key for an agent under a fresh name; returns the name."""
     d = json.load(open(KEYS_FILE, encoding='utf-8')) if os.path.exists(KEYS_FILE) else {}
@@ -146,7 +158,7 @@ def workers(s=None):
 
 def line(w, info):
     """The Agent line every commit, PR and claim ends with: <github>/<agent> (<model>)."""
-    return '%s/%s (%s)' % (me(), info['agent'], info['model'])
+    return scrub('%s/%s (%s)' % (me(), info['agent'], info['model']))
 
 
 def litellm_config(a):
@@ -295,6 +307,10 @@ def selftest():
         drop_key('muse', 'muse_1')
         assert list(workers()) == ['muse', 'ergo', 'cc'] and workers()['muse']['key'] == 'sk-env'
         assert 'keys' not in open(SETTINGS_FILE).read() or 'sk-' not in open(SETTINGS_FILE).read()   # keys never in settings
+        add_key('muse', 'museKEY12345')
+        assert scrub('401: bad key museKEY12345 / sk-proj-abcdefghijklmnop1234 / ghp_abcdefghijklmnopqrstuvwxyz') == \
+            '401: bad key [hidden] / [hidden] / [hidden]'
+        assert scrub('int Sub_8211(Task* task) { return task->field_1c; }') == 'int Sub_8211(Task* task) { return task->field_1c; }'
     finally:
         SETTINGS_FILE, KEYS_FILE = keep
     print('selftest ok')

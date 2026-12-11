@@ -698,7 +698,7 @@ def save_settings(new):
         if k in new:
             s[k] = str(new[k]).strip().strip('"').replace('\\', '/')
     for k in ('portal_port', 'max_prs'):
-        if k in new:
+        if str(new.get(k, '')).strip():
             s[k] = int(new[k])
     if 'agents' in new:
         agents, seen = [], set()
@@ -712,8 +712,10 @@ def save_settings(new):
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
                                    'max_tokens', 'jobs', 'batch', 'enabled') if k in a}
             for k in ('jobs', 'batch', 'max_tokens'):
-                if k in b:
+                if str(b.get(k, '')).strip():
                     b[k] = int(b[k])
+                else:
+                    b.pop(k, None)   # an empty box means the default
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
             agents.append(b)
         s['agents'] = agents
@@ -728,9 +730,9 @@ def run_job(name, fn):
 
     def go():
         try:
-            j['result'] = fn(lambda line: j['log'].append(str(line)))
+            j['result'] = fn(lambda line: j['log'].append(config.scrub(line)))
         except Exception as e:
-            j['log'].append('error: %s' % e)
+            j['log'].append(config.scrub('error: %s' % e))
         j['running'] = False
     threading.Thread(target=go, daemon=True).start()
 
@@ -954,7 +956,7 @@ def selftest():
     try:
         save_settings({'xdk': ' "C:\\x\\XDK" ', 'agents': [{'name': 'Muse', 'connect': 'direct', 'jobs': '3', 'api_model': 'm'}]})
         config.add_key('muse', 'sk-secret')
-        save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4, 'keys': ['forged']}]})
+        save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4, 'max_tokens': '', 'keys': ['forged']}], 'max_prs': ''})
         st = config.load()
         assert st['xdk'] == 'C:/x/XDK' and st['agents'][0]['keys'] == ['muse_1'] and st['agents'][0]['jobs'] == 4
         config.ME[:] = ['tester']

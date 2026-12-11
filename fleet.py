@@ -40,7 +40,7 @@ MAX_PRS = int(SETTINGS['max_prs'])   # open C++ PRs one person may have (JOIN.md
 
 
 def log(*a):
-    print(time.strftime('%H:%M:%S'), *a, flush=True)
+    print(time.strftime('%H:%M:%S'), config.scrub(' '.join(map(str, a))), flush=True)
 
 
 def sh(cmd, cwd=None, inp=None, env=None):
@@ -472,6 +472,8 @@ def build(ag, parent, rows):
             n0, r['src'] = r['src'].count('volatile'), fewer_volatile(r['src'], exact)
             if r['src'].count('volatile') < n0:
                 log('%s: dropped %d of %d volatile it did not need' % (a, n0 - r['src'].count('volatile'), n0))
+        if config.scrub(r['src']) != r['src']:
+            log('%s: its source holds something shaped like a key; left out' % a); continue
         if not exact(r['src']):
             log('%s does not verify from its own text; left out' % a); continue
         lines = csvt.splitlines()
@@ -490,9 +492,9 @@ def build(ag, parent, rows):
 
 def gh_body(args, text):
     f = tempfile.NamedTemporaryFile('w', suffix='.md', delete=False, encoding='utf-8')
-    f.write(text); f.close()
+    f.write(config.scrub(text)); f.close()   # nothing that looks like a key ever reaches GitHub
     try:
-        return sh(['gh', *args, '--body-file', f.name]).strip()
+        return sh(['gh', *map(config.scrub, args), '--body-file', f.name]).strip()
     finally:
         os.remove(f.name)
 
