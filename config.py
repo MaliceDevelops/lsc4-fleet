@@ -61,9 +61,22 @@ def write(path, obj):
     os.replace(path + '.tmp', path)
 
 
+def env(name):
+    """A variable from this process, else (Windows) the user's saved ones: `setx` doesn't reach programs already running."""
+    v = os.environ.get(name)
+    if v is None and os.name == 'nt':
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment') as k:
+                v = winreg.QueryValueEx(k, name)[0]
+        except OSError:
+            pass
+    return v or ''
+
+
 def keys():
     d = json.load(open(KEYS_FILE, encoding='utf-8')) if os.path.exists(KEYS_FILE) else {}
-    return {k: os.environ.get(v[4:], '') if v.startswith('env:') else v for k, v in d.items()}   # env:NAME reads a variable
+    return {k: env(v[4:]) if v.startswith('env:') else v for k, v in d.items()}   # env:NAME reads a variable
 
 
 def add_key(agent, value):

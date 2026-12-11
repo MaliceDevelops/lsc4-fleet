@@ -89,7 +89,8 @@ Help them pick what they have. Each API key runs as its own worker, so more keys
 | A ChatGPT subscription | ChatGPT subscription (codex CLI) | no key: uses the signed-in `codex`. Uses their plan's limits |
 
 For each agent: **Add agent**, give it a short lowercase name (it appears in their claims and branches), they paste the
-key and press **Add key**, then:
+key and press **Add key** (a key already in a Windows variable can be added as `env:NAME` instead, so `keys.json` holds
+only the name), then:
 
 1. **Test**: one tiny request through the same code the fleet uses. It should answer "ok". A 400 that mentions tokens:
    lower "Max tokens per reply" (DeepSeek takes 8192 at most). A 401: the key is wrong. A model error: fix the model id.
