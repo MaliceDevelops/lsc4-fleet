@@ -287,3 +287,10 @@ button.prov .logo.letter { font-size: 14px; }
 .save-bar button { padding: 8px 18px; }
 .settings .two > .card { min-width: 0; }
 @media (max-width: 640px) { .ck { grid-template-columns: 20px minmax(0, 1fr); } .ck span { grid-column: 2; text-align: left; } .fleet-state { font-size: 40px; } }
+
+/* settings loader: covers the page until it is filled in, then fades away in one go */
+#loader { position: fixed; inset: 0; z-index: 30; display: grid; place-content: center; justify-items: center; gap: 18px;
+  background: #08090c; color: var(--amber); transition: opacity .45s ease, visibility .45s; }
+#loader.done { opacity: 0; visibility: hidden; }
+#loader .spinner { width: 34px; height: 34px; }
+#loader p { margin: 0; font-size: 13px; color: var(--muted); }
