@@ -1,0 +1,297 @@
+"""Everything one person's fleet needs to know, in two local files beside this one (both gitignored):
+
+  settings.json  paths, repos, agents (written by the settings page, http://127.0.0.1:8787/settings.html)
+  keys.json      API keys, by name. Never sent anywhere but the agent's own provider, never shown back by the portal.
+
+state/ holds the fleet's own clones (state/cpp, state/rust), each worker's harness logs and the fleet's batch files.
+
+  python -I config.py --selftest
+"""
+import json, os, re, shutil, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/')
+STATE = HERE + '/state'
+SETTINGS_FILE, KEYS_FILE = HERE + '/settings.json', HERE + '/keys.json'
+WT, RN = STATE + '/cpp', STATE + '/rust'   # the fleet's own C++ clone, and a sparse clone of the Rust repo for nextbatch
+PY = sys.executable.replace('\\', '/')
+NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker after it
+
+DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4',
+            'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
+            'agents': []}
+
+# What the settings page offers. connect: direct (OpenAI-format chat completions, key sent to base_url), litellm (a local
+# LiteLLM proxy translates; for providers that don't speak that format), claude-cli / codex-cli (your subscription).
+PRESETS = {
+    'muse': dict(label='Meta Muse', connect='direct', base_url='https://api.meta.ai/v1', api_model='muse-ember-1.1', logo='meta.svg'),
+    'deepseek': dict(label='DeepSeek', connect='direct', base_url='https://api.deepseek.com/v1', api_model='deepseek-chat'),
+    'openai': dict(label='OpenAI API', connect='direct', base_url='https://api.openai.com/v1', api_model='', logo='openai.svg'),
+    'gemini': dict(label='Google Gemini', connect='direct', base_url='https://generativelanguage.googleapis.com/v1beta/openai', api_model=''),
+    'openrouter': dict(label='OpenRouter', connect='direct', base_url='https://openrouter.ai/api/v1', api_model=''),
+    'groq': dict(label='Groq', connect='direct', base_url='https://api.groq.com/openai/v1', api_model=''),
+    'xai': dict(label='xAI', connect='direct', base_url='https://api.x.ai/v1', api_model=''),
+    'mistral': dict(label='Mistral', connect='direct', base_url='https://api.mistral.ai/v1', api_model=''),
+    'custom': dict(label='Any OpenAI-compatible API', connect='direct', base_url='', api_model=''),
+    'anthropic': dict(label='Claude API key (Anthropic)', connect='litellm', litellm_model='anthropic/claude-opus-5-5',
+                      api_model='claude-opus-5-5', logo='claude-code.svg'),
+    'bedrock': dict(label='Amazon Bedrock (aws login, no key)', connect='litellm', api_model='global.amazon.ergo-1.0',
+                    litellm_model='bedrock/converse/global.amazon.ergo-1.0',
+                    litellm_params={'aws_profile_name': 'default', 'aws_region_name': 'us-east-1'}, nokey=True, logo='amazon-badge.svg'),
+    'claude-cli': dict(label='Claude subscription (claude CLI)', connect='claude-cli', api_model='claude-opus-5-5', nokey=True,
+                       logo='claude-code.svg'),
+    'codex-cli': dict(label='ChatGPT subscription (codex CLI)', connect='codex-cli', api_model='', nokey=True, logo='openai.svg'),
+}
+
+
+def load():
+    s = dict(DEFAULTS)
+    if os.path.exists(SETTINGS_FILE):
+        s.update(json.load(open(SETTINGS_FILE, encoding='utf-8')))
+    return s
+
+
+def save(s):
+    write(SETTINGS_FILE, {k: v for k, v in s.items() if k in DEFAULTS})
+
+
+def write(path, obj):
+    with open(path + '.tmp', 'w', encoding='utf-8') as f:
+        json.dump(obj, f, indent=1)
+    os.replace(path + '.tmp', path)
+
+
+def keys():
+    d = json.load(open(KEYS_FILE, encoding='utf-8')) if os.path.exists(KEYS_FILE) else {}
+    return {k: os.environ.get(v[4:], '') if v.startswith('env:') else v for k, v in d.items()}   # env:NAME reads a variable
+
+
+def add_key(agent, value):
+    """Store a key for an agent under a fresh name; returns the name."""
+    d = json.load(open(KEYS_FILE, encoding='utf-8')) if os.path.exists(KEYS_FILE) else {}
+    s = load()
+    ag = next(a for a in s['agents'] if a['name'] == agent)
+    n = next(i for i in range(1, 1000) if '%s_%d' % (agent, i) not in d)
+    d['%s_%d' % (agent, n)] = value.strip()
+    write(KEYS_FILE, d)
+    ag['keys'] = ag.get('keys', []) + ['%s_%d' % (agent, n)]
+    save(s)
+    return '%s_%d' % (agent, n)
+
+
+def drop_key(agent, name):
+    d = json.load(open(KEYS_FILE, encoding='utf-8')) if os.path.exists(KEYS_FILE) else {}
+    d.pop(name, None)
+    write(KEYS_FILE, d)
+    s = load()
+    for a in s['agents']:
+        if a['name'] == agent:
+            a['keys'] = [k for k in a.get('keys', []) if k != name]
+    save(s)
+
+
+ME = []
+
+
+def me():
+    """Your GitHub login, from gh (cached once found)."""
+    if not ME:
+        r = subprocess.run(['gh', 'api', 'user', '-q', '.login'], capture_output=True, text=True, creationflags=NOWIN)
+        if r.returncode or not r.stdout.strip():
+            raise RuntimeError('gh is not signed in: run  gh auth login')
+        ME.append(r.stdout.strip())
+    return ME[0]
+
+
+def workers(s=None):
+    """Every enabled agent's workers, one per API key (one for key-less connects), in settings order:
+    {worker: dict(agent, model, connect, url, key, api_model, port, line, logo, litellm)}."""
+    s = s or load()
+    ks, out, port = keys(), {}, LITELLM_PORT
+    for a in s['agents']:
+        if not a.get('enabled', True):
+            continue
+        p = PRESETS.get(a.get('preset'), {})
+        names = a.get('keys') or [None]
+        if p.get('nokey') or a.get('connect') in ('claude-cli', 'codex-cli'):
+            names = [None]
+        for i, kn in enumerate(names):
+            w = a['name'] + (str(i + 1) if i else '')
+            model = a.get('model') or a.get('api_model') or a['connect']
+            d = dict(agent=a['name'], model=model, connect=a['connect'], api_model=a.get('api_model', ''), port=None,
+                     key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
+            if a['connect'] == 'direct':
+                d['url'] = a.get('base_url', '').rstrip('/') + '/chat/completions'
+            elif a['connect'] == 'litellm':
+                d.update(url='http://127.0.0.1:%d/v1/chat/completions' % port, port=port, litellm=litellm_config(a))
+                port += 1
+            else:
+                d['url'] = None
+            out[w] = d
+    return out
+
+
+def line(w, info):
+    """The Agent line every commit, PR and claim ends with: <github>/<agent> (<model>)."""
+    return '%s/%s (%s)' % (me(), info['agent'], info['model'])
+
+
+def litellm_config(a):
+    """A LiteLLM proxy config for one agent (JSON is YAML). The key comes from LSC4_KEY in the proxy's environment."""
+    params = dict(model=a.get('litellm_model') or a.get('api_model'), **(a.get('litellm_params') or {}))
+    if a.get('base_url'):
+        params['api_base'] = a['base_url']
+    if a.get('keys'):
+        params['api_key'] = 'os.environ/LSC4_KEY'
+    return {'model_list': [{'model_name': a.get('api_model') or 'model', 'litellm_params': params}],
+            'litellm_settings': {'drop_params': True}, 'general_settings': {'master_key': 'sk-local'}}
+
+
+def proxy_argv(w, info):
+    """How to start one worker's LiteLLM proxy; writes its config to state/<worker>/litellm.yaml."""
+    d = '%s/%s' % (STATE, w)
+    os.makedirs(d, exist_ok=True)
+    write(d + '/litellm.yaml', info['litellm'])
+    model = info['litellm']['model_list'][0]['litellm_params']['model']
+    extra = ['--with', 'botocore[crt]'] if model.startswith('bedrock/') else []
+    return (['uvx', '--from', 'litellm[proxy]', *extra, 'litellm', '--config', d + '/litellm.yaml', '--host', '127.0.0.1',
+             '--port', str(info['port'])], d, dict(os.environ, LSC4_KEY=info['key'], PYTHONUTF8='1', PYTHONIOENCODING='utf-8'))
+
+
+def launch(argv, cwd, logpath, env=None):
+    """Start a process with no window that outlives this one and the terminal or Claude Code session (breaks away from its job)."""
+    with open(logpath, 'ab') as f:   # CREATE_NO_WINDOW (children share its hidden console) | NEW_PROCESS_GROUP | BREAKAWAY_FROM_JOB
+        return subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+                                creationflags=0x08000000 | 0x200 | 0x01000000).pid
+
+
+def xdk(s=None):
+    return (s or load())['xdk'].replace('\\', '/').rstrip('/')
+
+
+def compile_env(s=None):
+    s = s or load()
+    return dict(os.environ, XBOX_CL=xdk(s) + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'),
+                INCLUDE=xdk(s) + '/include/xbox;' + WT + '/src')
+
+
+# ---- setup ---------------------------------------------------------------------------------------------------------
+
+CRED = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential']   # git through your gh sign-in
+
+
+def git(*a, cwd=None, timeout=1800):
+    r = subprocess.run(['git', *CRED, *a], cwd=cwd, capture_output=True, text=True, timeout=timeout, creationflags=NOWIN)
+    if r.returncode:
+        raise RuntimeError('git %s: %s' % (a[0], (r.stderr or r.stdout).strip()[-400:]))
+    return r.stdout
+
+
+def setup_repos(say=print):
+    """Clone what the fleet works in (once): the C++ repo, and the two folders of the Rust repo nextbatch needs."""
+    s = load()
+    os.makedirs(STATE, exist_ok=True)
+    if not os.path.exists(WT + '/.git'):
+        say('cloning %s into state/cpp (a few minutes)' % s['cpp_repo'])
+        git('clone', '-q', '--filter=blob:none', 'https://github.com/%s' % s['cpp_repo'], WT)
+    if not os.path.exists(RN + '/.git'):
+        say('cloning the parts of %s that nextbatch needs into state/rust' % s['rust_repo'])
+        git('clone', '-q', '--depth', '1', '--filter=blob:none', '--sparse', 'https://github.com/%s' % s['rust_repo'], RN)
+        git('sparse-checkout', 'set', 'tools', 'rust/docs/function-index', cwd=RN)
+    # commits carry your GitHub noreply address, never a private one
+    uid = subprocess.run(['gh', 'api', 'user', '-q', '.id'], capture_output=True, text=True, creationflags=NOWIN).stdout.strip()
+    git('config', 'user.name', me(), cwd=WT)
+    git('config', 'user.email', '%s+%s@users.noreply.github.com' % (uid, me()), cwd=WT)
+    if os.path.exists(xdk(s) + '/bin/win32/cl.exe'):   # SETUP.md: once per XDK copy, stops a kernel memory leak on Windows 11
+        subprocess.run([PY, '-I', WT + '/tools/xdk_asinvoker.py', xdk(s) + '/bin/win32/cl.exe'], capture_output=True, creationflags=NOWIN)
+    say('repos ready')
+
+
+def check():
+    """The setup checklist the settings page shows: [(item, ok, detail)]."""
+    s, out = load(), []
+    add = lambda item, ok, good='', fix=None: out.append((item, bool(ok), good if ok or fix is None else fix))
+    try:
+        import capstone  # noqa: F401
+        add('Python packages', True, sys.version.split()[0])
+    except ImportError:
+        add('Python packages', False, '', 'run start.cmd again (it installs requirements.txt)')
+    add('git', shutil.which('git'), '', 'install Git for Windows')
+    try:
+        add('GitHub sign-in (gh)', True, me())
+    except Exception as e:
+        add('GitHub sign-in (gh)', False, '', str(e) if shutil.which('gh') else 'install the GitHub CLI, then gh auth login')
+    add('Fleet clones (state/cpp, state/rust)', os.path.exists(WT + '/.git') and os.path.exists(RN + '/.git'), '',
+        'press "Set up repos"')
+    cl = xdk(s) + '/bin/win32/cl.exe'
+    ok = os.path.exists(cl) and '14.00.6251' in open(cl, 'rb').read().decode('utf-16le', 'ignore')
+    add('XDK compiler (cl 14.00.6251)', ok, cl, 'set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')
+    img = s['image']
+    ok = bool(img) and os.path.exists(img) and open(img, 'rb').read(2) == b'MZ'
+    add('Game image (TU8 image.bin)', ok, img, 'set the image.bin you built (Rust repo JOIN.md, "Build the TU8 image")')
+    if out[3][1] and out[4][1] and out[5][1]:
+        add('Test compile', *smoke(s))
+    ws = workers(s)
+    add('Agents', ws, '%d worker(s): %s' % (len(ws), ', '.join(ws)), 'add an agent below')
+    for w, i in ws.items():
+        p = next(a for a in s['agents'] if a['name'] == i['agent'])
+        if i['connect'] in ('direct', 'litellm') and not PRESETS.get(p.get('preset'), {}).get('nokey') and not i['key']:
+            add('Key for %s' % w, False, '', 'add an API key for %s' % i['agent'])
+    conns = {i['connect'] for i in ws.values()}
+    if 'litellm' in conns:
+        add('uv (runs LiteLLM)', shutil.which('uvx'), '', 'install uv: winget install astral-sh.uv')
+    if 'claude-cli' in conns:
+        add('claude CLI', shutil.which('claude'), '', 'install Claude Code and sign in')
+    if 'codex-cli' in conns:
+        add('codex CLI', shutil.which('codex'), '', 'install Codex and sign in: codex login')
+    return out
+
+
+def smoke(s):
+    """match.py on the first matched row: proves compiler, image and clone agree."""
+    row = open(WT + '/matches.csv', encoding='utf-8').read().splitlines()[1].split(',')
+    r = subprocess.run([PY, 'tools/match.py', 'src/%s.cpp' % row[0], row[1], *row[2].split()], cwd=WT, env=compile_env(s),
+                       capture_output=True, text=True, errors='replace', timeout=300, creationflags=NOWIN)
+    ok = '-> EXACT' in r.stdout
+    return ok, '%s EXACT' % row[0] if ok else (r.stdout + r.stderr).strip()[-300:]
+
+
+def selftest():
+    import tempfile
+    global SETTINGS_FILE, KEYS_FILE
+    keep = SETTINGS_FILE, KEYS_FILE
+    d = tempfile.mkdtemp()
+    SETTINGS_FILE, KEYS_FILE = d + '/s.json', d + '/k.json'
+    try:
+        save(dict(load(), agents=[dict(name='muse', preset='muse', connect='direct', base_url='https://api.meta.ai/v1/',
+                                       api_model='muse-ember-1.1', keys=[], jobs=4, batch=200),
+                                  dict(name='ergo', preset='bedrock', connect='litellm', **{k: PRESETS['bedrock'][k] for k in
+                                       ('api_model', 'litellm_model', 'litellm_params')}, keys=[], jobs=2, batch=60),
+                                  dict(name='cc', preset='claude-cli', connect='claude-cli', api_model='claude-opus-5-5', jobs=1, batch=20),
+                                  dict(name='off', connect='direct', enabled=False)]))
+        assert add_key('muse', ' sk-a ') == 'muse_1' and add_key('muse', 'sk-b') == 'muse_2'
+        os.environ['LSC4_T'] = 'sk-env'
+        k = json.load(open(KEYS_FILE)); k['muse_2'] = 'env:LSC4_T'; write(KEYS_FILE, k)
+        ws = workers()
+        assert list(ws) == ['muse', 'muse2', 'ergo', 'cc'], ws
+        assert ws['muse']['url'] == 'https://api.meta.ai/v1/chat/completions' and ws['muse']['key'] == 'sk-a'
+        assert ws['muse2']['key'] == 'sk-env' and ws['muse2']['of'] == 2
+        assert ws['ergo']['port'] == 4100 and ws['ergo']['key'] == '' and ws['cc']['url'] is None
+        p = ws['ergo']['litellm']['model_list'][0]['litellm_params']
+        assert p == {'model': 'bedrock/converse/global.amazon.ergo-1.0', 'aws_profile_name': 'default', 'aws_region_name': 'us-east-1'}
+        drop_key('muse', 'muse_1')
+        assert list(workers()) == ['muse', 'ergo', 'cc'] and workers()['muse']['key'] == 'sk-env'
+        assert 'keys' not in open(SETTINGS_FILE).read() or 'sk-' not in open(SETTINGS_FILE).read()   # keys never in settings
+    finally:
+        SETTINGS_FILE, KEYS_FILE = keep
+    print('selftest ok')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--selftest']:
+        selftest()
+    elif sys.argv[1:] == ['--setup']:
+        setup_repos()
+    else:
+        for item, ok, detail in check():
+            print('%-38s %s  %s' % (item, 'ok ' if ok else 'NO ', detail))

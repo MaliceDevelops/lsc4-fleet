@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LSC4 agent portal</title>
+<link rel="icon" href="claude-code.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@600;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="bg" aria-hidden="true"></div>
+
+<header class="top">
+  <div class="wrap top-in">
+    <div class="brand"><span class="dot" id="pulse"></span> LSC4 <b>agent portal</b></div>
+    <div class="top-r">
+      <span class="muted" id="clock"></span>
+      <button id="btn-notify" title="Show a desktop notification when a PR merges or closes">Notifications</button>
+      <button id="btn-test" title="Play both alert animations">Test alerts</button>
+      <button id="btn-wall" title="Next wallpaper" hidden>Wallpaper</button>
+      <a class="btn" href="settings.html" title="Agents, keys, paths, start and stop">Settings</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="warn" class="warn" hidden></div>
+
+  <section class="hero">
+    <div class="card team">
+      <div class="sec-h"><h1>Team progress</h1><span class="age" data-at="feed"></span></div>
+      <p class="muted sub" id="team-sub"></p>
+      <div id="team-bars"></div>
+      <div class="stack" id="team-stack" aria-label="Every function by its map colour"></div>
+      <div class="legend" id="team-legend"></div>
+    </div>
+    <div class="card me">
+      <div class="sec-h"><h2 id="me-name">You</h2><span class="age" data-at="mycpp"></span></div>
+      <div id="me"></div>
+    </div>
+  </section>
+
+  <section id="fleet-sec" hidden>
+    <div class="card">
+      <div class="sec-h"><h2>Batch timeline</h2><span class="age" data-at="fleet"></span></div>
+      <div id="fleet"></div>
+      <div class="legend"><span style="--c:var(--cash)">exact</span><span style="--c:var(--wasted)">missed</span><span style="--c:var(--amber)">running</span><span style="--c:rgba(255,255,255,.18)">waiting</span></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-h"><h2>Agents</h2><span class="age" data-at="agents"></span></div>
+    <div class="agents" id="agents"></div>
+  </section>
+
+  <section class="two">
+    <div class="card">
+      <div class="sec-h"><h2>Pull requests</h2><span class="age" data-at="prs"></span></div>
+      <div id="slots"></div>
+      <h3>Claimed issues</h3>
+      <div id="claims"></div>
+      <h3>Past pull requests</h3>
+      <div id="past"></div>
+    </div>
+    <div class="card">
+      <div class="sec-h"><h2>Usage and limits</h2><span class="age" data-at="usage"></span></div>
+      <div id="usage"></div>
+    </div>
+  </section>
+
+  <section class="two">
+    <div class="card">
+      <div class="sec-h"><h2>Activity</h2></div>
+      <div id="activity"></div>
+    </div>
+    <div class="card">
+      <div class="sec-h"><h2>Closest misses</h2><span class="age" data-at="near"></span></div>
+      <p class="muted small">Rows a harness worker got to 85% or more that are still unmatched on main.</p>
+      <div id="near"></div>
+    </div>
+  </section>
+
+  <footer class="muted small">Local only: served from this PC on 127.0.0.1. This page reads gh and the agents' own logs; Settings changes your local settings and starts or stops the fleet.</footer>
+</main>
+
+<div id="overlay" hidden><div class="ov-box"><div id="anim"></div><div id="ov-text"></div></div></div>
+
+<script src="vendor/lottie_light.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

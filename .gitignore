@@ -1,0 +1,8 @@
+# your own setup: never commit these
+settings.json
+keys.json
+state/
+portal/walls/
+.venv/
+__pycache__/
+*.tmp

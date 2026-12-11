@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LSC4 fleet settings</title>
+<link rel="icon" href="claude-code.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@600;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="bg" aria-hidden="true"></div>
+
+<header class="top">
+  <div class="wrap top-in">
+    <div class="brand"><span class="dot on"></span> LSC4 <b>fleet settings</b></div>
+    <div class="top-r"><a class="btn" href="index.html">Back to the portal</a></div>
+  </div>
+</header>
+
+<main class="wrap settings">
+  <div id="err" class="warn" hidden></div>
+
+  <section class="card">
+    <div class="sec-h"><h2>1. Setup check</h2></div>
+    <p class="muted small">Every line has to say ok before the fleet can match. Fix the first NO, save, and check again.
+      "Set up repos" clones the two repos the fleet works in into <span class="mono">state/</span> (once, a few minutes).</p>
+    <div class="btns"><button id="b-check">Check setup</button><button id="b-setup">Set up repos</button></div>
+    <div id="check" class="joblog"></div>
+  </section>
+
+  <section class="card">
+    <div class="sec-h"><h2>2. You and your files</h2></div>
+    <div class="form">
+      <label>GitHub account<span id="me" class="mono"></span><small>from <span class="mono">gh auth login</span>; every claim, commit and PR is made as you</small></label>
+      <label>XDK folder<input id="xdk" placeholder="C:\xdk6274\XDK" spellcheck="false"><small>the folder that has <span class="mono">bin\win32\cl.exe</span> and <span class="mono">include\xbox</span> in it: your own copy, see the C++ repo's SETUP.md</small></label>
+      <label>Game image<input id="image" placeholder="C:\lsc4\image.bin" spellcheck="false"><small>the TU8 <span class="mono">image.bin</span> you built from your own disc: the Rust repo's JOIN.md, "Build the TU8 image"</small></label>
+      <details><summary class="small muted">More</summary>
+        <label>C++ repo<input id="cpp_repo" spellcheck="false"></label>
+        <label>Rust repo<input id="rust_repo" spellcheck="false"></label>
+        <label>Portal port<input id="portal_port" type="number" min="1024" max="65535"></label>
+        <label>Open C++ PRs at most<input id="max_prs" type="number" min="1" max="3"><small>JOIN.md allows 3 per person, all your fleets and your own PRs together</small></label>
+      </details>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="sec-h"><h2>3. Agents</h2></div>
+    <p class="muted small">Each agent claims its own batches and opens its own PRs. Each API key runs as its own worker, so two keys
+      do twice the rows. Keys are kept in <span class="mono">keys.json</span> on this PC, sent only to that agent's provider, and never shown here again.</p>
+    <div id="agents"></div>
+    <div class="btns"><select id="preset"></select><button id="b-add">Add agent</button></div>
+  </section>
+
+  <div class="btns save-bar"><button id="b-save" class="primary">Save settings</button><span id="saved" class="small muted"></span></div>
+
+  <section class="card">
+    <div class="sec-h"><h2>4. Fleet</h2></div>
+    <p class="small" id="running"></p>
+    <div class="btns"><button id="b-up">Start fleet</button><button id="b-stop">Stop fleet</button></div>
+    <p class="muted small">Start runs every enabled agent that isn't running, each as its own process, and keeps it up with no window open.
+      After changing an agent, press its Restart. Create <span class="mono">state\fleet.stop</span> to finish the batches in hand and claim no more.</p>
+    <pre id="fleet-out" class="joblog"></pre>
+  </section>
+</main>
+
+<script src="settings.js"></script>
+</body>
+</html>

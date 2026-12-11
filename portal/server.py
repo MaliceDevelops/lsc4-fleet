@@ -1,0 +1,1013 @@
+"""Agent portal: a local page that shows what your agents are doing, and the settings page that sets them up.
+
+  python -I server.py [--port 8787]    serve http://127.0.0.1:8787 (settings: /settings.html)
+  python -I server.py --selftest
+
+Collector threads fill one state dict and GET /api/state returns it; they only read (gh, the agents' own logs).
+The settings API (/api/settings and the other POSTs) writes settings.json and keys.json and starts or stops the fleet.
+It binds 127.0.0.1, refuses other Host headers, takes POSTs only from its own page (X-Portal header, same Origin),
+and never returns a key.
+"""
+import argparse, glob, http.server, json, os, re, shutil, socket, subprocess, sys, threading, time, urllib.request
+from datetime import datetime, timedelta, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))   # config.py and harness.py live one folder up
+import config  # noqa: E402
+
+HOME = os.path.expanduser('~').replace('\\', '/')
+TOOLS = config.STATE   # every worker's harness logs and the fleet's state files
+REPOS = {'cpp': config.load()['cpp_repo'], 'rust': config.load()['rust_repo']}
+FEED = 'https://api.github.com/repos/PVCPC/lsc4-lb-5280d8db0d/contents/feed.json?ref=live'
+# One Codex home per ChatGPT account. The desktop app and the CLI share ~/.codex; a second account signs in with
+CODEX_HOMES = {'Codex': HOME + '/.codex'}
+CODEX_EXE = shutil.which('codex') or 'codex'
+CLAUDE_HOMES = {'Claude': (HOME + '/.claude', HOME + '/.claude.json')}
+# Claude Code keeps a folder's sessions under projects/<the folder's path, every other character a dash>: this folder's
+CLAUDE_PROJECT = '/projects/' + re.sub(r'[^A-Za-z0-9]', '-', config.HERE)
+MUSE_FREE_UNTIL = datetime(2026, 12, 16, 7, 59, tzinfo=timezone.utc).timestamp()  # muse-ember-1.1 free until 2026-12-15 23:59 PT
+MUSE_PRICE = (0.07, 0.35)  # $ per 1M tokens in / out after that (dev.meta.ai pricing, muse-ember-1.1)
+GROUPS = ['Proven', 'Flat, proof owed', 'Tested, not proven', 'Written, no test yet', 'Mentioned, not written',
+          'Still to decompile']  # feed.json charts.days columns 1-6 (counts) and 7-12 (bytes), as the live page names them
+LIVE = 120  # seconds: an agent whose log moved this recently is working
+NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+S = {'at': {}, 'err': {}, 'alerts': []}
+LOCK = threading.Lock()
+
+
+def run(cmd, timeout=60):
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
+                       creationflags=NOWIN)
+    if r.returncode:
+        raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1][:300] if (r.stderr or r.stdout).strip()
+                           else 'exit %d' % r.returncode)
+    return r.stdout
+
+
+def get_json(url, headers=None):
+    req = urllib.request.Request(url, headers={'User-Agent': 'lsc4-portal', **(headers or {})})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def jsonl(lines):
+    out = []
+    for l in lines:
+        try:
+            out.append(json.loads(l))
+        except ValueError:
+            pass  # a line still being written
+    return out
+
+
+class Follow:
+    """The whole lines appended to a file since the last read; a partial last line waits for the next one."""
+
+    def __init__(self, path):
+        self.path, self.pos, self.rest = path, 0, b''
+
+    def read(self):
+        try:
+            with open(self.path, 'rb') as f:
+                if os.fstat(f.fileno()).st_size < self.pos:  # the file was replaced
+                    self.pos, self.rest = 0, b''
+                f.seek(self.pos)
+                data = f.read()
+        except FileNotFoundError:
+            return []
+        self.pos += len(data)
+        *lines, self.rest = (self.rest + data).split(b'\n')
+        return [l.decode('utf-8', 'replace') for l in lines if l.strip()]
+
+
+def midnight():
+    return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+# ---- the live page's numbers -----------------------------------------------------------------------------------
+
+def parse_feed(f, ME=None):
+    """Team and personal numbers from feed.json, read the way the live page reads them."""
+    ME = ME or config.me()
+    ch = f.get('charts') or {}
+    days = ch.get('days') or []
+    if not days:
+        return None
+    d = days[-1]
+    g, b = d[1:7], d[7:13]
+    n, B = sum(g) or 1, sum(b) or 1
+    pct = lambda x, t: round(100.0 * x / t, 2) if t else 0
+    cpp_n, cpp_b = (d[13], d[14]) if len(d) > 14 else (0, 0)
+    team = {'day': d[0], 'functions': sum(g), 'bytes': sum(b),
+            'groups': [[GROUPS[i], g[i], b[i]] for i in range(len(g))],
+            'rust': [sum(g[:4]), pct(sum(g[:4]), n), pct(sum(b[:4]), B)],
+            'proven': [g[0], pct(g[0], n), pct(b[0], B)],
+            'cpp': [cpp_n, pct(cpp_n, n), pct(cpp_b, B), cpp_b]}
+    lb = ((ch.get('lb') or [[None, {}]])[-1][1]) or {}
+    cpp = ((ch.get('cpp') or [[None, {}]])[-1][1]) or {}
+    rust = [0, 0]
+    for who, v in lb.items():  # the leaderboard may spell a name two ways
+        if who.lower() == ME.lower():
+            rust = [rust[0] + v[0], rust[1] + v[1]]
+    mine = cpp.get(ME, 0)
+    me = {'rust_bytes': rust[0], 'proven_bytes': rust[1], 'cpp_fns': mine, 'cpp_share': pct(mine, cpp_n),
+          'cpp_rank': 1 + sum(v > mine for v in cpp.values()) if mine else None, 'cpp_people': len(cpp),
+          'prs14': (ch.get('pp') or {}).get(ME, [])}
+    events = f.get('events') or []
+    gates = {}
+    for e in reversed(events):  # newest first in the feed, so the newest gate line per PR wins
+        if e.get('k') == 'gate':
+            gates[str(e.get('n'))] = [e.get('t'), e.get('x')]
+    return {'generated_at': f.get('generated_at'), 'sum': f.get('sum'), 'team': team, 'me': me,
+            'mine': [e for e in events if e.get('who', '').lower() == ME.lower()][:40], 'gates': gates}
+
+
+def feed():
+    return parse_feed(get_json(FEED, {'Accept': 'application/vnd.github.raw+json'}))
+
+
+def my_cpp_code():
+    """Functions in your merged C++ PRs and their code size (sizes from the Rust repo's functions.csv)."""
+    sizes, ME = {}, config.me()
+    if not os.path.exists(config.RN + '/.git'):
+        raise RuntimeError('no Rust clone yet: press "Set up repos" on the settings page')
+    for l in run(['git', '-C', config.RN, 'show',
+                  'origin/main:rust/docs/function-index/functions.csv']).splitlines()[1:]:
+        p = l.split(',', 2)
+        if len(p) > 1 and p[1].isdigit():
+            sizes[p[0].upper()] = int(p[1])
+    # shortcut: gh lists at most 100 files per PR; a PR with more undercounts. Page through the API if one appears.
+    prs = json.loads(run(['gh', 'pr', 'list', '-R', REPOS['cpp'], '--author', ME, '--state', 'merged',
+                          '--limit', '400', '--json', 'number,files'], timeout=120))
+    addrs = {m.upper() for p in prs for f in p.get('files') or [] for m in re.findall(r'^src/([0-9A-Fa-f]{8})\.cpp$', f['path'])}
+    return {'fns': len(addrs), 'bytes': sum(sizes.get(a, 0) for a in addrs), 'unsized': sum(a not in sizes for a in addrs)}
+
+
+# ---- pull requests ---------------------------------------------------------------------------------------------
+
+def pr_issues(title, body):
+    """Issues a PR works on: its Closes/Fixes lines, else the numbers its title starts with ('105, 68: ...')."""
+    found = re.findall(r'(?i)\b(?:closes|fixes|resolves)\s+(?:[\w.-]+/[\w.-]+)?#(\d+)', body or '')
+    if not found:
+        m = re.match(r'\s*(\d+(?:\s*,\s*\d+)*)\s*:', title or '')
+        found = re.findall(r'\d+', m.group(1)) if m else []
+    return sorted({int(x) for x in found})
+
+
+def pr_changes(seen, key, prs):
+    """[(kind, pr)] for PRs that were open last time and are merged or closed now; updates seen.
+    A PR the server first sees already finished raises nothing (it ended before the server was watching)."""
+    out = []
+    for p in prs:
+        k = '%s#%s' % (key, p['number'])
+        if seen.get(k) == 'OPEN' and p['state'] in ('MERGED', 'CLOSED'):
+            out.append(('merged' if p['state'] == 'MERGED' else 'closed', p))
+        seen[k] = p['state']
+    return out
+
+
+TOAST = r'''
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$x = $t.GetElementsByTagName('text')
+$x.Item(0).AppendChild($t.CreateTextNode($env:PORTAL_T1)) > $null
+$x.Item(1).AppendChild($t.CreateTextNode($env:PORTAL_T2)) > $null
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))
+'''
+
+
+def toast(title, text):  # the text goes through the environment, never into the script
+    subprocess.Popen(['powershell', '-NoProfile', '-NonInteractive', '-Command', TOAST], creationflags=NOWIN,
+                     env=dict(os.environ, PORTAL_T1=title, PORTAL_T2=text))
+
+
+SEEN = {}
+NEXT_ID = [int(time.time() * 1000)]  # alert ids keep rising across restarts; the page remembers the last it played
+
+
+def alert(kind, repo, title, n=None, url=None):
+    with LOCK:
+        NEXT_ID[0] += 1
+        S['alerts'].append({'id': NEXT_ID[0], 'kind': kind, 'repo': repo, 'n': n, 'title': title, 'url': url,
+                            't': time.time()})
+        del S['alerts'][:-30]
+    head = {'merged': 'PR merged', 'closed': 'PR closed without merging'}.get(kind, kind)
+    toast('%s: %s #%s' % (head, repo, n) if n else head, title)
+
+
+def prs():
+    fields = 'number,title,state,isDraft,createdAt,mergedAt,closedAt,url,body,headRefName'
+    out, ME = {}, config.me()
+    for key, repo in REPOS.items():
+        rows = json.loads(run(['gh', 'pr', 'list', '-R', repo, '--author', ME, '--state', 'all', '--limit', '30',
+                               '--json', fields]))
+        have = {r['number'] for r in rows}
+        rows += [r for r in json.loads(run(['gh', 'pr', 'list', '-R', repo, '--search', '"Posted for @%s" in:body' % ME,
+                                            '--state', 'all', '--limit', '10', '--json', fields]))
+                 if r['number'] not in have]
+        for r in rows:
+            r['issues'] = pr_issues(r['title'], r.pop('body', ''))
+        rows.sort(key=lambda r: r['createdAt'], reverse=True)
+        for kind, p in pr_changes(SEEN, key, rows):
+            alert(kind, key, p['title'], p['number'], p['url'])
+        claims = json.loads(run(['gh', 'issue', 'list', '-R', repo, '--assignee', ME, '--state', 'open', '--limit', '20',
+                                 '--json', 'number,title,updatedAt,url']))
+        out[key] = {'repo': repo, 'prs': rows, 'claims': claims}
+    return out
+
+
+# ---- agents ----------------------------------------------------------------------------------------------------
+
+def processes():
+    q = ("Get-CimInstance Win32_Process -Filter \"Name='python.exe' or Name='codex.exe' or Name='ChatGPT.exe'\" | "
+         "Select-Object Name,CommandLine,CreationDate | ConvertTo-Json -Compress")
+    out = run(['powershell', '-NoProfile', '-NonInteractive', '-Command', q], timeout=30).strip()
+    rows = json.loads(out) if out else []
+    return [r for r in (rows if isinstance(rows, list) else [rows])]
+
+
+def harness_workers(ws=None):
+    """The settings' workers, read on every call so a new agent or key shows up by itself:
+    {worker: (name, lane, port or None, model, logo)}."""
+    ws = config.workers() if ws is None else ws
+    return {w: (i['agent'].capitalize(), 'key %d' % i['n'] if i['of'] > 1 else '', i['port'], i['model'], i['logo'])
+            for w, i in ws.items()}
+
+
+def port_open(port):
+    if not port:
+        return True   # a direct API or CLI worker: no proxy to be down
+    try:
+        socket.create_connection(('127.0.0.1', port), 0.3).close()
+        return True
+    except OSError:
+        return False
+
+
+def harness_view(events, now, born=0):
+    """A harness worker's card from its events.jsonl: rows in progress with every compile's score, recent rows,
+    today's and this week's totals. Rows started before `born` (the running process's start) belong to a run that was
+    stopped, and rows that logged an error were abandoned: neither is in progress."""
+    rows, recent, t0, week = {}, [], midnight(), now - 7 * 86400
+    today = {'rows': 0, 'exact': 0, 'tok': [0, 0]}
+    weekly = {'rows': 0, 'exact': 0, 'tok': [0, 0], 'tok_paid': [0, 0]}
+    for e in events:
+        a, what = e.get('addr'), e.get('what')
+        if what == 'start':
+            rows[a] = {'addr': a, 'n': e.get('n'), 'issue': e.get('issue'), 'started': e['t'], 'seed': e.get('best', -1),
+                       'best': max(e.get('best', 0), 0), 'compiles': [], 'last': e['t'], 'tok': [0, 0]}
+            continue
+        r = rows.get(a)
+        if r is None:
+            continue  # its start is older than what we read
+        if what == 'error':
+            del rows[a]
+            continue
+        r['last'], r['tok'] = e['t'], e.get('tok') or r['tok']
+        if what == 'done':
+            r.update(done=e['t'], exact=e.get('exact'), score=[e.get('eq'), e.get('tot')], best=e.get('best', r['best']))
+            recent.append(rows.pop(a))
+            for span, since in ((today, t0), (weekly, week)):
+                if e['t'] >= since:
+                    span['rows'] += 1
+                    span['exact'] += bool(e.get('exact'))
+                    span['tok'] = [span['tok'][0] + r['tok'][0], span['tok'][1] + r['tok'][1]]
+            if e['t'] >= week and e['t'] >= MUSE_FREE_UNTIL:
+                weekly['tok_paid'] = [weekly['tok_paid'][0] + r['tok'][0], weekly['tok_paid'][1] + r['tok'][1]]
+        else:
+            r['compiles'].append([e.get('round'), e.get('eq'), e.get('tot'), what, e['t']])
+            r['best'] = max(r['best'], e.get('best', 0))
+    active = sorted((r for r in rows.values() if now - r['last'] < 1800 and r['started'] >= born), key=lambda r: r['started'])
+    for r in active:  # rows in progress count toward today's tokens too
+        today['tok'] = [today['tok'][0] + r['tok'][0], today['tok'][1] + r['tok'][1]]
+    return {'active': active, 'recent': recent[-10:][::-1], 'last': events[-1]['t'] if events else None,
+            'today': today, 'week': weekly, 'rl': next((e.get('rl') for e in reversed(events) if e.get('rl')), None)}
+
+
+def short(s, n=170):
+    s = ' '.join(str(s or '').split())
+    return s if len(s) <= n else s[:n - 1] + '…'
+
+
+def codex_cmd(text):
+    """Something readable from a Codex tool call: the command it runs, else its first line of code."""
+    m = re.search(r'(?:cmd|command)\s*:\s*(["`\'])(.+?)\1', text or '', re.S)
+    if m:
+        return short(m.group(2))
+    lines = [l for l in (text or '').splitlines() if l.strip() and not l.strip().startswith('//')]
+    return short(lines[0]) if lines else ''
+
+
+RESULT = re.compile(r'[^\n]*(?:\d+/\d+ equal|\bEXACT\b|PRECHECK (?:PASS|FAIL)|\d+ drops?|\bSURVIVED\b)[^\n]*')
+
+
+def codex_view(lines, v=None):
+    """Fold a Codex rollout's lines into its card: folder, busy or not, last command, last result line, tokens."""
+    v = v or {'cwd': None, 'busy': False, 'last': None, 'cmd': None, 'said': None, 'result': None, 'tokens': None,
+              'model': None, 'id': None}
+    for o in jsonl(lines):
+        p, t = o.get('payload') or {}, o.get('type')
+        pt = p.get('type')
+        v['last'] = o.get('timestamp') or v['last']
+        if t == 'session_meta':
+            v['cwd'], v['id'], v['origin'] = p.get('cwd'), p.get('id'), p.get('originator')
+        elif t == 'turn_context':
+            v['cwd'], v['model'] = p.get('cwd') or v['cwd'], p.get('model') or v['model']
+        elif pt == 'task_started':
+            v['busy'] = True
+        elif pt in ('task_complete', 'turn_aborted'):
+            v['busy'] = False
+        elif pt == 'function_call' and p.get('name') != 'wait':
+            v['cmd'] = codex_cmd(p.get('arguments'))
+        elif pt == 'custom_tool_call':
+            v['cmd'] = codex_cmd(p.get('input'))
+        elif pt in ('function_call_output', 'custom_tool_call_output'):
+            out = p.get('output')
+            text = '\n'.join(x.get('text', '') for x in out) if isinstance(out, list) else str(out or '')
+            hits = RESULT.findall(text.replace('\\n', '\n'))
+            if hits:
+                v['result'] = short(hits[-1], 140)
+        elif pt == 'message' and p.get('role') == 'assistant':
+            v['said'] = short(' '.join(c.get('text', '') for c in p.get('content') or []), 240)
+        elif pt == 'token_count' and p.get('info'):
+            u = p['info'].get('total_token_usage') or {}
+            v['tokens'] = [u.get('input_tokens', 0), u.get('cached_input_tokens', 0), u.get('output_tokens', 0)]
+    return v
+
+
+def claude_view(lines, v=None):
+    """Fold a Claude Code session's lines into a Claude card: last tool call, last words, tokens (by message id)."""
+    v = v or {'last': None, 'tool': None, 'said': None, 'usage': {}, 'model': None}
+    for o in jsonl(lines):
+        v['last'] = o.get('timestamp') or v['last']
+        m = o.get('message') or {}
+        if o.get('type') != 'assistant' or not isinstance(m, dict):
+            continue
+        v['model'] = m.get('model') or v['model']
+        if m.get('usage') and m.get('id'):
+            u = m['usage']
+            v['usage'][m['id']] = [u.get('input_tokens', 0) + u.get('cache_creation_input_tokens', 0),
+                                   u.get('cache_read_input_tokens', 0), u.get('output_tokens', 0)]
+        for c in m.get('content') or []:
+            if c.get('type') == 'tool_use':
+                i = c.get('input') or {}
+                v['tool'] = short('%s: %s' % (c.get('name'), i.get('description') or i.get('command') or
+                                  i.get('file_path') or i.get('pattern') or ''), 170)
+            elif c.get('type') == 'text' and c.get('text', '').strip():
+                v['said'] = short(c['text'], 240)
+    return v
+
+
+EVENTS, FOLLOW, VIEWS = {}, {}, {}
+
+
+def follow(path):
+    if path not in FOLLOW:
+        FOLLOW[path] = Follow(path)
+    return FOLLOW[path].read()
+
+
+def codex_threads(home, now):
+    names = {}
+    for o in jsonl(follow(home + '/session_index.jsonl')):
+        VIEWS.setdefault(home + '#names', {})[o.get('id')] = o.get('thread_name')
+    names = VIEWS.get(home + '#names', {})
+    days = {(datetime.now() - timedelta(days=k)).strftime('%Y/%m/%d') for k in (0, 1)}
+    files = [p for d in days for p in glob.glob('%s/sessions/%s/rollout-*.jsonl' % (home, d))]
+    files = sorted((p for p in files if now - os.path.getmtime(p) < 6 * 3600), key=os.path.getmtime, reverse=True)[:3]
+    out = []
+    for p in files:
+        v = VIEWS[p] = codex_view(follow(p), VIEWS.get(p))
+        age = now - os.path.getmtime(p)
+        out.append(dict(v, name=names.get(v['id']), age=age, working=v['busy'] and age < 600))
+    return out
+
+
+def claim_progress(cmdline, created, events):
+    """A running harness's way through its --rows file: {total, done, exact, running}, counting only events since the
+    process started (an earlier pass over the same rows logged its own done lines). None without a readable rows file."""
+    m = re.search(r'--rows\s+"?([^"\s]+)', cmdline)
+    if not m:
+        return None
+    path = m.group(1) if os.path.isabs(m.group(1)) else os.path.join(TOOLS, m.group(1))  # relative to the state folder
+    try:
+        addrs = {l.split('\t')[1].upper() for l in open(path, encoding='utf-8') if len(l.split('\t')) >= 3}
+    except OSError:
+        return None
+    state = {}
+    for e in events:
+        if e['t'] >= created and e.get('addr') in addrs and e.get('what') in ('start', 'done'):
+            state[e['addr']] = 'running' if e['what'] == 'start' else 'exact' if e.get('exact') else 'done'
+    # shortcut: rows harness.py skips (already in matches.csv, or a cached .exact.json) log nothing and never count as done
+    n = lambda *k: sum(v in k for v in state.values())
+    arg = lambda name, dflt: int((re.search(r'--%s\s+(\d+)' % name, cmdline) or [0, dflt])[1])  # harness.py's defaults
+    return {'total': len(addrs), 'done': n('done', 'exact'), 'exact': n('exact'), 'running': n('running'),
+            'rounds': arg('rounds', 8), 'passes': arg('passes', 1)}
+
+
+def fleet_state(path=None):
+    """fleet.py's state: one file per fleet process (Muse and Ergo run as two), merged. path: a file or a pattern, for tests."""
+    whole = {'_activity': {}}
+    for f in glob.glob(path or TOOLS + '/fleet-state-*.json'):
+        one = json.load(open(f, encoding='utf-8'))   # OSError / ValueError: the caller's to handle
+        whole.update((k, v) for k, v in one.items() if not k.startswith('_'))
+        whole['_activity'].update(one.get('_activity') or {})
+    return whole
+
+
+def fleet_progress(cmdline, w, path=None):
+    """fleet.py's batch for the agent whose --fleet spec lists worker w: the open batch, else the last one."""
+    m = next((m for m in re.finditer(r'--fleet\s+"?(\w+)=([\w,]+)', cmdline) if w in m.group(2).split(',')), None)
+    try:
+        whole = fleet_state(path) if m else {}
+        st = whole.get(m.group(1)) if m else None
+    except (OSError, ValueError):
+        return None
+    act = (whole.get('_activity') or {}).get(m.group(1)) if m else None
+    b = st and (next((b for b in st if not b['final']), None) or st[-1])
+    out = {'activity': act[0], 'since': act[1]} if act else {}
+    if not b:
+        return out or None
+    res = {a: r for a, r in b['results'].items() if r.get('key') == w}  # this key's rows only, not the whole batch
+    run = [a for a, k in b['running'].items() if k == w]
+    cells = ''.join(('e' if res[a]['exact'] else 'm') if a in res else 'r' for a in sorted([*res, *run], key=lambda a: int(a, 16)))
+    order = sorted((r[1] for r in b['rows']), key=lambda a: int(a, 16))
+    return dict(out, total=len(b['rows']), done=len(res), exact=sum(r['exact'] for r in res.values()),
+                running=len(run), mine=True, cells=cells, rowof={a: order.index(a) + 1 for a in run},
+                rounds=8, passes=2, batch=b['num'])  # fleet.py runs harness.work with 8 rounds and 2 passes
+
+
+def fleet_timeline(path=None):
+    """One strip per fleet agent for the batch headed to its next PR, rows in address order:
+    e exact, m miss, r running, q queued."""
+    try:
+        whole = fleet_state(path)
+    except (OSError, ValueError):
+        return []
+    out = []
+    for ag, st in whole.items():
+        if ag.startswith('_') or not st:
+            continue
+        b = next((b for b in st if not b['final']), None) or st[-1]
+        res, run = b['results'], b['running']
+        rows = sorted(b['rows'], key=lambda r: int(r[1], 16))
+        cells = ''.join(('e' if res[r[1]]['exact'] else 'm') if r[1] in res else 'r' if r[1] in run else 'q' for r in rows)
+        tips = [[r[1], r[2], res[r[1]].get('key') if r[1] in res else run.get(r[1]),
+                 res[r[1]].get('score') if r[1] in res else None] for r in rows]  # addr, bytes, key, score
+        act = (whole.get('_activity') or {}).get(ag)
+        # the batch's clock, from the keys' harness events: its first row starting, and once it is final, its last row ending
+        addrs = {r[1] for r in b['rows']}
+        ts = [(e['t'], e['what']) for ev in list(EVENTS.values()) for e in ev
+              if e.get('what') in ('start', 'done') and e.get('addr') in addrs]
+        out.append({'agent': ag, 'started': min((t for t, w in ts if w == 'start'), default=None),
+                    'ended': max((t for t, w in ts if w == 'done'), default=None) if b['final'] else None, 'batch': b['num'], 'issue': b.get('issue'), 'pr': b.get('pr'), 'final': b['final'],
+                    'cells': cells, 'tips': tips, 'activity': act[0] if act else None, 'bytes': sum(r[2] for r in b['rows']),
+                    'exact_bytes': sum(r[2] for r in b['rows'] if res.get(r[1], {}).get('exact'))})
+    return out
+
+
+def created_at(r):
+    """Process start (epoch) from PowerShell 5.1's CIM date in JSON, "/Date(1765465200000)/"; 0 when missing."""
+    m = re.search(r'Date\((\d+)', str(r.get('CreationDate') or ''))
+    return int(m.group(1)) / 1000 if m else 0
+
+
+def agents():
+    now = time.time()
+    procs = processes()
+    cmdlines = [r.get('CommandLine') or '' for r in procs]
+    cards = []
+    for w, (name, lane, port, model, logo) in harness_workers().items():
+        ev = EVENTS.setdefault(w, [])
+        ev += jsonl(follow('%s/%s/harness/events.jsonl' % (TOOLS, w)))
+        del ev[:-20000]
+        mine = lambda r, f: (config.HERE + '/' + f) in (r.get('CommandLine') or '').replace('\\', '/')   # this folder's, not another copy's
+        run_ = next((r for r in procs if mine(r, 'harness.py') and re.search(r'--worker\s+%s\b' % w, r['CommandLine'])), None)
+        fl = None if run_ else next((r for r in procs if mine(r, 'fleet.py') and re.search(r'[=,]%s\b' % w, r['CommandLine'])), None)
+        v = harness_view(ev, now, created_at(run_ or fl) if run_ or fl else 0)
+        state = 'working' if run_ or fl else 'idle' if port_open(port) else 'offline'
+        claim = claim_progress(run_['CommandLine'], created_at(run_), ev) if run_ else fl and fleet_progress(fl['CommandLine'], w)
+        cards.append(dict(v, key=w, name=name, lane=lane, model=model, kind='harness', state=state, port=port,
+                          proxy=port_open(port), claim=claim, logo=logo))
+    app = any(r.get('Name') == 'ChatGPT.exe' for r in procs) or any(r.get('Name') == 'codex.exe' for r in procs)
+    for name, home in CODEX_HOMES.items():
+        if not os.path.exists(home + '/auth.json'):
+            continue
+        threads = codex_threads(home, now)
+        state = 'working' if any(t['working'] for t in threads) else 'idle' if app else 'offline'
+        cards.append({'key': name, 'name': name, 'kind': 'codex', 'state': state, 'threads': threads,
+                      'model': next((t['model'] for t in threads if t['model']), None)})
+    for name, (home, _) in CLAUDE_HOMES.items():
+        for p in sorted(glob.glob(home + CLAUDE_PROJECT + '/*.jsonl'), key=os.path.getmtime, reverse=True)[:1]:
+            v = VIEWS[p] = claude_view(follow(p), VIEWS.get(p))
+            age = now - os.path.getmtime(p)
+            tok = [sum(x[i] for x in v['usage'].values()) for i in range(3)]
+            key = name
+            cards.append({'key': key, 'name': key, 'kind': 'claude', 'state': 'working' if age < LIVE else 'idle',
+                          'model': v['model'], 'tool': v['tool'], 'said': v['said'], 'last': v['last'], 'tokens': tok})
+    return cards
+
+
+def near_misses():
+    """Rows any harness worker got to 85% or more without an exact match, and still unmatched on main."""
+    matched = {l.split(',')[0].upper() for l in run(['gh', 'api', 'repos/%s/contents/matches.csv' % REPOS['cpp'], '-H',
+                                                      'Accept: application/vnd.github.raw']).splitlines()[1:]}
+    best = {}
+    for w in harness_workers():
+        p = '%s/%s/harness/results.tsv' % (TOOLS, w)
+        for l in open(p, encoding='utf-8').read().splitlines() if os.path.exists(p) else []:
+            c = l.split('\t')
+            m = re.match(r'(\d+)/(\d+)$', c[3]) if len(c) > 3 else None
+            if m and int(m[2]) and c[1].upper() not in matched:
+                r = int(m[1]) / int(m[2])
+                if r > best.get(c[1].upper(), (0,))[0]:
+                    best[c[1].upper()] = (r, '%s/%s' % (m[1], m[2]), w, c[0])
+    rows = sorted(([a, *v] for a, v in best.items() if 0.85 <= v[0] < 1), key=lambda x: -x[1])
+    return rows[:15]
+
+
+# ---- usage -----------------------------------------------------------------------------------------------------
+
+def codex_limits(home):
+    """Live limits for the account signed in at home, from `codex app-server` (JSON-RPC account/rateLimits/read)."""
+    exe = CODEX_EXE if os.path.exists(CODEX_EXE) else 'codex.cmd'
+    p = subprocess.Popen([exe, 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         text=True, encoding='utf-8', env=dict(os.environ, CODEX_HOME=home), creationflags=NOWIN)
+    timer = threading.Timer(30, p.kill)
+    timer.start()
+    try:
+        for o in ({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'lsc4-portal', 'version': '1'}}},
+                  {'method': 'initialized'}, {'id': 2, 'method': 'account/rateLimits/read'}):
+            p.stdin.write(json.dumps(dict(o, jsonrpc='2.0')) + '\n')
+        p.stdin.flush()
+        for line in p.stdout:
+            o = json.loads(line)
+            if o.get('id') == 2:
+                if 'error' in o:
+                    raise RuntimeError(o['error'].get('message'))
+                rl = (o.get('result') or {}).get('rateLimits') or {}
+                win = lambda w: w and {'pct': w.get('usedPercent'), 'resets': w.get('resetsAt'),
+                                       'mins': w.get('windowDurationMins')}
+                return {'plan': rl.get('planType'), 'windows': [win(rl.get('primary')), win(rl.get('secondary'))],
+                        'credits': rl.get('credits'), 'reached': rl.get('rateLimitReachedType')}
+        raise RuntimeError('codex app-server gave no answer')
+    finally:
+        timer.cancel()
+        p.kill()
+
+
+AWS = {'at': 0, 'v': None}
+
+
+def aws_plan():
+    if time.time() - AWS['at'] > 600:
+        AWS['at'] = time.time()
+        try:
+            r = json.loads(run(['aws', 'freetier', 'get-account-plan-state', '--region', 'us-east-1', '--output', 'json'],
+                               timeout=40))
+            c = r.get('accountPlanRemainingCredits') or {}
+            AWS['v'] = {'type': r.get('accountPlanType'), 'status': r.get('accountPlanStatus'),
+                        'credits': c.get('amount'), 'unit': c.get('unit'), 'expires': r.get('accountPlanExpirationDate')}
+        except Exception as e:
+            AWS['v'] = {'err': str(e)}
+        AWS['v']['read'] = AWS['at']
+    return AWS['v']
+
+
+def claude_limits(home, cfg):
+    """One Claude account's 5 h / week use: its status line reading when that is newer, else the cache Claude Code writes when it starts."""
+    d = json.load(open(cfg, encoding='utf-8'))
+    acct = d.get('oauthAccount')
+    if not acct:
+        raise FileNotFoundError(cfg)
+    at = lambda v: v if v is None or isinstance(v, (int, float)) else datetime.fromisoformat(v).timestamp()
+    c = d.get('cachedUsageUtilization') or {}
+    ut = c.get('utilization') or {}
+    win = lambda w: w and {'pct': w.get('utilization'), 'resets': at(w.get('resets_at'))}
+    out = {'plan': (acct.get('organizationType') or '').replace('claude_', '').capitalize(), 'src': 'cache',
+           'windows': [win(ut.get('five_hour')), win(ut.get('seven_day'))], 'read': (c.get('fetchedAtMs') or 0) / 1000}
+    sl = home + '/portal-statusline.json'
+    if os.path.exists(sl) and os.path.getmtime(sl) > out['read']:
+        st = json.load(open(sl, encoding='utf-8'))
+        rl = st.get('rate_limits') or {}
+        win = lambda w: w and {'pct': w.get('used_percentage'), 'resets': at(w.get('resets_at'))}
+        out.update(src='status line', windows=[win(rl.get('five_hour')), win(rl.get('seven_day'))], read=os.path.getmtime(sl),
+                   model=(st.get('model') or {}).get('display_name'), cost=(st.get('cost') or {}).get('total_cost_usd'))
+    return out
+
+
+def usage():
+    now, u = time.time(), {}
+    for name, home in CODEX_HOMES.items():
+        if not os.path.exists(home + '/auth.json'):
+            continue   # not used on this PC
+        try:
+            u[name] = codex_limits(home)
+        except Exception as e:
+            u[name] = {'err': str(e)}
+    for name, (home, cfg) in CLAUDE_HOMES.items():
+        try:
+            u[name] = claude_limits(home, cfg)
+        except FileNotFoundError:
+            continue   # not used on this PC
+        except Exception as e:
+            u[name] = {'err': str(e)}
+    tok = lambda ws, k: [sum(harness_view(EVENTS.get(w, []), now)[k]['tok'][i] for w in ws) for i in (0, 1)]
+    ws, agents_ = config.workers(), []
+    for a in dict.fromkeys(i['agent'] for i in ws.values()):
+        mine = [w for w, i in ws.items() if i['agent'] == a]
+        i = ws[mine[0]]
+        box = {'name': a, 'model': i['model'], 'connect': i['connect'], 'logo': i['logo'], 'keys': len(mine),
+               'today': tok(mine, 'today'), 'week': tok(mine, 'week'),
+               'rl': {w: harness_view(EVENTS.get(w, []), now)['rl'] for w in mine}}
+        if 'api.meta.ai' in (i.get('url') or ''):   # Muse: free for a while, then priced
+            paid = [sum(harness_view(EVENTS.get(w, []), now)['week']['tok_paid'][k] for w in mine) for k in (0, 1)]
+            box.update(free_until=MUSE_FREE_UNTIL, billing='https://dev.meta.ai/billing',
+                       cost_week=round((paid[0] * MUSE_PRICE[0] + paid[1] * MUSE_PRICE[1]) / 1e6, 4))
+        if 'bedrock/' in json.dumps(i['litellm']):
+            box['aws'] = aws_plan()
+        agents_.append(box)
+    u['agents'] = agents_
+    return u
+
+
+# ---- serving ---------------------------------------------------------------------------------------------------
+
+def every(name, secs, fn):
+    def loop():
+        while True:
+            t0, wait = time.time(), secs
+            try:
+                v = fn()
+                with LOCK:
+                    S[name], S['at'][name] = v, time.time()
+                    S['err'].pop(name, None)
+            except Exception as e:
+                with LOCK:
+                    S['err'][name] = '%s: %s' % (type(e).__name__, e)
+                wait = min(secs, 60)   # a failed read (no clone yet, gh signed out) tries again within a minute
+            time.sleep(max(1.0, wait - (time.time() - t0)))
+    threading.Thread(target=loop, name=name, daemon=True).start()
+
+
+# ---- settings ------------------------------------------------------------------------------------------------
+
+NAME = re.compile(r'^[a-z][a-z0-9]{0,15}$')   # agent names go into worker names, folder names and branch names
+JOBS = {}   # long settings-page jobs (setup, check, dry run): name -> {'running', 'log', 'result'}
+
+
+def settings_view():
+    """The settings for the page: key names only, never a key."""
+    s = config.load()
+    try:
+        me = config.me()
+    except Exception as e:
+        me = None
+    ks = config.keys()
+    for a in s['agents']:
+        a['keys'] = [{'name': k, 'set': bool(ks.get(k))} for k in a.get('keys', [])]
+    return {'settings': s, 'presets': config.PRESETS, 'me': me, 'jobs': JOBS, 'running': fleet_running()}
+
+
+RUNNING = [0, []]   # when read, what: the settings page polls every 2 s, PowerShell takes about one
+
+
+def fleet_running():
+    """Agents whose fleet process runs (fleet.py --status's view, from this portal's process list)."""
+    if time.time() - RUNNING[0] < 5:
+        return RUNNING[1]
+    try:
+        procs = processes()
+    except Exception:
+        return []
+    out = []
+    for r in procs:
+        c = (r.get('CommandLine') or '').replace('\\', '/')
+        m = re.search(r'--fleet\s+"?(\w+)=', c)
+        if m and config.HERE + '/fleet.py' in c:
+            out.append(m.group(1))
+    RUNNING[:] = [time.time(), sorted(set(out))]
+    return RUNNING[1]
+
+
+def save_settings(new):
+    """Paths and agents from the page; each agent keeps the key names stored for it (keys change only through /api/key)."""
+    s, old = config.load(), {a['name']: a for a in config.load()['agents']}
+    for k in ('cpp_repo', 'rust_repo', 'xdk', 'image'):
+        if k in new:
+            s[k] = str(new[k]).strip().strip('"').replace('\\', '/')
+    for k in ('portal_port', 'max_prs'):
+        if k in new:
+            s[k] = int(new[k])
+    if 'agents' in new:
+        agents, seen = [], set()
+        for a in new['agents']:
+            name = str(a.get('name', '')).strip().lower()
+            if not NAME.match(name) or name in seen:
+                raise ValueError('agent name "%s": use 1-16 lowercase letters and digits, starting with a letter, each name once' % name)
+            if a.get('connect') not in ('direct', 'litellm', 'claude-cli', 'codex-cli'):
+                raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
+            seen.add(name)
+            b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
+                                   'max_tokens', 'jobs', 'batch', 'enabled') if k in a}
+            for k in ('jobs', 'batch', 'max_tokens'):
+                if k in b:
+                    b[k] = int(b[k])
+            b.update(name=name, keys=old.get(name, {}).get('keys', []))
+            agents.append(b)
+        s['agents'] = agents
+    config.save(s)
+
+
+def run_job(name, fn):
+    """Run fn(say) in the background; the page polls /api/settings and shows its log lines as they come."""
+    if JOBS.get(name, {}).get('running'):
+        return
+    j = JOBS[name] = {'running': True, 'log': [], 'result': None, 'started': time.time()}
+
+    def go():
+        try:
+            j['result'] = fn(lambda line: j['log'].append(str(line)))
+        except Exception as e:
+            j['log'].append('error: %s' % e)
+        j['running'] = False
+    threading.Thread(target=go, daemon=True).start()
+
+
+def test_agent(name, say):
+    """One tiny request to the agent's first worker, through the same code the fleet uses."""
+    import harness
+    harness.BACKENDS.clear()
+    harness.BACKENDS.update(config.workers())
+    w = next((w for w, i in harness.BACKENDS.items() if i['agent'] == name), None)
+    if not w:
+        raise RuntimeError('%s is not enabled or has no key yet' % name)
+    i = harness.BACKENDS[w]
+    if i['port'] and not port_open(i['port']):
+        argv, d, env = config.proxy_argv(w, i)
+        say('starting its LiteLLM proxy on :%d (the first start downloads LiteLLM, up to a few minutes)' % i['port'])
+        config.launch(argv, d, d + '/proxy.log', env)
+        for _ in range(120):
+            if port_open(i['port']):
+                break
+            time.sleep(2)
+        else:
+            raise RuntimeError('the proxy did not answer; read state/%s/proxy.log' % w)
+    say('asking %s (%s) for one word' % (w, i['model']))
+    t0, usage = time.time(), [0, 0]
+    reply = harness.ask(w, [{'role': 'user', 'content': 'Reply with the single word: ok'}], usage)
+    say('answered in %.1f s: %r (%d tokens in, %d out)' % (time.time() - t0, reply.strip()[:80], *usage))
+    return True
+
+
+def dry_run(name, say):
+    """nextbatch's own pick for this agent, posting nothing: shows the rows it would claim, or why it refuses."""
+    i = next((i for i in config.workers().values() if i['agent'] == name), None)
+    if not i:
+        raise RuntimeError('%s is not enabled' % name)
+    say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (about a minute)')
+    config.git('fetch', '-q', 'origin', 'main', cwd=config.RN)
+    config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)
+    r = subprocess.run([config.PY, '-I', 'tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model', i['model'],
+                        '--dry-run'], cwd=config.RN, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                       timeout=1200, creationflags=NOWIN)
+    for l in (r.stdout + r.stderr).strip().splitlines()[-40:]:
+        say(l)
+    return r.returncode == 0
+
+
+def fleet_cmd(*args):
+    r = subprocess.run([config.PY, '-I', config.HERE + '/fleet.py', *args], capture_output=True, text=True, encoding='utf-8',
+                       errors='replace', timeout=120, creationflags=NOWIN)
+    return (r.stdout + r.stderr).strip()
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, '.js': 'text/javascript',
+                      '.json': 'application/json', '.svg': 'image/svg+xml'}
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, directory=HERE, **k)
+
+    def local(self):
+        return (self.headers.get('Host') or '').rsplit(':', 1)[0] in ('127.0.0.1', 'localhost')
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj, default=str).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if not self.local():
+            return self.send_error(403)  # only this PC's own browser, never a page that rebinds a name to us
+        path = self.path.split('?')[0]
+        if path == '/api/state':
+            with LOCK:
+                return self.send_json(dict(S, now=time.time()))
+        if path == '/api/settings':
+            return self.send_json(settings_view())
+        return super().do_GET()
+
+    def do_POST(self):
+        # Another site's page can't send a custom header without a CORS preflight this server never answers, and a
+        # rebound name fails the Host check: only this portal's own pages can change settings or start anything.
+        origin = self.headers.get('Origin')
+        if not self.local() or self.headers.get('X-Portal') != '1' or (origin and re.sub(r'^https?://', '', origin) != self.headers.get('Host')):
+            return self.send_error(403)
+        try:
+            body = json.loads(self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 1 << 20)) or b'{}')
+            path = self.path.split('?')[0]
+            if path == '/api/settings':
+                save_settings(body)
+                return self.send_json(settings_view())
+            if path == '/api/key':
+                if body.get('drop'):
+                    config.drop_key(body['agent'], body['drop'])
+                elif str(body.get('value', '')).strip():
+                    config.add_key(body['agent'], str(body['value']))
+                return self.send_json(settings_view())
+            if path == '/api/job':
+                kind, agent = body.get('kind'), body.get('agent', '')
+                fn = {'check': lambda say: [say('%s %s  %s' % ('ok' if ok else 'NO', item, d)) for item, ok, d in config.check()],
+                      'setup': config.setup_repos,
+                      'test': lambda say: test_agent(agent, say),
+                      'dryrun': lambda say: dry_run(agent, say)}.get(kind)
+                if not fn:
+                    raise ValueError('unknown job %r' % kind)
+                run_job('%s:%s' % (kind, agent) if agent else kind, fn)
+                return self.send_json(settings_view())
+            if path == '/api/fleet':
+                act, agent = body.get('action'), body.get('agent')
+                if act not in ('up', 'stop', 'restart') or (agent and not NAME.match(agent)):
+                    raise ValueError('unknown action')
+                out = fleet_cmd('--' + act, *([agent] if agent else []))
+                return self.send_json(dict(settings_view(), output=out))
+            return self.send_error(404)
+        except (ValueError, KeyError, StopIteration) as e:
+            return self.send_json({'error': str(e) or type(e).__name__}, 400)
+
+    def end_headers(self):
+        if self.path.split('?')[0] not in ('/api/state', '/api/settings') and self.command == 'GET':  # those send no-store
+            self.send_header('Cache-Control', 'no-cache')  # re-check the page's own files on every load, so edits show on reload
+        super().end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+def selftest():
+    import tempfile
+    f = {'generated_at': 'x', 'charts': {'days': [['2026-12-11', 10, 0, 0, 10, 0, 80, 100, 0, 0, 100, 0, 800, 20, 300]],
+                                         'lb': [['d', {'Tester': [5, 1], 'tester': [2, 0]}]],
+                                         'cpp': [['d', {'Tester': 6, 'a': 9, 'b': 2}]]},
+         'events': [{'k': 'gate', 'n': 7, 't': 2, 'x': 'new'}, {'k': 'gate', 'n': 7, 't': 1, 'x': 'old'},
+                    {'k': 'pr', 'who': 'Tester', 'n': 7}]}
+    v = parse_feed(f, 'Tester')
+    assert v['team']['functions'] == 100 and v['team']['rust'] == [20, 20.0, 20.0] and v['team']['proven'] == [10, 10.0, 10.0]
+    assert v['team']['cpp'][:3] == [20, 20.0, 30.0] and v['me']['rust_bytes'] == 7 and v['me']['cpp_rank'] == 2
+    assert v['gates']['7'][1] == 'new' and len(v['mine']) == 1
+    assert parse_feed({}, 'x') is None and parse_feed({'charts': {'days': [['d', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]}}, 'x')
+    assert pr_issues('105, 68: match rows', '') == [68, 105] and pr_issues('x', 'Closes #2780\nfixes SuperSloppers/a#9') == [9, 2780]
+    assert pr_issues('no issue here', None) == []
+    seen = {}
+    assert pr_changes(seen, 'cpp', [{'number': 1, 'state': 'MERGED'}, {'number': 2, 'state': 'OPEN'}]) == []
+    ch = pr_changes(seen, 'cpp', [{'number': 1, 'state': 'MERGED'}, {'number': 2, 'state': 'MERGED'}])
+    assert [(k, p['number']) for k, p in ch] == [('merged', 2)]
+    assert pr_changes(seen, 'cpp', [{'number': 2, 'state': 'MERGED'}]) == []
+    d = tempfile.mkdtemp()
+    open(d + '/rows.tsv', 'w', encoding='utf-8').write('1\tA\t8\n2\tb\t8\n3\tC\t8\nbad line\n')
+    ev = [{'t': 5, 'addr': 'A', 'what': 'done', 'exact': True},   # an earlier pass: before the process started
+          {'t': 20, 'addr': 'A', 'what': 'start'}, {'t': 30, 'addr': 'A', 'what': 'done', 'exact': True},
+          {'t': 21, 'addr': 'B', 'what': 'start'}, {'t': 31, 'addr': 'B', 'what': 'done', 'exact': False},
+          {'t': 22, 'addr': 'C', 'what': 'start'}, {'t': 23, 'addr': 'C', 'what': 'compile'}]
+    assert claim_progress('python harness.py --rows %s/rows.tsv --worker muse --passes 2' % d, 10, ev) == \
+        {'total': 3, 'done': 2, 'exact': 1, 'running': 1, 'rounds': 8, 'passes': 2}
+    assert claim_progress('python harness.py --rows %s/rows.tsv --rounds 5' % d, 10, ev[:1]) == \
+        {'total': 3, 'done': 0, 'exact': 0, 'running': 0, 'rounds': 5, 'passes': 1}
+    assert claim_progress('python harness.py --worker muse', 10, ev) is None and claim_progress('--rows nope.tsv', 0, ev) is None
+    assert created_at({'CreationDate': '/Date(1765465200000)/'}) == 1765465200 and created_at({}) == 0
+    json.dump({'muse': [{'num': 1, 'final': True, 'rows': [['-', 'A', 4, '']], 'results': {}, 'running': {}},
+                        {'num': 2, 'final': False, 'rows': [['-', a, 4, ''] for a in ('D', 'C', 'B', 'A')],
+                         'running': {'C': 'muse2'},
+                         'results': {'A': {'exact': True, 'key': 'muse'}, 'B': {'exact': False, 'key': 'muse2'}}}]},
+              open(d + '/fl.json', 'w'))
+    fc = 'python fleet.py --fleet muse=muse,muse2:200:3 --fleet ergo=ergo:60:2'
+    assert fleet_progress(fc, 'muse2', d + '/fl.json') == \
+        {'total': 4, 'done': 1, 'exact': 0, 'running': 1, 'mine': True, 'cells': 'mr', 'rowof': {'C': 3}, 'rounds': 8, 'passes': 2, 'batch': 2}
+    assert fleet_progress(fc, 'muse', d + '/fl.json') == \
+        {'total': 4, 'done': 1, 'exact': 1, 'running': 0, 'mine': True, 'cells': 'e', 'rowof': {}, 'rounds': 8, 'passes': 2, 'batch': 2}
+    EVENTS['t-muse'] = [{'t': 5.0, 'addr': 'A', 'what': 'start'}, {'t': 9.0, 'addr': 'A', 'what': 'done'},
+                        {'t': 3.0, 'addr': 'Z', 'what': 'start'}]   # Z: not in the batch
+    assert fleet_timeline(d + '/fl.json') == [{'agent': 'muse', 'started': 5.0, 'ended': None, 'batch': 2, 'issue': None, 'pr': None, 'final': False,
+                                               'cells': 'emrq', 'tips': [['A', 4, 'muse', None], ['B', 4, 'muse2', None],
+                                                                                 ['C', 4, 'muse2', None], ['D', 4, None, None]],
+                                               'activity': None, 'bytes': 16, 'exact_bytes': 4}]
+    del EVENTS['t-muse']
+    assert fleet_progress(fc, 'ergo', d + '/fl.json') is None and fleet_progress(fc, 'muse9', d + '/fl.json') is None
+    json.dump({'_activity': {'ergo': ['claiming 60 rows', 100.0]}, 'ergo': []}, open(d + '/fl.json', 'w'))
+    assert fleet_progress(fc, 'ergo', d + '/fl.json') == {'activity': 'claiming 60 rows', 'since': 100.0}
+    json.dump({'muse': [], '_activity': {'muse': ['a', 1.0]}}, open(d + '/fleet-state-muse.json', 'w'))
+    json.dump({'ergo': [], '_activity': {'ergo': ['b', 2.0]}}, open(d + '/fleet-state-ergo.json', 'w'))
+    assert fleet_state(d + '/fleet-state-*.json') == {'muse': [], 'ergo': [], '_activity': {'muse': ['a', 1.0], 'ergo': ['b', 2.0]}}
+    p = d + '/events.jsonl'
+    now = time.time()
+    with open(p, 'w', encoding='utf-8') as fh:
+        fh.write(json.dumps({'t': now - 50, 'addr': 'A', 'n': '3', 'what': 'start', 'best': -1.0}) + '\n')
+        fh.write(json.dumps({'t': now - 40, 'addr': 'A', 'what': 'compile', 'round': 1, 'eq': 3, 'tot': 9, 'best': 0.33, 'tok': [10, 5]}) + '\n')
+        fh.write('{"t": %s, "addr": "A", "what": "comp' % now)  # half written
+    fo = Follow(p)
+    ev = jsonl(fo.read())
+    hv = harness_view(ev, now)
+    assert len(hv['active']) == 1 and hv['active'][0]['compiles'][0][1:3] == [3, 9] and hv['today']['tok'] == [10, 5]
+    assert harness_view(ev, now, born=now - 45)['active'] == []   # started before the running process: a stopped run
+    assert harness_view(ev + [{'t': now, 'addr': 'A', 'what': 'error'}], now)['active'] == []   # abandoned
+    with open(p, 'a', encoding='utf-8') as fh:
+        fh.write('ile", "round": 2, "eq": 9, "tot": 9, "best": 1.0, "exact": true, "tok": [20, 9]}\n')
+        fh.write(json.dumps({'t': now, 'addr': 'A', 'what': 'done', 'eq': 9, 'tot': 9, 'best': 1.0, 'exact': True, 'tok': [20, 9]}) + '\n')
+    ev += jsonl(fo.read())
+    hv = harness_view(ev, now)
+    assert hv['active'] == [] and hv['recent'][0]['exact'] and len(hv['recent'][0]['compiles']) == 2
+    assert hv['today'] == {'rows': 1, 'exact': 1, 'tok': [20, 9]}
+    assert harness_view([], now)['last'] is None and Follow(d + '/missing').read() == []
+    cv = codex_view([json.dumps({'type': 'session_meta', 'payload': {'cwd': 'C:\\w', 'id': 'i'}}),
+                     json.dumps({'type': 'event_msg', 'payload': {'type': 'task_started'}}),
+                     json.dumps({'type': 'response_item', 'payload': {'type': 'custom_tool_call', 'input': '// x\nawait tools.exec_command({cmd: "python tools/match.py src/A.cpp"})'}}),
+                     json.dumps({'type': 'response_item', 'payload': {'type': 'custom_tool_call_output', 'output': [{'text': 'a\nA ?f /O2: 5/7 equal, mine 7, theirs 7\nb'}]}}),
+                     'not json'])
+    assert cv['busy'] and cv['cwd'] == 'C:\\w' and cv['cmd'] == 'python tools/match.py src/A.cpp' and '5/7 equal' in cv['result']
+    assert codex_view([json.dumps({'type': 'event_msg', 'payload': {'type': 'task_complete'}})], cv)['busy'] is False
+    cl = claude_view([json.dumps({'type': 'assistant', 'timestamp': 't', 'message': {'id': 'm', 'model': 'x', 'usage': {'input_tokens': 1, 'output_tokens': 2},
+                                  'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'description': 'List files'}}]}})] * 2)
+    assert cl['tool'] == 'Bash: List files' and list(cl['usage'].values()) == [[1, 0, 2]]
+    w = lambda a, n, of, port, model: dict(agent=a, n=n, of=of, port=port, model=model, logo=None)
+    hw = harness_workers({'muse': w('muse', 1, 2, None, 'muse-ember-1.1'), 'muse2': w('muse', 2, 2, None, 'muse-ember-1.1'),
+                          'ergo': w('ergo', 1, 1, 4100, 'amazon-ergo-1.0')})
+    assert list(hw) == ['muse', 'muse2', 'ergo'] and hw['muse2'] == ('Muse', 'key 2', None, 'muse-ember-1.1', None)
+    assert hw['ergo'] == ('Ergo', '', 4100, 'amazon-ergo-1.0', None) and port_open(None)
+    keep = config.SETTINGS_FILE, config.KEYS_FILE
+    config.SETTINGS_FILE, config.KEYS_FILE = d + '/s.json', d + '/k.json'
+    try:
+        save_settings({'xdk': ' "C:\\x\\XDK" ', 'agents': [{'name': 'Muse', 'connect': 'direct', 'jobs': '3', 'api_model': 'm'}]})
+        config.add_key('muse', 'sk-secret')
+        save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4, 'keys': ['forged']}]})
+        st = config.load()
+        assert st['xdk'] == 'C:/x/XDK' and st['agents'][0]['keys'] == ['muse_1'] and st['agents'][0]['jobs'] == 4
+        config.ME[:] = ['tester']
+        assert 'sk-secret' not in json.dumps(settings_view()) and settings_view()['settings']['agents'][0]['keys'] == [{'name': 'muse_1', 'set': True}]
+        for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
+                    {'agents': [{'name': 'x', 'connect': 'direct'}, {'name': 'x', 'connect': 'direct'}]}):
+            try:
+                save_settings(bad)
+                assert False, bad
+            except ValueError:
+                pass
+    finally:
+        config.SETTINGS_FILE, config.KEYS_FILE = keep
+        config.ME.clear()
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = tmp + '/.claude.json'
+        json.dump({'oauthAccount': {'organizationType': 'claude_pro'}, 'cachedUsageUtilization': {'fetchedAtMs': 1000, 'utilization': {
+            'five_hour': {'utilization': 0, 'resets_at': None}, 'seven_day': {'utilization': 19, 'resets_at': '2026-12-13T01:59:59.650016+00:00'}}}},
+            open(cfg, 'w'))
+        cl = claude_limits(tmp, cfg)
+        assert cl['plan'] == 'Pro' and cl['src'] == 'cache' and cl['windows'][0] == {'pct': 0, 'resets': None}
+        assert cl['windows'][1]['pct'] == 19 and int(cl["windows"][1]["resets"]) == 1797127199
+        json.dump({'rate_limits': {'five_hour': {'used_percentage': 42, 'resets_at': 1796700000}}}, open(tmp + '/portal-statusline.json', 'w'))
+        cl = claude_limits(tmp, cfg)
+        assert cl['src'] == 'status line' and cl['windows'][0]['pct'] == 42 and cl['windows'][1] is None
+        json.dump({}, open(cfg, 'w'))
+        try:
+            claude_limits(tmp, cfg)
+            assert False, 'a config with no account should read as not signed in'
+        except FileNotFoundError:
+            pass
+    print('selftest ok')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--port', type=int, default=int(config.load()['portal_port']))
+    ap.add_argument('--selftest', action='store_true')
+    ap.add_argument('--test-alert', type=int, metavar='SECS',
+                    help='raise one test "merged" alert SECS seconds after start: checks the toast and the page end to end')
+    args = ap.parse_args()
+    if args.selftest:
+        return selftest()
+    if args.test_alert is not None:
+        threading.Timer(args.test_alert, alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
+    for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('feed', 60, feed), ('prs', 60, prs), ('usage', 60, usage),
+                           ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses)):
+        every(name, secs, fn)
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
+    print('Agent portal on http://127.0.0.1:%d  (Ctrl+C stops it)' % args.port, flush=True)
+    srv.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,916 @@
+"""Rolling batches for harness.py. Each agent claims a batch with nextbatch.py --cpp, and one queue per batch feeds
+every API key it has. When the queue is empty and 3 keys (all of them, if it has fewer) have nothing left running, the
+batch's matches go up as one PR, its misses are released on the hand-out issue, and the next batch is claimed: one or
+two slow rows never hold the rest. Rows still running then are named in the PR; when they finish, matches are pushed to
+its branch (or carried into the next batch's PR if it has closed) and misses are released.
+
+  python -I fleet.py --up              start every enabled agent's fleet that is not running (settings.json)
+  python -I fleet.py --stop [agent]     stop one fleet, or all of them
+  python -I fleet.py --restart <agent>  stop it and start it again (after changing its settings)
+  python -I fleet.py --portal [--open]  start only the portal, http://127.0.0.1:8787 (start.cmd does this, and opens it)
+  python -I fleet.py --status           one look: processes, proxies, batches, what it is doing
+  python -I fleet.py --selftest
+
+One process per agent, so a slow or broken agent never holds up another. Everything it starts (each fleet, the LiteLLM
+proxies and the portal, which it restarts when one has been down 30 s) runs with no window and outlives the terminal or
+Claude Code session that started it.
+
+--fleet <agent>=<harness workers, one per API key>:<rows per claim>:<rows at once per key>; claims go in the order given,
+and nextbatch hands out the smallest rows first. The README allows a PR only after `match.py --all` prints EXACT, so each
+branch starts from a main commit whose --all run passed in the worktree (checked out detached), and every new row is
+compiled again from its committed source. State: state/fleet-state-<agent>.json. Create state/fleet.stop to finish
+every batch and claim no more.
+"""
+import argparse, collections, contextlib, csv, difflib, glob, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
+import config, harness
+
+T, PY = harness.TOOLS, harness.PY
+SETTINGS = config.load()
+CPP = SETTINGS['cpp_repo']
+RN = config.RN   # a sparse clone of the Rust repo, for tools/nextbatch.py
+CRED = config.CRED   # git through gh's sign-in
+STATE, STOP = None, T + '/fleet.stop'   # STATE: fleet-state-<agent>.json, one per fleet process (main sets it)
+LOCK = threading.Condition()   # guards every batch dict and Agent.busy
+CHECKED, CHECK_LOCK, RN_LOCK = {}, threading.Lock(), threading.Lock()   # main sha -> (EXACT, total) from a passing --all
+WT = None
+ACTIVITY = {}   # agent -> [what the fleet is doing for it, since]; the portal shows it on the agent's cards
+STREAK = collections.Counter()   # key -> model calls that failed in a row
+MAX_PRS = int(SETTINGS['max_prs'])   # open C++ PRs one person may have (JOIN.md), counting every fleet's and your own
+
+
+def log(*a):
+    print(time.strftime('%H:%M:%S'), *a, flush=True)
+
+
+def sh(cmd, cwd=None, inp=None, env=None):
+    r = subprocess.run(cmd, cwd=cwd, input=inp, capture_output=True, env=env, timeout=600)   # a stalled git or gh raises
+    out = r.stdout.decode('utf-8', 'replace')
+    if r.returncode:
+        raise RuntimeError('%s failed: %s' % (' '.join(cmd[:5]), (r.stderr.decode('utf-8', 'replace') or out)[-500:]))
+    return out
+
+
+def doing(ag, text):
+    if text:
+        ACTIVITY[ag.name] = [text, time.time()]
+        log('%s: %s' % (ag.name, text))
+    else:
+        ACTIVITY.pop(ag.name, None)
+    with LOCK:
+        save()
+
+
+def git(*a, **k):
+    return sh(['git', '-C', WT, *a], **k)
+
+
+def hist(runs):
+    b = collections.Counter('1' if n <= 1 else '2-3' if n <= 3 else '4-8' if n <= 8 else '9-15' if n <= 15 else
+                            '16-30' if n <= 30 else '31+' for n in runs)
+    return ' · '.join('%s: %d' % (k, b[k]) for k in ('1', '2-3', '4-8', '9-15', '16-30', '31+'))
+
+
+def words(diff):
+    """'** addr  ours | theirs' lines as `ours` | `theirs` pairs."""
+    out = []
+    for l in diff:
+        p = l[2:].strip().split(None, 1)
+        ours, _, theirs = (p[1] if len(p) > 1 else '').partition('|')
+        out.append('`%s` | `%s`' % (ours.strip(), theirs.strip()))
+    return '; '.join(out)
+
+
+def describe(src):
+    m = re.match(r'\s*//\s*0x[0-9A-Fa-f]+:\s*(.+)', src or '')
+    return (m.group(1).strip() if m else '-').replace('|', '/').rstrip('.')
+
+
+def near_miss(r):
+    """The best score before the EXACT compile, from the key's events.jsonl."""
+    ev = [json.loads(l) for l in open('%s/%s/harness/events.jsonl' % (T, r['key']), encoding='utf-8') if r['addr'] in l]
+    ev = [e for e in ev if e['addr'] == r['addr']]
+    last = max((i for i, e in enumerate(ev) if e['what'] == 'start'), default=0)
+    c = [(e['eq'], e['tot']) for e in ev[last:] if e['what'] in ('start', 'compile') and e['tot'] and not e['exact']]
+    eq, tot = max(c, key=lambda x: x[0] / x[1], default=(0, 0))
+    return '%d/%d' % (eq, tot)
+
+
+def change(r):
+    """What the last step to EXACT changed: the previous different source in the conversation against the final one."""
+    p = '%s/%s/harness/%s.json' % (T, r['key'], r['addr'])
+    msgs = json.load(open(p, encoding='utf-8')) if os.path.exists(p) else []
+    srcs = [harness.parse_reply(m['content'])[0] for m in msgs if m['role'] == 'assistant']
+    prev = next((s for s in reversed(srcs) if s and s.strip() != r['src'].strip()), None)
+    if prev is None:
+        return 'the same source, built with %s' % r['flags']
+    d = [l for l in difflib.unified_diff(prev.splitlines(), r['src'].splitlines(), lineterm='', n=0)
+         if l[:1] in '+-' and l[:3] not in ('+++', '---') and l[1:].strip()]
+    side = lambda c: ' / '.join(['`%s`' % l[1:].strip() for l in d if l[0] == c][:2]) or 'nothing'
+    return '%s in place of %s' % (side('+'), side('-'))
+
+
+class Agent:
+    def __init__(s, spec):
+        s.name, rest = spec.split('=')
+        keys, count, jobs = rest.split(':')
+        s.keys, s.count, s.jobs = keys.split(','), int(count), int(jobs)
+        s.line = config.line(s.keys[0], harness.BACKENDS[s.keys[0]])   # <github>/<agent> (<model>)
+        s.model = harness.BACKENDS[s.keys[0]]['model']
+        s.batches, s.busy, s.wait_until, s.matched = [], {k: 0 for k in s.keys}, 0, {}
+
+    def cur(s):
+        return next((b for b in s.batches if not b['final']), None)
+
+    def by(s, key):
+        return '%s (key %d)' % (s.name.capitalize(), s.keys.index(key) + 1) if len(s.keys) > 1 else s.name.capitalize()
+
+
+AGENTS = []
+
+
+@contextlib.contextmanager
+def flock(name, stale):
+    """A lock shared with the other fleet process (Muse and Ergo run as two): a file made with O_EXCL."""
+    p = '%s/%s.lock' % (T, name)
+    while True:
+        try:
+            fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())   # --restart frees the locks of the run it kills
+            os.close(fd)
+            break
+        except FileExistsError:
+            try:   # shortcut: a run killed while holding it leaves the file; it counts as free after `stale` seconds
+                if time.time() - os.path.getmtime(p) > stale:
+                    os.remove(p)
+            except OSError:
+                pass
+            time.sleep(2)
+    try:
+        yield
+    finally:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def shared_checks():
+    """Full checks either fleet process has passed (each saves its own in its state file)."""
+    for f in glob.glob(T + '/fleet-state-*.json'):
+        try:
+            CHECKED.update((k, tuple(v)) for k, v in json.load(open(f, encoding='utf-8')).get('_checked', {}).items())
+        except (OSError, ValueError):   # the other process is writing it: next time
+            pass
+
+
+def save():
+    with open(STATE + '.tmp', 'w', encoding='utf-8') as f:
+        json.dump(dict({a.name: a.batches for a in AGENTS}, _checked=CHECKED, _activity=ACTIVITY), f, indent=1)
+    for _ in range(50):
+        try:
+            return os.replace(STATE + '.tmp', STATE)
+        except PermissionError:   # Windows refuses while the portal has the file open for a read
+            time.sleep(0.1)
+    log('%s was busy for 5 s; the next save writes it' % os.path.basename(STATE))
+
+
+def port_up(port):
+    try:
+        socket.create_connection(('127.0.0.1', port), 2).close()
+        return True
+    except OSError:
+        return False
+
+
+def proxy_up(key):
+    port = harness.BACKENDS[key]['port']   # only LiteLLM workers have a proxy; direct and CLI workers are always "up"
+    return not port or port_up(port)
+
+
+def fleets():
+    """What --up starts: {agent: its fleet.py arguments}, one process per enabled agent; the first keeps the portal up."""
+    ws, out = harness.BACKENDS, {}
+    for a in SETTINGS['agents']:
+        mine = [w for w, i in ws.items() if i['agent'] == a['name']]
+        if mine:
+            out[a['name']] = ['--wt', config.WT, '--fleet', '%s=%s:%d:%d' % (a['name'], ','.join(mine), int(a.get('batch', 100)),
+                                                                             int(a.get('jobs', 2)))] + (['--keep-portal'] if not out else [])
+    return out
+
+
+KEEP_PORTAL = False
+PORTAL = (config.HERE + '/portal', int(SETTINGS['portal_port']))
+
+
+launch = config.launch
+
+
+def start_portal():
+    return launch([PY, '-I', 'server.py'], PORTAL[0], T + '/portal.log')
+
+
+def start_proxy(k):
+    argv, d, env = config.proxy_argv(k, harness.BACKENDS[k])
+    return launch(argv, d, d + '/proxy.log', env)
+
+
+def services():
+    """name -> (port, how to start it): every LiteLLM proxy this fleet's keys use, and the portal."""
+    out = {k: (harness.BACKENDS[k]['port'], lambda k=k: start_proxy(k)) for ag in AGENTS for k in ag.keys if harness.BACKENDS[k]['port']}
+    if KEEP_PORTAL:
+        out['portal'] = (PORTAL[1], start_portal)
+    return out
+
+
+def keepup():
+    """Restart a proxy or the portal that has been down for 30 s; again every 3 minutes while it stays down."""
+    down = collections.Counter()
+    while True:
+        for name, (port, start) in services().items():
+            down[name] = 0 if port_up(port) else down[name] + 1
+            if down[name] in (1, 14, 26, 38):
+                ag = next((g for g in AGENTS if name in g.keys), None)
+                note = '%s on :%d was down; started it again (about 30 s to answer)' % (name, port)
+                doing(ag, note) if ag else log(note)
+                try:
+                    start()
+                except OSError as e:   # its log still held by the dying copy, or uv missing: try again at the next mark
+                    log('%s: could not start it: %s' % (name, e))
+            elif down[name] == 0 and ag_note(name):
+                doing(ag_note(name), None)
+        time.sleep(15)
+
+
+def ag_note(name):
+    """The agent whose card says this proxy was restarted, while it still says so."""
+    ag = next((g for g in AGENTS if name in g.keys), None)
+    return ag if ag and ACTIVITY.get(ag.name, [''])[0].startswith(name + ' on :') else None
+
+
+def running(name=None):
+    """PIDs of fleet.py runs, of one fleet when name is given (the venv launcher and its python both count)."""
+    out = subprocess.run(['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+                          "? { $_.CommandLine -like '*%s/fleet.py*' -and $_.CommandLine -match '--fleet' } | "
+                          "% { '' + $_.ProcessId + ' ' + $_.CommandLine }" % config.HERE.replace("'", "''")],
+                         capture_output=True, text=True, creationflags=config.NOWIN).stdout.splitlines()
+    return [int(l.split()[0]) for l in out if l.strip() and (not name or re.search(r'--fleet\s+"?%s=' % name, l))]
+
+
+def up():
+    if not fleets():
+        print('no agent is set up: add one on the settings page'); return
+    for name, args in fleets().items():
+        pids = running(name)
+        if pids:
+            print('%s fleet already running (pids %s)' % (name, ' '.join(map(str, pids))))
+        else:
+            print('starting the %s fleet: pid %d; log state/fleet-%s.log' % (
+                name, launch([PY, '-I', config.HERE + '/fleet.py', *args], config.HERE, '%s/fleet-%s.log' % (T, name)), name))
+    print('each starts its proxies that are down within 30 s (the first also the portal); python -I fleet.py --status to look')
+
+
+def portal(open_page=False):
+    url = 'http://127.0.0.1:%d' % PORTAL[1]
+    if port_up(PORTAL[1]):
+        print('portal already up on ' + url)
+    else:
+        print('portal started (pid %d) on %s' % (start_portal(), url))
+        for _ in range(40):   # about 10 s for it to listen
+            if port_up(PORTAL[1]):
+                break
+            time.sleep(0.25)
+    if open_page:
+        import webbrowser
+        webbrowser.open(url + '/settings.html')
+
+
+def restart(name):
+    stop(name)
+    time.sleep(2)
+    up()
+
+
+def stop(name=None):
+    """Stop one fleet, or every fleet (each whole process tree: workers' compiles and a running full check too), and free
+    the locks it held. Its running rows go back in its queue when it starts again."""
+    pids = running(name)
+    for pid in pids:
+        subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True)
+    for f in glob.glob(T + '/*.lock'):
+        try:
+            if int(open(f).read().strip() or 0) in pids:
+                os.remove(f)
+                print('freed %s' % os.path.basename(f))
+        except (OSError, ValueError):
+            pass
+    print('stopped the %s fleet (pids %s)' % (name or 'every', ' '.join(map(str, pids)) or 'none'))
+
+
+def status():
+    for name in fleets():
+        pids = running(name)
+        print('%s fleet: %s' % (name, 'running (pids %s)' % ' '.join(map(str, pids)) if pids else 'NOT running: python -I fleet.py --up'))
+    st = {}
+    for f in glob.glob(T + '/fleet-state-*.json'):
+        one = json.load(open(f, encoding='utf-8'))
+        st.update((k, v) for k, v in one.items() if not k.startswith('_'))
+        st.setdefault('_activity', {}).update(one.get('_activity', {}))
+    ports = {k: v['port'] for k, v in harness.BACKENDS.items() if v['port']}
+    if ports:
+        print('proxies: ' + '  '.join('%s :%d %s' % (k, p, 'up' if port_up(p) else 'DOWN') for k, p in ports.items()))
+    print('portal :%d %s' % (PORTAL[1], 'up' if port_up(PORTAL[1]) else 'DOWN'))
+    for name, batches in st.items():
+        if name.startswith('_'):
+            continue
+        for b in batches[-3:]:
+            res = b['results'].values()
+            print('%s batch %d: %d rows, %d done, %d exact, %d running, %d queued%s%s' % (
+                name, b['num'], len(b['rows']), len(res), sum(r['exact'] for r in res), len(b['running']), len(b['queue']),
+                ', PR #%s' % b['pr'] if b['pr'] else '', '' if not b['final'] else ' (settled)' if b.get('settled') else ' (PR open, tail running)'))
+        act = st.get('_activity', {}).get(name)
+        if act:
+            print('  %s: %s (for %d min)' % (name, act[0], (time.time() - act[1]) // 60))
+    for name in fleets():
+        f = '%s/fleet-%s.log' % (T, name)
+        tail = open(f, encoding='utf-8', errors='replace').read().splitlines()[-200:] if os.path.exists(f) else []
+        errs = [l for l in tail if re.search(r'Traceback|Error|error', l)][-3:]
+        print('recent errors in fleet-%s.log:' % name if errs else 'no errors in the last 200 lines of fleet-%s.log' % name,
+              *errs, sep='\n  ')
+
+
+def load():
+    old = json.load(open(STATE, encoding='utf-8')) if os.path.exists(STATE) else {}
+    shared_checks()
+    for a in AGENTS:
+        a.batches = old.get(a.name, [])
+        for b in a.batches:   # rows that were running when the fleet stopped go back in the queue
+            b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results']]
+            b['running'] = {}
+
+
+def worker(ag, key, guide):
+    a = types.SimpleNamespace(worker=key, wt=WT, issue='105', rounds=8, seed=True, passes=2)
+    while True:
+        if not proxy_up(key):   # a dead proxy pauses this key; its rows wait instead of failing
+            log('%s: proxy down, waiting for it' % key)
+            while not proxy_up(key):
+                time.sleep(15)
+            log('%s: proxy back' % key)
+        with LOCK:
+            while not (b := next((b for b in ag.batches if b['queue']), None)):
+                LOCK.wait()
+            addr = b['queue'].pop(0)
+            b['running'][addr] = key
+            ag.busy[key] += 1
+            row, a.issue, matched = next(tuple(r) for r in b['rows'] if r[1] == addr), b['issue'], ag.matched
+        try:
+            r = harness.work(a, guide, matched, row)
+            r.update(key=key, size=row[2])
+            log('%s %s %s %s in %s compiles' % (key, addr, 'EXACT' if r['exact'] else 'miss', r['score'], r['runs']))
+        except Exception as e:   # the model call failed four times: try the row again, up to three times
+            log('%s %s error: %s' % (key, addr, e))
+            r = None
+        with LOCK:
+            STREAK[key] = 0 if r else STREAK[key] + 1
+            ag.busy[key] -= 1
+            del b['running'][addr]
+            fails = b.setdefault('fails', {})
+            # a down proxy is not the row's fault, nor is a key whose calls keep failing (an expired aws login, a dead key)
+            fails[addr] = fails.get(addr, 0) + (r is None and proxy_up(key) and STREAK[key] <= 1)
+            if r:
+                b['results'][addr] = r
+            elif fails[addr] < 3:
+                b['queue'].append(addr)
+            else:
+                b['results'][addr] = dict(n='-', addr=addr, exact=False, score='0/0', runs=0, key=key, size=row[2],
+                                          diff=[], tokens=[0, 0], error=True)
+            save()
+            LOCK.notify_all()
+        note = '%s: its model calls keep failing; paused, trying again every 5 minutes%s' % (
+            key, ' (check `aws login`)' if 'bedrock/' in json.dumps(harness.BACKENDS[key]['litellm']) else
+            ' (check its key and model on the settings page)')
+        if r is None:
+            if STREAK[key] >= 2 and ACTIVITY.get(ag.name, [''])[0] != note:
+                doing(ag, note)
+            time.sleep(300 if STREAK[key] >= 2 else 60)
+        elif ACTIVITY.get(ag.name, [''])[0] == note:
+            doing(ag, None)
+
+
+def full_check(sha):
+    """match.py --all in the worktree at sha; remembered only when every row is EXACT."""
+    with CHECK_LOCK, flock('fleet-check', 2400):   # both fleets check out in the one worktree: never at once
+        shared_checks()
+        if sha in CHECKED:
+            return
+        # shortcut: the harness compiles in this worktree too; a compile during the checkout may fail once and cost one run
+        git('checkout', '-q', '--detach', sha)
+        env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + WT + '/src')
+        log('full check of main %s started' % sha[:8])
+        for ag in AGENTS:
+            if ACTIVITY.get(ag.name, [''])[0].startswith('batch'):
+                ACTIVITY[ag.name][0] += '; waiting for the full check of main %s (about 10 min)' % sha[:8]
+        r = subprocess.run([PY, 'tools/match.py', '--all'], cwd=WT, env=env, capture_output=True, text=True, errors='replace')
+        n, tot = r.stdout.count('-> EXACT'), len(harness.SUMMARY.findall(r.stdout))
+        log('full check of main %s: %d of %d EXACT, exit %d' % (sha[:8], n, tot, r.returncode))
+        if r.returncode == 0 and n == tot:
+            CHECKED[sha] = (n, tot)
+            with LOCK:
+                save()
+
+
+def base():
+    """The newest main commit whose full check passed; starts a check of origin/main in the background when it is newer."""
+    git(*CRED, 'fetch', '-q', 'origin', 'main')
+    sha = git('rev-parse', 'origin/main').strip()
+    shared_checks()
+    if sha not in CHECKED and not CHECK_LOCK.locked():
+        threading.Thread(target=full_check, args=(sha,), daemon=True).start()
+    while not CHECKED:   # the first PR waits for the first passing check (the caller's activity line says so)
+        time.sleep(30)
+        shared_checks()
+    return list(CHECKED)[-1]
+
+
+def fewer_volatile(src, exact):
+    """Drop every `volatile` the match doesn't need (HOW-TO-MATCH.md: "Try without any `volatile` first"), one at a time,
+    keeping each drop that stays EXACT. exact(src) compiles and says. Comments are left alone."""
+    k = 0
+    while True:
+        hits = [m for m in re.finditer(r'\bvolatile\b\s*', src) if '//' not in src[src.rfind('\n', 0, m.start()) + 1:m.start()]]
+        if k >= len(hits):
+            return src
+        m = hits[k]
+        trial = src[:m.start()] + src[m.end():]
+        if exact(trial):
+            src = trial   # the next one now sits at index k
+        else:
+            k += 1
+
+
+def build(ag, parent, rows):
+    """One commit per EXACT row on top of parent, each compiled again from its committed text; returns (tip, rows kept)."""
+    env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tempfile.gettempdir(), 'fleet-%s.idx' % ag.name))
+    tmp = tempfile.mkdtemp()
+    csvt, readme, tip, kept = git('show', parent + ':matches.csv'), git('show', parent + ':README.md'), parent, []
+    rows, head = sorted(rows, key=lambda r: int(r['addr'], 16)), ACTIVITY.get(ag.name)
+    for i, r in enumerate(rows, 1):
+        a = r['addr']
+        if head:   # live count for the portal; not logged, 200 lines would flood the log
+            ACTIVITY[ag.name] = ['%s: commit %d of %d' % (head[0], i, len(rows)), head[1]]
+            with LOCK:
+                save()
+        if re.search(r'^%s,' % a, csvt, re.M):
+            log('%s is already in matches.csv; skipped' % a); continue
+        path = '%s/%s.cpp' % (tmp, a)
+
+        def exact(text):
+            open(path, 'w', encoding='utf-8', newline='\n').write(text)
+            return harness.score(harness.compile_check(WT, path, r['sym'], r['flags']))[2]
+        if 'volatile' in r['src']:
+            n0, r['src'] = r['src'].count('volatile'), fewer_volatile(r['src'], exact)
+            if r['src'].count('volatile') < n0:
+                log('%s: dropped %d of %d volatile it did not need' % (a, n0 - r['src'].count('volatile'), n0))
+        if not exact(r['src']):
+            log('%s does not verify from its own text; left out' % a); continue
+        lines = csvt.splitlines()
+        lines.insert(next((j for j in range(1, len(lines)) if int(lines[j][:8], 16) > int(a, 16)), len(lines)),
+                     '%s,%s,%s' % (a, r['sym'], r['flags']))
+        csvt, readme = '\n'.join(lines) + '\n', harness.readme_insert(readme, a, r['src'], r['flags'])
+        git('read-tree', tip, env=env)
+        for p, text in (('matches.csv', csvt), ('README.md', readme), ('src/%s.cpp' % a, r['src'])):
+            blob = git('hash-object', '-w', '--stdin', inp=text.encode('utf-8')).strip()
+            git('update-index', '--add', '--cacheinfo', '100644,%s,%s' % (blob, p), env=env)
+        tree = git('write-tree', env=env).strip()
+        tip = git('commit-tree', tree, '-p', tip, '-m', '%s: match %s (past the table)\n\nAgent: %s' % (r['issue'], a, ag.line)).strip()
+        kept.append(r)
+    return tip, kept
+
+
+def gh_body(args, text):
+    f = tempfile.NamedTemporaryFile('w', suffix='.md', delete=False, encoding='utf-8')
+    f.write(text); f.close()
+    try:
+        return sh(['gh', *args, '--body-file', f.name]).strip()
+    finally:
+        os.remove(f.name)
+
+
+def pr_body(ag, b):
+    res = list(b['results'].values())
+    ex = sorted((r for r in res if r['exact'] and r['addr'] in b['pushed']), key=lambda r: int(r['addr'], 16))
+    miss = [r for r in res if not r['exact']]
+    tin, tout = sum(r['tokens'][0] for r in res), sum(r['tokens'][1] for r in res)
+    sizes = [x[2] for x in b['rows']]
+    out = ['Part of #%s: %s batch %d, %d rows of %d-%d bytes handed out by `nextbatch.py --cpp` ([claim](%s)), run on %s. '
+           '%d match so far.' % (b['issue'], ag.name.capitalize(), b['num'], len(b['rows']), min(sizes), max(sizes), b['claim'],
+                                 '%d API keys at once' % len(ag.keys) if len(ag.keys) > 1 else 'one API key', len(ex))]
+    if b.get('carried'):
+        out.append('It also carries %d rows that matched after an earlier batch\'s PR had closed: %s.'
+                   % (len(b['carried']), ' '.join('`%s`' % x for x in b['carried'])))
+    out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness, every row. Budget: '
+            '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above; up to two fresh '
+            'conversations per row, each from the best earlier source; a 24,000-token reply budget. %d of the %d finished '
+            'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
+            % (ag.model, len(miss), len(res), tin / 1e6, tout / 1e6),
+            'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '',
+            '| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|']
+    out += ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), ag.by(r['key']), r['runs']) for r in ex]
+    hard = [r for r in ex if r['runs'] > 15]
+    out += ['', '**Fix lines** (the rows over 15 runs):' if hard else '**Fix lines:** none; no row took over 15 runs.']
+    out += ['- `%s` (%s -> EXACT, %d runs): %s.' % (r['addr'], near_miss(r), r['runs'], change(r)) for r in hard]
+    called = [r['addr'] for r in ex if re.search(r'\bvolatile\b|#\s*pragma', r['src'])]
+    out += ['', '**Called out:** %s. No inline asm.' % ('`volatile` or `#pragma` in %d: %s' % (len(called), ' '.join(
+        '`%s`' % x for x in called)) if called else 'no `volatile` or `#pragma`')]
+    if b['running'] or b['queue']:
+        out += ['', '**Still running** when this opened: %s. The ones that match are pushed to this branch; the rest '
+                'are released on #%s.' % (' '.join(sorted(list(b['running']) + b['queue'])), b['issue'])]
+    if miss:
+        out += ['', '**Misses:** %d, released on #%s with their best scores and the words that still differ%s.'
+                % (len(miss), b['issue'], ' ([release](%s))' % b['release_urls'][-1] if b.get('release_urls') else '')]
+    n, tot = b['check']
+    out += ['', '**Check:** `match.py --all` on main %s gave %d of %d EXACT, and each new row was compiled again from its '
+            'committed source.' % (b['base'][:8], n, tot), '', 'Agent: ' + ag.line]
+    return '\n'.join(out)
+
+
+def release(ag, b, misses, why=None):
+    """why: (the comment's opening line, the gave-up line's tail) when these rows didn't simply miss."""
+    if not misses:
+        return
+    misses = sorted(misses, key=lambda r: int(r['addr'], 16))
+    out = ['release ' + ' '.join(r['addr'] for r in misses), '',
+           why[0] if why else
+           '%s batch %d missed these %d rows within the harness budget: up to two fresh conversations of 10-15 compile runs '
+           'each, each from the best earlier source. Their best sources stay on %s\'s machine. '
+           'Differing words are written as ours | the game\'s.' % (ag.name.capitalize(), b['num'], len(misses), config.me()), '']
+    for r in misses:
+        out.append('- %s: %s' % (r['addr'], 'still running on %s, not finished' % r['stopped'] if r.get('stopped') else
+                                 'the model calls kept failing; not tried' if r.get('error') else
+                                 'best %s.%s' % (r['score'], ' First differing words: ' + words(r['diff']) if r.get('diff') else '')))
+    out += ['', 'gave up: out-of-budget: ' + (why[1] if why else 'missed within the harness budget of two conversations of 10-15 compile runs'),
+            '', 'Agent: ' + ag.line]
+    url = gh_body(['issue', 'comment', b['issue'], '-R', CPP], '\n'.join(out))
+    b['released'] += [r['addr'] for r in misses]
+    b.setdefault('release_urls', []).append(url)
+    log('%s batch %d: released %d (%s)' % (ag.name, b['num'], len(misses), url))
+
+
+def open_pr(ag, b, ex):
+    b['base'] = base()
+    b['check'] = CHECKED[b['base']]
+    tip, kept = build(ag, b['base'], ex)
+    if not kept:
+        return False
+    names = git(*CRED, 'ls-remote', '--heads', 'origin')
+    while True:
+        b['branch'] = 'work-%s-rolling-batch-%d-%s-%s' % (b['issue'], b['num'], config.me().lower(), ag.name)
+        if '/' + b['branch'] + '\n' not in names + '\n':
+            break
+        b['num'] += 1
+    with flock('fleet-pr', 300):   # both fleets: count and open as one step, so two can't make it four
+        if open_prs() >= MAX_PRS:
+            return 'full'
+        git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
+        b['tip'], b['pushed'] = tip, [r['addr'] for r in kept]
+        url = gh_body(['pr', 'create', '-R', CPP, '--head', b['branch'], '--base', 'main', '--title',
+                       '%s: %s batch %d matches %d of %d rows' % (b['issue'], ag.name.capitalize(), b['num'], len(kept), len(b['rows']))],
+                      pr_body(ag, b))
+    b['pr'] = int(url.rstrip('/').split('/')[-1])
+    with LOCK:
+        save()
+    log('%s batch %d: PR #%d with %d rows' % (ag.name, b['num'], b['pr'], len(kept)))
+    return True
+
+
+def open_prs():
+    return int(sh(['gh', 'pr', 'list', '-R', CPP, '--author', '@me', '--state', 'open', '--json', 'number', '-q', 'length']).strip() or 0)
+
+
+def pr_wait(ag, b, n):
+    text = ('batch %d: waiting: %d PRs of yours are open, the most allowed; it opens its PR when one of them merges'
+            % (b['num'], n))
+    if ACTIVITY.get(ag.name, [''])[0] != text:   # checked every minute: log it once
+        doing(ag, text)
+
+
+def finalize(ag, b):
+    with LOCK:
+        res = list(b['results'].values())
+        tail = len(b['running']) + len(b['queue'])
+    ex = [r for r in res if r['exact']]
+    if not ex and tail:
+        return   # nothing to open a PR with yet, so the running rows can't be named in one: wait for them
+    if ex and not b['pr'] and (n := open_prs()) >= MAX_PRS:   # nextbatch won't hand out more until these rows are in a PR
+        return pr_wait(ag, b, n)
+    for r in ex:
+        r['issue'] = b['issue']
+    doing(ag, 'batch %d: releasing misses and opening the PR (%d matches, %d rows still running)' % (b['num'], len(ex), tail))
+    release(ag, b, [r for r in res if not r['exact'] and r['addr'] not in b['released']])
+    # shortcut: a failure between the push and `gh pr create` leaves the branch behind and the retry opens a new one; tidy by hand
+    got = ex and not b['pr'] and open_pr(ag, b, ex)
+    if got == 'full':   # the other fleet opened one while this one was building
+        return pr_wait(ag, b, MAX_PRS)
+    if ex and not b['pr'] and not got and tail:
+        return
+    release(ag, b, [r for r in ex if r['addr'] not in b['pushed'] and r['addr'] not in b['released']])
+    if b['pr'] and not b.get('noted'):
+        b['noted'] = True
+        gh_body(['issue', 'comment', b['issue'], '-R', CPP],
+                'Note: #%d opens %s batch %d: %d of %d rows match, %d released%s.\n\nAgent: %s'
+                % (b['pr'], ag.name.capitalize(), b['num'], len(b['pushed']), len(b['rows']), len(b['released']),
+                   ', %d still running' % tail if tail else '', ag.line))
+    with LOCK:
+        b['final'] = True
+        save()
+    doing(ag, None)
+
+
+def settle(ag, b):
+    """A finalized batch whose last rows are done: push their matches to its PR (or carry them on) and release the rest."""
+    new = [r for r in b['results'].values() if r['exact'] and r['addr'] not in b['pushed'] and r['addr'] not in b['released']]
+    for r in new:
+        r['issue'] = b['issue']
+    state = sh(['gh', 'pr', 'view', str(b['pr']), '-R', CPP, '--json', 'state', '-q', '.state']).strip() if b['pr'] else ''
+    if new and state == 'OPEN':
+        doing(ag, 'batch %d: pushing %d late matches to #%d' % (b['num'], len(new), b['pr']))
+        tip, kept = build(ag, b['tip'], new)
+        git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
+        b['tip'] = tip
+        b['pushed'] += [r['addr'] for r in kept]
+        gh_body(['pr', 'edit', str(b['pr']), '-R', CPP], pr_body(ag, b))
+        log('%s batch %d: pushed %d late rows to #%d' % (ag.name, b['num'], len(kept), b['pr']))
+    elif new:
+        if not ag.cur():   # no batch to carry them into, and these held rows make nextbatch refuse to claim one:
+            with LOCK:     # they start a batch of their own, which opens its own PR on the next tick
+                ag.batches.append(dict(num=max(x['num'] for x in ag.batches) + 1, issue=b['issue'], claim=b['claim'], rows=[],
+                                       queue=[], running={}, results={}, final=False, settled=False, pr=None, branch=None,
+                                       tip=None, base=None, pushed=[], released=[]))
+        cur = ag.cur()
+        with LOCK:
+            for r in new:
+                cur['results'][r['addr']] = r
+                cur['rows'].append(['-', r['addr'], r['size'], ''])
+                cur.setdefault('carried', []).append(r['addr'])
+                b['pushed'].append(r['addr'])
+    release(ag, b, [r for r in b['results'].values() if not r['exact'] and r['addr'] not in b['released']] +
+            [r for r in new if r['addr'] not in b['pushed']])
+    with LOCK:
+        b['settled'] = True
+        save()
+    doing(ag, None)
+
+
+def claim(ag):
+    doing(ag, 'claiming %d rows: nextbatch reads every open C++ issue (about a minute)' % ag.count)
+    try:
+        claim_rows(ag)
+    finally:
+        if ACTIVITY.get(ag.name, [''])[0].startswith('claiming'):
+            doing(ag, None)
+
+
+def claim_rows(ag):
+    with RN_LOCK, flock('fleet-rn', 300):   # every agent's claim, in either fleet process, shares the nextbatch checkout
+        sh(['git', '-C', RN, *CRED, 'fetch', '-q', 'origin', 'main'])
+        sh(['git', '-C', RN, 'checkout', '-q', '--detach', 'origin/main'])
+    # nextbatch's last check re-reads every open issue once per row it picked (about 7 s each, 23 min for 200 rows):
+    # run a copy that reads them once; the same check, against one fresh listing
+    src = open(RN + '/tools/nextbatch.py', encoding='utf-8').read()
+    slow = '    if clash := [x for x in got if x in everyone(listing())]:'
+    tool = 'tools/nextbatch.py'
+    if slow in src:
+        tool = 'tools/.nextbatch-fleet.py'
+        open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src.replace(
+            slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:'))
+    p = subprocess.run([PY, '-I', tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,
+                        '--model', ag.model], cwd=RN, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=1200)
+    out = p.stdout + p.stderr
+    m, iss = re.search(r'^claim: \S+ \(\S+\) (.+)$', out, re.M), re.search(r'from #(\d+)', out)
+    held = re.search(r'still holds \d+ claimed row\(s\) on C\+\+ #(\d+) .*?\(([0-9A-F]{8})', out)
+    stuck = re.search(r'in no open pull request of yours \(([0-9A-F ]+)', out)
+    if stuck and drop_tail(ag, stuck.group(1).split()):
+        return claim_rows(ag)   # handed back: claim again now (drop_tail is False the second time, so this runs once)
+    if held and adopt(ag, held.group(1), held.group(2)):
+        return
+    if 'CLAIMED' not in out or not m:
+        ag.wait_until = time.time() + 600
+        doing(ag, 'no claim; trying again at %s: %s' % (time.strftime('%H:%M', time.localtime(ag.wait_until)),
+                                                       out.strip().splitlines()[-1][:200] if out.strip() else 'no output'))
+        return
+    new_batch(ag, iss.group(1), m.group(1).split(), None)
+
+
+def drop_tail(ag, addrs):
+    """nextbatch refuses the next claim over rows still running in a batch whose PR has already merged: hand them back,
+    so one slow row never holds the fleet up. If one of them matches later, it is not used (it was handed back)."""
+    hit = False
+    for b in ag.batches:
+        rows = [a for a in addrs if b['final'] and (a in b['running'] or a in b['queue']) and a not in b['released']]
+        if rows:
+            with LOCK:   # one still queued (a restart puts running rows back) is never started
+                b['queue'] = [x for x in b['queue'] if x not in rows]
+            release(ag, b, [dict(addr=a, stopped=b['running'].get(a, 'no key yet')) for a in rows],
+                    ('%s batch %d\'s PR merged while these %d rows were still running; they are handed back so the next batch '
+                     'can start.' % (ag.name.capitalize(), b['num'], len(rows)),
+                     'still running when its batch\'s PR merged; handed back so the next batch could start'))
+            hit = True
+    if hit:
+        with LOCK:
+            save()
+    return hit
+
+
+def adopt(ag, issue, first):
+    """nextbatch posted a claim the fleet never recorded (it was stopped mid-claim): take that claim's rows as a batch."""
+    me = sh(['gh', 'api', 'user', '-q', '.login']).strip()
+    found = sh(['gh', 'api', '--paginate', 'repos/%s/issues/%s/comments?per_page=100' % (CPP, issue), '-q',
+                '.[] | select(.user.login=="%s" and (.body|startswith("claim: %s/%s "))) | "\\(.html_url) \\(.body|gsub("\\n";" "))"'
+                % (me, me, ag.name)]).strip().splitlines()
+    url, _, body = found[-1].partition(' ') if found else ('', '', '')
+    known = {r[1] for b in ag.batches for r in b['rows']}
+    addrs = [a for a in re.findall(r'\b[0-9A-F]{8}\b', body) if a not in known]
+    if first not in addrs:   # the refusal is about some other claim: leave it to the human
+        return False
+    log('%s: adopting its own claim that was posted but never recorded (%s)' % (ag.name, url))
+    new_batch(ag, issue, addrs, url)
+    return True
+
+
+def new_batch(ag, issue, addrs, url):
+    fn = {r['address'].upper(): int(r['size'] or 0) for r in
+          csv.DictReader(open(RN + '/rust/docs/function-index/functions.csv', encoding='utf-8', newline=''))}
+    for a in addrs:   # shortcut: a row missing from functions.csv gets 64 bytes of words, enough for most; read it if one shows up
+        if not fn.get(a):
+            log('%s has no size in functions.csv; using 64' % a); fn[a] = 64
+    if not url:
+        me = sh(['gh', 'api', 'user', '-q', '.login']).strip()
+        urls = sh(['gh', 'api', '--paginate', 'repos/%s/issues/%s/comments?per_page=100' % (CPP, issue), '-q',
+                   '.[] | select(.user.login=="%s" and (.body|startswith("claim: %s/%s "))) | .html_url' % (me, me, ag.name)]).split()
+        url = urls[-1] if urls else 'https://github.com/%s/issues/%s' % (CPP, issue)
+    ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(WT + '/matches.csv').read().splitlines()[1:]}
+    num = max([b['num'] for b in ag.batches] + [0]) + 1
+    with LOCK:
+        ag.batches.append(dict(num=num, issue=issue, claim=url, rows=[['-', a, fn[a], ''] for a in addrs],
+                               queue=list(addrs), running={}, results={}, final=False, settled=False, pr=None,
+                               branch=None, tip=None, base=None, pushed=[], released=[]))
+        save()
+        LOCK.notify_all()
+    log('%s batch %d: claimed %d rows of %d-%d bytes on #%s' % (ag.name, num, len(addrs), min(fn[a] for a in addrs),
+                                                                 max(fn[a] for a in addrs), issue))
+
+
+def tick(ag):
+    b = ag.cur()
+    with LOCK:
+        ready = b and not b['queue'] and sum(ag.busy[k] == 0 for k in ag.keys) >= min(3, len(ag.keys))
+    if ready:
+        finalize(ag, b)
+    for x in ag.batches:   # a tail row that missed is released now: an unreleased miss makes nextbatch refuse the next claim
+        if x['final'] and not x['settled']:
+            release(ag, x, [r for r in list(x['results'].values()) if not r['exact'] and r['addr'] not in x['released']])
+    for x in ag.batches:
+        if x['final'] and not x['settled'] and not x['running'] and not x['queue']:
+            settle(ag, x)
+    if not ag.cur() and not os.path.exists(STOP) and time.time() >= ag.wait_until:
+        claim(ag)
+
+
+def supervise(ag):
+    while True:
+        try:
+            tick(ag)
+        except Exception as e:   # GitHub or git hiccup: log it, try again next minute
+            log('%s: %s' % (ag.name, e))
+        time.sleep(60)
+
+
+def selftest():
+    assert hist([1, 1, 3, 16, 40]) == '1: 2 · 2-3: 1 · 4-8: 0 · 9-15: 0 · 16-30: 1 · 31+: 1'
+    assert words(['** 8221cac0  lis r10, 0        | li r11, 0xdac']) == '`lis r10, 0` | `li r11, 0xdac`'
+    assert describe('// 0x82000000: a | b.\nint x;') == 'a / b'
+    config.ME[:] = ['tester']
+    mk = lambda agent, model, port=None: dict(agent=agent, model=model, port=port, litellm={'x': 'bedrock/y'} if port else None)
+    keep_ws, keep_settings = dict(harness.BACKENDS), dict(SETTINGS)
+    harness.BACKENDS.clear()
+    harness.BACKENDS.update(muse=mk('muse', 'muse-ember-1.1'), muse2=mk('muse', 'muse-ember-1.1'), ergo=mk('ergo', 'amazon-ergo-1.0', 4100))
+    SETTINGS['agents'] = [dict(name='muse', batch=200, jobs=4), dict(name='ergo', batch=60, jobs=2), dict(name='idle')]
+    assert fleets() == {'muse': ['--wt', config.WT, '--fleet', 'muse=muse,muse2:200:4', '--keep-portal'],
+                        'ergo': ['--wt', config.WT, '--fleet', 'ergo=ergo:60:2']}
+    AGENTS[:] = [Agent('muse=muse,muse2:200:3')]
+    assert services() == {} and proxy_up('muse')   # direct workers: no proxy to keep, never "down"
+    AGENTS[:] = [Agent('ergo=ergo:60:2')]
+    assert list(services()) == ['ergo'] and services()['ergo'][0] == 4100
+    global KEEP_PORTAL
+    KEEP_PORTAL = True
+    assert services()['portal'][0] == PORTAL[1]
+    KEEP_PORTAL = False
+    AGENTS.clear()
+    with flock('fleet-selftest', 60):   # taken, held, released; a stale one is taken over
+        assert open(T + '/fleet-selftest.lock').read() == str(os.getpid())
+    assert not os.path.exists(T + '/fleet-selftest.lock')
+    open(T + '/fleet-selftest.lock', 'w').close(); os.utime(T + '/fleet-selftest.lock', (0, 0))
+    with flock('fleet-selftest', 60):
+        pass
+    assert not os.path.exists(T + '/fleet-selftest.lock')
+    # a key whose model calls keep failing: the first failure counts against its row, later ones don't, and it pauses 5 min
+    class Stop(Exception):
+        pass
+
+    def stop(sec):
+        raise Stop(sec)
+
+    def boom(*a):
+        raise RuntimeError('model down')
+    g, old = globals(), (harness.work, globals()['proxy_up'], globals()['save'], globals()['log'], time.sleep)
+    ag = Agent('muse=muse,muse2:200:3')
+    ag.batches = [dict(num=1, rows=[['-', 'A', 4, ''], ['-', 'B', 4, '']], queue=['A', 'B'], running={}, results={},
+                       issue='105', final=False)]
+    harness.work, g['proxy_up'], g['save'], g['log'], time.sleep = boom, lambda k: True, lambda: None, lambda *a: None, stop
+    try:
+        for want in (60, 300):
+            try:
+                worker(ag, 'muse', '')
+            except Stop as e:
+                assert e.args[0] == want, e.args
+        assert ag.batches[0]['fails'] == {'A': 1, 'B': 0} and ACTIVITY['muse'][0].startswith('muse: its model calls keep failing')
+        calls = iter([True])   # recovered: one row matches, then the loop's next proxy check ends the test
+        harness.work, g['proxy_up'] = lambda *a: {'exact': True, 'score': '1/1', 'runs': 1}, lambda k: next(calls)
+        try:
+            worker(ag, 'muse', '')
+        except StopIteration:
+            pass
+        assert STREAK['muse'] == 0 and 'muse' not in ACTIVITY
+    finally:
+        harness.work, g['proxy_up'], g['save'], g['log'], time.sleep = old
+        STREAK.clear()
+    src = 'struct S { int volatile a; volatile int b; };  // volatile here stays\nvoid f(volatile S* p) { p->a = 0; }\n'
+    assert fewer_volatile(src, lambda t: 'volatile int b' in t) == \
+        'struct S { int a; volatile int b; };  // volatile here stays\nvoid f(S* p) { p->a = 0; }\n'
+    assert fewer_volatile('int x;', lambda t: False) == 'int x;'
+    assert re.search(r'in no open pull request of yours \(([0-9A-F ]+)', 'unmatched and in no open pull request of yours (82A020D4 821FE354 ...). Open').group(1).split() \
+        == ['82A020D4', '821FE354']
+    assert re.search(r'--fleet\s+"?%s=' % 'muse', 'python fleet.py --wt x --fleet muse=muse,muse2:200:4')
+    ag = Agent('muse=muse,muse2:200:3')
+    assert (ag.model, ag.by('muse2'), Agent('ergo=ergo:60:2').by('ergo')) == ('muse-ember-1.1', 'Muse (key 2)', 'Ergo')
+    r = dict(addr='82000010', exact=True, runs=2, key='muse', size=24, src='// 0x82000010: x\nint f();', tokens=[5, 5])
+    b = dict(num=3, issue='105', claim='u', rows=[['-', '82000010', 24, ''], ['-', '82000020', 28, '']], queue=[],
+             running={'82000020': 'muse2'}, results={'82000010': r}, pushed=['82000010'], released=[], base='abc12345',
+             check=(10, 10))
+    body = pr_body(ag, b)
+    assert '| `82000010` | 24 | x | Muse (key 1) | 2 |' in body and '**Still running** when this opened: 82000020' in body
+    assert body.endswith('Agent: tester/muse (muse-ember-1.1)') and '1 match so far' in body
+    harness.BACKENDS.clear(); harness.BACKENDS.update(keep_ws); SETTINGS.update(keep_settings); config.ME.clear()
+    print('selftest ok')
+
+
+def main():
+    global WT
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--wt', default=config.WT); ap.add_argument('--fleet', action='append', default=[])
+    ap.add_argument('--selftest', action='store_true'); ap.add_argument('--up', action='store_true')
+    ap.add_argument('--status', action='store_true'); ap.add_argument('--portal', action='store_true'); ap.add_argument('--open', action='store_true')
+    ap.add_argument('--keep-portal', action='store_true'); ap.add_argument('--restart')
+    ap.add_argument('--stop', nargs='?', const='', default=None)
+    a = ap.parse_args()
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    os.makedirs(T, exist_ok=True)
+    if a.selftest:
+        return selftest()
+    if a.up:
+        return up()
+    if a.portal:
+        return portal(a.open)
+    if a.status:
+        return status()
+    if a.restart:
+        return restart(a.restart)
+    if a.stop is not None:
+        return stop(a.stop or None)
+    global STATE, KEEP_PORTAL
+    WT, KEEP_PORTAL = a.wt.replace('\\', '/'), a.keep_portal
+    assert 'noreply.github.com' in git('config', 'user.email'), 'commits need your GitHub noreply address: press "Set up repos"'
+    AGENTS.extend(Agent(s) for s in a.fleet)
+    STATE = '%s/fleet-state-%s.json' % (T, '-'.join(g.name for g in AGENTS))
+    load()
+    guide = open(WT + '/HOW-TO-MATCH.md', encoding='utf-8').read()
+    for ag in AGENTS:
+        ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(WT + '/matches.csv').read().splitlines()[1:]}
+        for k in ag.keys:
+            os.makedirs('%s/%s/harness' % (T, k), exist_ok=True)
+            for _ in range(ag.jobs):
+                threading.Thread(target=worker, args=(ag, k, guide), daemon=True).start()
+    threading.Thread(target=base, daemon=True).start()   # the first full check runs while the first batch does
+    threading.Thread(target=keepup, daemon=True).start()
+    log('fleet up: ' + ', '.join('%s on %d keys x %d, %d rows a claim' % (g.name, len(g.keys), g.jobs, g.count) for g in AGENTS))
+    for ag in AGENTS:   # one supervisor per agent: a 10-minute nextbatch claim for one never holds up another
+        threading.Thread(target=supervise, args=(ag,), daemon=True).start()
+    while True:
+        if os.path.exists(STOP) and all(not g.cur() and all(x['settled'] for x in g.batches) for g in AGENTS):
+            log('fleet.stop: every batch is finished; stopping'); return
+        time.sleep(60)
+
+
+if __name__ == '__main__':
+    main()

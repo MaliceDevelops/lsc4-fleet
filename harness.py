@@ -1,0 +1,395 @@
+"""Matching harness: a model writes the C++ for one function; this script compiles it with tools/match.py and sends back
+only the verdict and the words that differ, for up to --rounds rounds. The model gets no tools and reads no files: the
+prompt carries the game's words (gx.py, call targets named) and the two nearest matched sources. Functions run in
+parallel (--jobs), and each conversation stays a few short turns, so it costs a few thousand tokens, not millions.
+
+  python -I harness.py --rows <tsv> --worker <worker from settings> --wt <worktree> [--issue 105] [--rounds 8] [--jobs 3] [--commit] [--seed] [--passes N] [--max-tokens N]
+  python -I harness.py --selftest
+
+Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: <address>.cpp (best source), <address>.json
+(the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
+matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
+"""
+import argparse, concurrent.futures as cf, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
+import config
+
+TOOLS, PY, HERE = config.STATE, config.PY, config.HERE
+BACKENDS = config.workers()   # worker -> its agent's settings, one worker per API key (settings.json, keys.json)
+BANNED = re.compile(r'__asm|__declspec\s*\(\s*naked|__emit\s*\(|__gregister_(get|set)|#\s*pragma\s+optimize')
+
+
+def cap(size):  # MODEL-TIERS.md compile-run caps per function: tiers 1-2 / 3 / 4
+    return 10 if size <= 100 else 12 if size <= 200 else 15
+SUMMARY = re.compile(r'(\d+)/(\d+) equal, mine (\d+), theirs (\d+)')
+
+RULES = """You write C++ that the Xbox 360 XDK compiler (cl 14.00, PowerPC) turns into exactly the game's machine code
+for one function. Reply with exactly one ```cpp block holding the whole source file, then two lines:
+symbol: <the function's name as defined in the file>
+flags: /O2        (or /O1)
+
+Rules:
+- Start the file with one comment line: // 0x<ADDRESS>: <what the function does, in plain words>
+- Declare everything it uses (structs, externs, called functions) in the file. Calls and global addresses are
+  relocated, so their names don't matter, only the instruction shapes. Name unknown things neutrally (Sub_<address>,
+  g_<address>, field_<offset>). Game strings are `extern const char name[];`.
+- Pure C++ only: never write __asm, __declspec(naked), __emit(...), __gregister_get/__gregister_set or
+  #pragma optimize. Other named XDK intrinsics from <ppcintrinsics.h> (__mftb, __fsel, __lwsync and the like) are fine.
+- No #pragma and no volatile unless the guide below names that idiom.
+- Core library code near the end of the image (0x82A0xxxx and up) is often built /O1: where /O2 gives `cmplwi cr6`
+  and the game has a record form on cr0 (clrlwi., rlwinm., rotlwi.), use flags: /O1.
+- A one-bit test where the game has `rlwinm rX,rY,<k>,31,31` (extract) and yours `rlwinm rX,rY,0,<n>,<n>` (mask):
+  write it through an explicit bool, e.g. `(bool)((v >> 26) & 1)`; cl folds every plain test into the mask form.
+- Bitfields on this compiler are packed from the top bit down (the first field is the most significant).
+- After each compile you get the verdict and the words that differ (** marks a differing word: yours | the game's).
+  Change one thing at a time and keep what already matches.
+
+The repo's guide, HOW-TO-MATCH.md:
+"""
+
+
+def parse_reply(text):
+    """(source, symbol, flags) from a model reply; source or symbol None when missing."""
+    blocks = re.findall(r'```(?:cpp|c\+\+|c)?[ \t]*\n(.*?)```', text, re.S)
+    sym = re.search(r'symbol:\s*`?([A-Za-z_][\w:~]*)`?', text)
+    fl = re.search(r'flags:\s*`?(/O[12](?: /GR)?)`?', text)
+    return (blocks[-1] if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2')
+
+
+def score(out):
+    """(equal, total, exact) from match.py's output; total 0 when it did not compile."""
+    m = SUMMARY.search(out)
+    if not m:
+        return 0, 0, False
+    eq, _, mine, theirs = map(int, m.groups())
+    return eq, max(mine, theirs), '-> EXACT' in out
+
+
+MAX_TOKENS = 24000  # --max-tokens; a reply that spends it all on reasoning comes back empty
+
+
+RATE, LOG_LOCK = {}, threading.Lock()  # latest x-ratelimit-* response headers per worker; one writer at a time
+
+
+def log_event(args, what, addr, n='', rnd=0, out='', best=(-1.0,), usage=(0, 0), flags=''):
+    """Append one line to state/<worker>/harness/events.jsonl; portal/server.py reads it live.
+    what: start (row begins), compile, empty / format / banned (a reply with nothing compiled), done (row ends),
+    error (row abandoned: the model call failed for good)."""
+    eq, tot, exact = score(out) if out else (0, 0, False)
+    line = json.dumps(dict(t=round(time.time(), 1), worker=args.worker, issue=args.issue, n=n, addr=addr, what=what,
+                           round=rnd, eq=eq, tot=tot, best=round(best[0], 4), exact=exact, flags=flags,
+                           tok=list(usage), rl=RATE.get(args.worker)))
+    with LOG_LOCK, open('%s/%s/harness/events.jsonl' % (TOOLS, args.worker), 'a', encoding='utf-8') as f:
+        f.write(line + '\n')
+
+
+def ask(worker, messages, usage):
+    b = BACKENDS[worker]
+    if b['connect'] in ('claude-cli', 'codex-cli'):
+        return ask_cli(b, messages, usage)
+    body = {'model': b['api_model'], 'messages': messages}
+    if b.get('max_tokens', MAX_TOKENS):   # some providers cap it lower (settings: max_tokens, 0 = don't send)
+        body['max_tokens'] = b.get('max_tokens', MAX_TOKENS)
+    key = b['key'] if b['connect'] == 'direct' else 'sk-local'   # a LiteLLM proxy holds the real key itself
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(b['url'], json.dumps(body).encode(), {'Content-Type': 'application/json',
+                                                                               'Authorization': 'Bearer ' + key})
+            resp = urllib.request.urlopen(req, timeout=900)
+            RATE[worker] = {k.lower(): v for k, v in resp.headers.items() if 'ratelimit' in k.lower()} or None
+            r = json.load(resp)
+            u = r.get('usage') or {}
+            usage[0] += u.get('prompt_tokens', 0); usage[1] += u.get('completion_tokens', 0)
+            return r['choices'][0]['message'].get('content') or ''
+        except urllib.error.HTTPError as e:
+            err = '%s %s' % (e.code, e.read()[:300].decode('utf-8', 'replace'))
+            if 400 <= e.code < 500 and e.code not in (408, 429):   # a bad request or key: retrying won't help
+                break
+        except Exception as e:  # rate limits and network hiccups: back off and retry
+            err = e
+        time.sleep(20 * (attempt + 1))
+    raise RuntimeError('model call failed: %s' % err)
+
+
+def transcript(messages):
+    """The conversation as one prompt, for a CLI that takes a single message."""
+    return ('Below is a conversation. Write only the assistant\'s next reply.\n\n' +
+            '\n\n'.join('=== %s ===\n%s' % (m['role'].upper(), m['content']) for m in messages) + '\n\n=== ASSISTANT ===\n')
+
+
+def ask_cli(b, messages, usage):
+    """One reply from your Claude or ChatGPT subscription through its CLI, run in an empty folder with no tools to use."""
+    tmp = tempfile.mkdtemp(prefix='lsc4-')
+    try:
+        run = lambda cmd: subprocess.run(cmd, input=transcript(messages), cwd=tmp, capture_output=True, text=True, encoding='utf-8',
+                                         errors='replace', timeout=1800, creationflags=config.NOWIN)
+        if b['connect'] == 'claude-cli':
+            r = run([shutil.which('claude') or 'claude', '-p', '--output-format', 'json', '--tools', '', '--no-session-persistence',
+                     '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
+                     *(['--model', b['api_model']] if b['api_model'] else [])])
+            o = json.loads(r.stdout or '{}')
+            if r.returncode or o.get('is_error') or 'result' not in o:
+                raise RuntimeError('claude: %s' % (o.get('result') or r.stderr or r.stdout)[-300:])
+            u = o.get('usage') or {}
+            usage[0] += u.get('input_tokens', 0) + u.get('cache_read_input_tokens', 0) + u.get('cache_creation_input_tokens', 0)
+            usage[1] += u.get('output_tokens', 0)
+            return o['result']
+        r = run([shutil.which('codex') or 'codex', 'exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '-C', tmp,
+                 '--json', '-o', tmp + '/reply.txt', *(['-m', b['api_model']] if b['api_model'] else []), '-'])
+        for l in r.stdout.splitlines():   # JSONL events; the turn's usage comes on turn.completed
+            try:
+                u = json.loads(l).get('usage') or {}
+            except (ValueError, AttributeError):
+                continue
+            usage[0] += u.get('input_tokens', 0); usage[1] += u.get('output_tokens', 0)
+        if r.returncode or not os.path.exists(tmp + '/reply.txt'):
+            raise RuntimeError('codex: %s' % (r.stderr or r.stdout)[-300:])
+        return open(tmp + '/reply.txt', encoding='utf-8', errors='replace').read()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def compile_check(wt, path, sym, flags):
+    env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + wt + '/src')
+    r = subprocess.run([PY, 'tools/match.py', path, sym, *flags.split()], cwd=wt, env=env, capture_output=True, text=True,
+                       creationflags=config.NOWIN)
+    return r.stdout + r.stderr
+
+
+def feedback(out):
+    diff = [l for l in out.splitlines() if l.startswith('**')]
+    summ = [l for l in out.splitlines() if SUMMARY.search(l)]
+    if not summ:  # compile error: cl's own messages
+        return 'It did not compile:\n' + '\n'.join(out.strip().splitlines()[-25:])
+    more = '\n(%d more differing words not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
+    return summ[-1] + '\n' + '\n'.join(diff[:40]) + more
+
+
+def packet(wt, n, addr, size, hint, matched):
+    gx = subprocess.run([PY, '-I', HERE + '/gx.py', addr, '--no-ghidra'], capture_output=True, text=True,
+                        creationflags=config.NOWIN).stdout
+    a0, end = int(addr, 16), int(addr, 16) + size
+    words = [l for l in gx.splitlines() if re.match(r'[0-9A-F]{8} ', l) and a0 <= int(l[:8], 16) < end]
+    near = sorted((a for a in matched if os.path.exists('%s/src/%s.cpp' % (wt, a))), key=lambda a: abs(int(a, 16) - a0))[:2]
+    sib = ''.join('\n--- src/%s.cpp (matched, %s) ---\n%s\n' % (a, matched[a], '\n'.join(
+        open('%s/src/%s.cpp' % (wt, a), encoding='utf-8', errors='replace').read().splitlines()[:40])) for a in near)
+    return ('Function 0x%s, %d bytes (%d instructions)%s.\nThe game\'s words (address, word, instruction, note):\n%s\n'
+            '\nThe two nearest matched functions, for style and idioms:%s\nName the function Sub_%s unless you know '
+            'its real name. You get at most %d compile runs for it; after that it is dropped.'
+            % (addr, size, size // 4, '; issue name: ' + hint if hint else '', '\n'.join(words), sib, addr, cap(size)))
+
+
+def work(args, guide, matched, row):
+    try:
+        return work_row(args, guide, matched, row)
+    except Exception:
+        log_event(args, 'error', row[1], row[0])   # so the portal stops showing the row as running
+        raise
+
+
+def work_row(args, guide, matched, row):
+    n, addr, size, hint = row
+    d = '%s/%s/harness' % (TOOLS, args.worker)
+    done = '%s/%s.exact.json' % (d, addr)
+    if os.path.exists(done):  # matched by an earlier run that was stopped before it committed
+        r = json.load(open(done, encoding='utf-8'))
+        if not BANNED.search(r['src']):
+            return r
+    usage, t0, limit = [0, 0], time.time(), cap(size)
+    best = seed(args, addr) if args.seed else (-1.0, None, None, None, '')
+    start = best[0]
+    first = packet(args.wt, n, addr, size, hint, matched)
+    log_event(args, 'start', addr, n, best=best, out=best[4])
+    rnd, total = 0, 0
+    for _ in range(args.passes):  # each pass is a fresh conversation that starts from the best source so far
+        if best[1] is not None and score(best[4])[2]:
+            break
+        msgs = [{'role': 'system', 'content': RULES + guide}, {'role': 'user', 'content': first + seed_note(best)}]
+        runs, empty = 0, 0
+        for rnd in range(1, args.rounds + 1):
+            if runs >= limit:
+                break
+            best, exact, used, blank = one_round(args, d, addr, msgs, usage, best, rnd, limit - runs)
+            runs += used
+            empty = empty + 1 if blank else 0
+            if exact or empty >= 2:  # two empty replies running: the model spends its budget reasoning; stop paying
+                break
+        total += runs
+        json.dump(msgs, open('%s/%s.json' % (d, addr), 'w', encoding='utf-8'), indent=1)
+    eq, tot, exact = score(best[4])
+    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=rnd, runs=total, sym=best[2],
+             flags=best[3], src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3),
+             diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
+    log_event(args, 'done', addr, n, rnd, best[4], best, usage, best[3] or '')
+    if exact:
+        json.dump(r, open(done, 'w', encoding='utf-8'))
+    return r
+
+
+def seed(args, addr):
+    """The best earlier source for addr (any worker's, or one dropped in state/nearmiss/<ADDR>-*best.cpp), compiled now:
+    (ratio, src, sym, flags, out)."""
+    best = (-1.0, None, None, None, '')
+    cands = glob.glob('%s/nearmiss/%s-*best.cpp' % (TOOLS, addr)) + glob.glob('%s/*/harness/%s.cpp' % (TOOLS, addr))
+    for p in cands:
+        src = open(p, encoding='utf-8', errors='replace').read()
+        if BANNED.search(src):
+            continue
+        for flags in ('/O2', '/O1'):
+            out = compile_check(args.wt, p, 'Sub_' + addr, flags)
+            eq, tot, _ = score(out)
+            if tot and eq / tot > best[0]:
+                best = (eq / tot, src, 'Sub_' + addr, flags, out)
+    return best
+
+
+def seed_note(best):
+    if best[1] is None:
+        return ''
+    m = SUMMARY.search(best[4])
+    return ('\n\nAn earlier attempt already scores %s. Start from it: keep what matches and fix the differing words.\n'
+            '```cpp\n%s\n```\nsymbol: %s\nflags: %s\nIts compare output:\n%s'
+            % (m.group(0) if m else '', best[1], best[2], best[3], feedback(best[4])))
+
+
+def one_round(args, d, addr, msgs, usage, best, rnd, left):
+    """Ask once, compile the reply, keep it if it beats best. Returns (best, exact, compiles used, reply was empty)."""
+    reply = ask(args.worker, msgs, usage)
+    msgs.append({'role': 'assistant', 'content': reply})
+    src, sym, flags = parse_reply(reply)
+    used, exact, out = 0, False, ''
+    if not reply.strip():  # the whole token budget went on reasoning
+        note, what = 'Your reply was empty: you ran out of tokens while thinking. Think less and send the file.', 'empty'
+    elif not src or not sym:
+        note, what = 'I need one ```cpp block and a `symbol:` line.', 'format'
+    elif BANNED.search(src):
+        note, what = ('Inline asm, naked functions, __emit, __gregister_get/set and #pragma optimize are not allowed. '
+                      'Write it in plain C++ only.'), 'banned'
+    else:
+        what = 'compile'
+        tmp = '%s/try/%s.cpp' % (d, addr)
+        os.makedirs(os.path.dirname(tmp), exist_ok=True)
+        open(tmp, 'w', encoding='utf-8').write(src)
+        out = compile_check(args.wt, tmp, sym, flags)
+        used = 1
+        if flags == '/O2' and not score(out)[2] and used < left:  # second try: XDK-range code is often /O1
+            o1 = compile_check(args.wt, tmp, sym, '/O1')
+            used += 1
+            if score(o1)[2]:
+                out, flags = o1, '/O1'
+        eq, tot, exact = score(out)
+        if tot and eq / tot > best[0]:
+            best = (eq / tot, src, sym, flags, out)
+            open('%s/%s.cpp' % (d, addr), 'w', encoding='utf-8').write(src)
+        note = feedback(out)
+    log_event(args, what, addr, rnd=rnd, out=out, best=best, usage=usage, flags=flags if used else '')
+    if not exact:
+        msgs.append({'role': 'user', 'content': 'Round %d: %s\nSend the whole corrected file.' % (rnd, note)})
+    return best, exact, used, not reply.strip()
+
+
+def readme_insert(text, addr, src, flags):
+    """README with this match's table row added in address order (JOIN.md section 14); the text is the source's first comment."""
+    m = re.match(r'\s*//\s*0x[0-9A-Fa-f]+:\s*(.+)', src)
+    line = '| %s | %s | %s |' % (addr, (m.group(1).strip() if m else '-').replace('|', '/'), flags)
+    rows = text.split('\n')
+    idx = [i for i, l in enumerate(rows) if re.match(r'\| [0-9A-F]{8} \|', l)]
+    rows.insert(next((i for i in idx if int(rows[i][2:10], 16) > int(addr, 16)), idx[-1] + 1), line)
+    return '\n'.join(rows)
+
+
+def commit(args, results):
+    wt, agent = args.wt, config.line(args.worker, BACKENDS[args.worker])
+    git = lambda *a: subprocess.run(['git', '-C', wt, *a], capture_output=True, text=True)
+    assert 'noreply.github.com' in git('config', 'user.email').stdout, 'set your GitHub noreply address first (Set up repos does it)'
+    assert not git('status', '--porcelain').stdout.strip(), 'worktree is not clean'
+    for r in sorted((r for r in results if r['exact']), key=lambda r: int(r['addr'], 16)):
+        open('%s/src/%s.cpp' % (wt, r['addr']), 'w', encoding='utf-8', newline='\n').write(r['src'])
+        rows = open(wt + '/matches.csv', newline='').read().splitlines()
+        line = '%s,%s,%s' % (r['addr'], r['sym'], r['flags'])
+        k = next((j for j in range(1, len(rows)) if int(rows[j][:8], 16) > int(r['addr'], 16)), len(rows))
+        rows.insert(k, line)
+        open(wt + '/matches.csv', 'w', newline='').write('\n'.join(rows) + '\n')
+        readme = open(wt + '/README.md', encoding='utf-8', newline='').read()
+        open(wt + '/README.md', 'w', encoding='utf-8', newline='').write(readme_insert(readme, r['addr'], r['src'], r['flags']))
+        out = compile_check(wt, 'src/%s.cpp' % r['addr'], r['sym'], r['flags'])
+        if not score(out)[2]:  # never commit what does not verify from src/
+            git('checkout', '--', 'matches.csv', 'README.md'); os.remove('%s/src/%s.cpp' % (wt, r['addr'])); continue
+        git('add', 'matches.csv', 'README.md', 'src/%s.cpp' % r['addr'])
+        what = 'match %s (past the table)' % r['addr'] if r['n'] == '-' else 'match row %s (%s)' % (r['n'], r['addr'])
+        git('commit', '-q', '-m', '%s: %s\n\nAgent: %s' % (args.issue, what, agent))
+        print('committed row %s (%s)' % (r['n'], r['addr']))
+
+
+def selftest():
+    s, y, f = parse_reply('x\n```cpp\nint f() { return 1; }\n```\nsymbol: `Sub_82000000`\nflags: /O1\n')
+    assert s == 'int f() { return 1; }\n' and y == 'Sub_82000000' and f == '/O1'
+    assert parse_reply('no code') == (None, None, '/O2')
+    assert score('82A1 ?f@@YAXXZ /O2: 5/5 equal, mine 5, theirs 5, same order 100% -> EXACT') == (5, 5, True)
+    assert score('x: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT') == (3, 8, False)
+    assert BANNED.search('__declspec( naked ) void f') and not BANNED.search('__emitted')
+    assert BANNED.search('x = __gregister_get(2);') and BANNED.search('#pragma optimize("", off)')
+    assert not BANNED.search('#pragma intrinsic(__mftb)')
+    assert (cap(64), cap(100), cap(124), cap(200), cap(204)) == (10, 10, 12, 12, 15)
+    t = '| Address | Function | Flags |\n|---|---|---|\n| 82000000 | a | /O2 |\n| 82000020 | b | /O2 |\n## Limits\n'
+    assert readme_insert(t, '82000010', '// 0x82000010: c | d\nint x;', '/O1').split('\n')[3] == '| 82000010 | c / d | /O1 |'
+    assert readme_insert(t, '82000030', 'int x;', '/O2').split('\n')[4:6] == ['| 82000030 | - | /O2 |', '## Limits']
+    import tempfile, types
+    global TOOLS
+    keep, TOOLS = TOOLS, tempfile.mkdtemp()
+    os.makedirs(TOOLS + '/w/harness')
+    log_event(types.SimpleNamespace(worker='w', issue='68'), 'compile', '82000000', rnd=2, best=(0.5,), usage=[10, 5],
+              out='x: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT', flags='/O2')
+    e = json.loads(open(TOOLS + '/w/harness/events.jsonl', encoding='utf-8').read())
+    assert (e['what'], e['eq'], e['tot'], e['best'], e['tok'], e['exact'], e['round']) == ('compile', 3, 8, 0.5, [10, 5], False, 2)
+    TOOLS = keep
+    print('selftest ok')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--rows'); ap.add_argument('--worker', choices=BACKENDS); ap.add_argument('--wt')
+    ap.add_argument('--issue', default='105'); ap.add_argument('--rounds', type=int, default=8)
+    ap.add_argument('--jobs', type=int, default=3); ap.add_argument('--commit', action='store_true')
+    ap.add_argument('--selftest', action='store_true'); ap.add_argument('--max-tokens', type=int, default=24000)
+    ap.add_argument('--seed', action='store_true')  # start each row from the best earlier source and its compare output
+    ap.add_argument('--passes', type=int, default=1)  # fresh conversations per row, each from the best source so far
+    args = ap.parse_args()
+    global MAX_TOKENS
+    MAX_TOKENS = args.max_tokens
+    if args.selftest:
+        return selftest()
+    args.wt = args.wt.replace('\\', '/')
+    rows = []
+    for l in open(args.rows, encoding='utf-8'):
+        p = l.rstrip('\n').split('\t')
+        if len(p) >= 3:
+            rows.append((p[0], p[1].upper(), int(p[2]), p[3].replace('issue name: ', '') if len(p) > 3 else ''))
+    matched = {l.split(',')[0]: l.split(',')[2] for l in open(args.wt + '/matches.csv').read().splitlines()[1:]}
+    done = [r for r in rows if r[1] in matched]
+    if done:
+        print('already in matches.csv, skipped:', ' '.join(r[1] for r in done))
+    rows = [r for r in rows if r[1] not in matched]
+    guide = open(args.wt + '/HOW-TO-MATCH.md', encoding='utf-8').read()
+    os.makedirs('%s/%s/harness' % (TOOLS, args.worker), exist_ok=True)
+    results = []
+    with cf.ThreadPoolExecutor(args.jobs) as ex:
+        for f in cf.as_completed([ex.submit(work, args, guide, matched, r) for r in rows]):
+            try:
+                r = f.result()
+            except Exception as e:
+                print('error:', e); continue
+            results.append(r)
+            print('row %s %s %s %s in %d rounds (%s compiles), %ds, %d+%d tokens, started at %s' % (r['n'], r['addr'], 'EXACT' if
+                  r['exact'] else 'miss', r['score'], r['rounds'], r['runs'], r['secs'], *r['tokens'], r.get('start', '-')), flush=True)
+    with open('%s/%s/harness/results.tsv' % (TOOLS, args.worker), 'a', encoding='utf-8') as f:
+        for r in sorted(results, key=lambda r: (int(r['n']) if r['n'].isdigit() else 1 << 30, r['addr'])):
+            f.write('%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\n' % (r['n'], r['addr'], 'EXACT' if r['exact'] else 'miss',
+                    r['score'], r['rounds'], r['secs'], *r['tokens']))
+    print('%d of %d EXACT' % (sum(r['exact'] for r in results), len(rows)))
+    if args.commit:
+        commit(args, results)
+
+
+if __name__ == '__main__':
+    main()
