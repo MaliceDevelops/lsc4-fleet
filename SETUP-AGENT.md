@@ -146,7 +146,7 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | An OpenAI API key | `openai` | platform.openai.com. Set `api_model` |
 | A Gemini key | `gemini` | aistudio.google.com. Set `api_model` |
 | OpenRouter, Groq, xAI, Mistral | `openrouter`, `groq`, `xai`, `mistral` | that provider's site. Set `api_model` |
-| An OpenCode account | `opencode` | opencode.ai, Console, API keys. `muse-ember-1.1-free` is free with a daily request limit; other ids are paid per token |
+| OpenCode Console credit or a Go plan | `opencode` | opencode.ai/console. Set `api_model` to a paid model id. Its free models (`*-free`, `big-pickle`) don't work with a key |
 | Any other OpenAI-compatible API | `custom` | set `base_url` and `api_model` |
 | A Claude API key | `anthropic` | platform.claude.com, API keys |
 | AWS credits | `bedrock` | no key: **them**, `aws login` |

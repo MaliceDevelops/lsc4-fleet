@@ -32,9 +32,10 @@ PRESETS = {
     'groq': dict(label='Groq', connect='direct', base_url='https://api.groq.com/openai/v1', api_model=''),
     'xai': dict(label='xAI', connect='direct', base_url='https://api.x.ai/v1', api_model=''),
     'mistral': dict(label='Mistral', connect='direct', base_url='https://api.mistral.ai/v1', api_model=''),
-    # OpenCode Console: one key for many models; muse-ember-1.1-free costs nothing but has a daily request limit
-    'opencode': dict(label='OpenCode (Console API key)', connect='direct', base_url='https://opencode.ai/inference/openai/v1',
-                     api_model='muse-ember-1.1-free'),
+    # OpenCode Console or Go: one key for many paid models. Its free models answer only OpenCode's own tool-using agent,
+    # never an API key (they say "Free usage limit reached"), so they can't be used here.
+    'opencode': dict(label='OpenCode (Console or Go API key)', connect='direct', base_url='https://opencode.ai/inference/openai/v1',
+                     api_model=''),
     'custom': dict(label='Any OpenAI-compatible API', connect='direct', base_url='', api_model=''),
     'anthropic': dict(label='Claude API key (Anthropic)', connect='litellm', litellm_model='anthropic/claude-opus-5-5',
                       api_model='claude-opus-5-5', logo='claude-code.svg'),
