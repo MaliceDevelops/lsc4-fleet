@@ -843,8 +843,23 @@ def new_batch(ag, issue, addrs, url):
                                                                  max(fn[a] for a in addrs), issue))
 
 
+def past_stop(ag):
+    """settings.json can give an agent `stop_at` (epoch seconds; Muse's is an hour before its free period ends): from then
+    on it claims nothing and starts no row. Read on each tick, so a change needs no restart."""
+    a = next((x for x in config.load().get('agents', []) if x.get('name') == ag.name), {})
+    return bool(a.get('stop_at')) and time.time() >= a['stop_at']
+
+
 def tick(ag):
     b = ag.cur()
+    if b and b['queue'] and past_stop(ag):   # its rows already running finish; the rest go back on the issue now
+        with LOCK:
+            left, b['queue'] = b['queue'], []
+            save()
+        release(ag, b, [dict(addr=a, untried=True) for a in left],
+                ('%s batch %d hands these %d rows back untouched: %s has reached its stop time and starts nothing more. '
+                 'Its matches from this batch, if any, go in its PR.' % (ag.name.capitalize(), b['num'], len(left), ag.name.capitalize()),
+                 'other: not started'))
     with LOCK:
         ready = b and not b['queue'] and sum(ag.busy[k] == 0 for k in ag.keys) >= min(3, len(ag.keys))
     if ready:
@@ -855,7 +870,7 @@ def tick(ag):
     for x in ag.batches:
         if x['final'] and not x['settled'] and not x['running'] and not x['queue']:
             settle(ag, x)
-    if not ag.cur() and not os.path.exists(STOP) and time.time() >= ag.wait_until:
+    if not ag.cur() and not os.path.exists(STOP) and time.time() >= ag.wait_until and not past_stop(ag):
         claim(ag)
 
 
@@ -970,6 +985,28 @@ def selftest():
     finally:
         globals().update(gh_body=keep_gh, log=keep_log)
     assert 'up to two fresh conversations of up to 8 rounds each (plus up to %d more while the score still rises)' % harness.EXTRA in said[0]
+    # settings stop_at: from then on the agent starts nothing; rows nobody started go back, running ones finish
+    kept, calls = (config.load, release, finalize, claim, save), []
+    globals().update(release=lambda ag_, b_, rows, why=None: calls.append(('release', [x['addr'] for x in rows], why)),
+                     finalize=lambda *x: calls.append(('finalize',)), claim=lambda *x: calls.append(('claim',)), save=lambda: None)
+    try:
+        config.load = lambda *x: {'agents': [{'name': 'muse', 'stop_at': time.time() - 1}]}
+        ag = Agent('muse=muse,muse2:200:3')
+        ag.batches = [dict(num=4, issue='105', rows=[], queue=['A', 'B'], running={'C': 'muse'}, results={}, final=False,
+                           settled=False, pr=None, released=[])]
+        ag.busy['muse'] = 1
+        tick(ag)
+        assert past_stop(ag) and ag.batches[0]['queue'] == [] and calls[0][:2] == ('release', ['A', 'B'])
+        assert 'reached its stop time' in calls[0][2][0] and calls[0][2][1] == 'other: not started'
+        ag.batches = []
+        tick(ag)
+        assert ('claim',) not in calls   # no new claim after it either
+        config.load = lambda *x: {'agents': [{'name': 'muse'}]}
+        tick(ag)
+        assert not past_stop(ag) and calls[-1] == ('claim',)
+    finally:
+        config.load, f1, f2, f3, f4 = kept
+        globals().update(release=f1, finalize=f2, claim=f3, save=f4)
     harness.BACKENDS.clear(); harness.BACKENDS.update(keep_ws); SETTINGS.update(keep_settings); config.ME.clear()
     # the fleet's picker copy: smallest first across zones 1 and 2 (zone 3 after), nothing over MAX_BYTES
     src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read())

@@ -203,6 +203,12 @@ const clock = (t0, t1) => {
   const d = Math.max(0, Math.floor((t1 || Date.now() / 1000) - t0)), p = n => String(n).padStart(2, '0');
   return `⏱ ${Math.floor(d / 3600)}:${p(Math.floor(d / 60) % 60)}:${p(d % 60)}`;
 };
+// settings stop_at: when the fleet stops starting rows (Muse: an hour before its free period ends)
+const stopText = s => {
+  const h = (s - Date.now() / 1000) / 3600;
+  return h <= 0 ? '<b class="bad">stopped: starts no more rows</b>'
+    : `starts no rows after <b>${new Date(s * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</b> (in ${h >= 1 ? Math.floor(h) + ' h' : Math.ceil(h * 60) + ' min'})`;
+};
 let FLEET = [];
 function drawFleet(F) {
   FLEET = F || [];
@@ -213,6 +219,7 @@ function drawFleet(F) {
     const n = k => t.cells.split(k).length - 1, done = n('e') + n('m');
     return `<div class="tl"><div class="row-h small"><span><b>${esc(t.agent[0].toUpperCase() + t.agent.slice(1))}</b> · batch <b>${t.batch}</b>${t.issue ? ' · #' + esc(t.issue) : ''} · ${t.pr ? 'in PR #' + esc(t.pr) : 'goes into the next PR'}${t.started ? ` · <span class="timer${t.ended ? ' done' : ''}" data-t0="${t.started}" data-t1="${t.ended || ''}" title="${t.ended ? 'first row started to last row finished' : 'time since its first row started'}">${clock(t.started, t.ended)}</span>` : ''}${t.activity ? ` · <span class="doing">${esc(t.activity)}</span>` : ''}</span>
       <span><b class="ok">${num(t.exact_bytes)}</b> / ${num(t.bytes)} bytes · <b>${done}</b> of <b>${t.cells.length}</b> rows · <span class="ok">${n('e')} exact</span> · <span class="bad">${n('m')} missed</span> · <span class="mid">${n('r')} running</span> · ${n('q')} waiting</span></div>
+      ${t.keys ? `<div class="small muted fleet-cfg">${t.keys} keys × ${t.jobs} jobs = <b>${num(t.keys * t.jobs)}</b> rows at once · claims of ${num(t.claim)} rows · <b>${num(t.pace)}</b> rows an hour over the last 30 min (<span class="ok">${num(t.pace_exact)} exact</span>)${t.stop_at ? ' · ' + stopText(t.stop_at) : ''}</div>` : ''}
       <div class="strip">${[...t.cells].map((k, i) => `<i class="${k}" data-t="${ti}:${i}"></i>`).join('')}</div></div>`;
   }).join('');
 }

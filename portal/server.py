@@ -447,13 +447,22 @@ def fleet_progress(cmdline, w, path=None):
                 rounds=8, passes=2, batch=b['num'])  # fleet.py runs harness.work with 8 rounds and 2 passes
 
 
-def fleet_timeline(path=None):
+def fleet_setup(s=None):
+    """Per agent from settings.json: keys, jobs per key, claim size, stop time, and its harness workers (one per key)."""
+    s = s or config.load()
+    ws = config.workers(s)
+    return {a['name']: dict(keys=len(a.get('keys') or []), jobs=a.get('jobs'), claim=a.get('batch'), stop_at=a.get('stop_at'),
+                            workers=[w for w, i in ws.items() if i.get('agent') == a['name']]) for a in s.get('agents', [])}
+
+
+def fleet_timeline(path=None, setup=None):
     """One strip per fleet agent for the batch headed to its next PR, rows in address order:
-    e exact, m miss, r running, q queued."""
+    e exact, m miss, r running, q queued. Also its setup and its pace (rows finished in the last 30 min, per hour)."""
     try:
         whole = fleet_state(path)
     except (OSError, ValueError):
         return []
+    setup, now = fleet_setup() if setup is None else setup, time.time()
     out = []
     for ag, st in whole.items():
         if ag.startswith('_') or not st:
@@ -471,7 +480,10 @@ def fleet_timeline(path=None):
         addrs = {r[1] for r in b['rows']}
         ts = [(e['t'], e['what']) for ev in list(EVENTS.values()) for e in ev
               if e.get('what') in ('start', 'done') and e.get('addr') in addrs]
-        out.append({'agent': ag, 'started': min((t for t, w in ts if w == 'start'), default=None),
+        su = setup.get(ag) or {}
+        done = [e for w in su.get('workers', []) for e in list(EVENTS.get(w, [])) if e.get('what') == 'done' and now - e['t'] < 1800]
+        out.append({'keys': su.get('keys'), 'jobs': su.get('jobs'), 'claim': su.get('claim'), 'stop_at': su.get('stop_at'),
+                    'pace': 2 * len(done), 'pace_exact': 2 * sum(bool(e.get('exact')) for e in done),'agent': ag, 'started': min((t for t, w in ts if w == 'start'), default=None),
                     'ended': max((t for t, w in ts if w == 'done'), default=None) if b['final'] else None, 'batch': b['num'], 'issue': b.get('issue'), 'pr': b.get('pr'), 'final': b['final'],
                     'cells': cells, 'tips': tips, 'activity': act[0] if act else None, 'bytes': sum(r[2] for r in b['rows']),
                     'exact_bytes': sum(r[2] for r in b['rows'] if res.get(r[1], {}).get('exact'))})
@@ -737,6 +749,8 @@ def save_settings(new):
                 else:
                     b.pop(k, None)   # an empty box means the default
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
+            if old.get(name, {}).get('stop_at'):   # set by hand (fleet.py past_stop), not on the page: keep it
+                b['stop_at'] = old[name]['stop_at']
             agents.append(b)
         s['agents'] = agents
     config.save(s)
@@ -924,8 +938,11 @@ def selftest():
     assert fleet_progress(fc, 'muse', d + '/fl.json') == \
         {'total': 4, 'done': 1, 'exact': 1, 'running': 0, 'mine': True, 'cells': 'e', 'rowof': {}, 'rounds': 8, 'passes': 2, 'batch': 2}
     EVENTS['t-muse'] = [{'t': 5.0, 'addr': 'A', 'what': 'start'}, {'t': 9.0, 'addr': 'A', 'what': 'done'},
-                        {'t': 3.0, 'addr': 'Z', 'what': 'start'}]   # Z: not in the batch
-    assert fleet_timeline(d + '/fl.json') == [{'agent': 'muse', 'started': 5.0, 'ended': None, 'batch': 2, 'issue': None, 'pr': None, 'final': False,
+                        {'t': 3.0, 'addr': 'Z', 'what': 'start'},   # Z: not in the batch
+                        {'t': time.time() - 60, 'addr': 'Y', 'what': 'done', 'exact': True}]   # Y: an earlier batch's, 1 min ago
+    setup = {'muse': dict(keys=2, jobs=4, claim=200, stop_at=9e9, workers=['t-muse'])}
+    assert fleet_timeline(d + '/fl.json', setup) == [{'keys': 2, 'jobs': 4, 'claim': 200, 'stop_at': 9e9, 'pace': 2, 'pace_exact': 2,
+                                               'agent': 'muse', 'started': 5.0, 'ended': None, 'batch': 2, 'issue': None, 'pr': None, 'final': False,
                                                'cells': 'emrq', 'tips': [['A', 4, 'muse', None], ['B', 4, 'muse2', None],
                                                                                  ['C', 4, 'muse2', None], ['D', 4, None, None]],
                                                'activity': None, 'bytes': 16, 'exact_bytes': 4}]
@@ -933,10 +950,10 @@ def selftest():
     assert fleet_progress(fc, 'ergo', d + '/fl.json') is None and fleet_progress(fc, 'muse9', d + '/fl.json') is None
     json.dump({'ergo': [{'num': 9, 'final': True, 'pr': None, 'rows': [['-', 'A', 4, '']], 'running': {}, 'results': {}}]},
               open(d + '/fl.json', 'w'))
-    assert fleet_timeline(d + '/fl.json') == []   # released with nothing to PR: no strip
+    assert fleet_timeline(d + '/fl.json', {}) == []   # released with nothing to PR: no strip
     json.dump({'opencode': [{'num': 1, 'final': True, 'settled': True, 'pr': 523, 'rows': [['-', 'A', 4, '']],
                              'running': {}, 'results': {}}]}, open(d + '/fl.json', 'w'))
-    assert fleet_timeline(d + '/fl.json') == []   # settled: its matches are in the PR and the rest released
+    assert fleet_timeline(d + '/fl.json', {}) == []   # settled: its matches are in the PR and the rest released
     json.dump({'_activity': {'ergo': ['claiming 60 rows', 100.0]}, 'ergo': []}, open(d + '/fl.json', 'w'))
     assert fleet_progress(fc, 'ergo', d + '/fl.json') == {'activity': 'claiming 60 rows', 'since': 100.0}
     json.dump({'muse': [], '_activity': {'muse': ['a', 1.0]}}, open(d + '/fleet-state-muse.json', 'w'))
@@ -987,6 +1004,10 @@ def selftest():
         save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4, 'max_tokens': '', 'keys': ['forged']}], 'max_prs': ''})
         st = config.load()
         assert st['xdk'] == 'C:/x/XDK' and st['agents'][0]['keys'] == ['muse_1'] and st['agents'][0]['jobs'] == 4
+        st['agents'][0]['stop_at'] = 123
+        config.save(st)
+        save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}]})
+        assert config.load()['agents'][0]['stop_at'] == 123   # the page never sends it; saving keeps it
         config.ME[:] = ['tester']
         assert 'sk-secret' not in json.dumps(settings_view()) and settings_view()['settings']['agents'][0]['keys'] == [{'name': 'muse_1', 'set': True}]
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
