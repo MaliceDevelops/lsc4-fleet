@@ -10,7 +10,7 @@ Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: 
 (the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
 matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
 """
-import argparse, concurrent.futures as cf, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, concurrent.futures as cf, difflib, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config
 
@@ -41,7 +41,8 @@ Rules:
 - A one-bit test where the game has `rlwinm rX,rY,<k>,31,31` (extract) and yours `rlwinm rX,rY,0,<n>,<n>` (mask):
   write it through an explicit bool, e.g. `(bool)((v >> 26) & 1)`; cl folds every plain test into the mask form.
 - Bitfields on this compiler are packed from the top bit down (the first field is the most significant).
-- After each compile you get the verdict and the words that differ (** marks a differing word: yours | the game's).
+- After each compile you get the verdict, then your instructions lined up with the game's: each line names an offset
+  and an instruction that is extra in yours, missing from yours, or different (yours | the game's).
   Change one thing at a time and keep what already matches.
 
 The repo's guide, HOW-TO-MATCH.md:
@@ -187,13 +188,66 @@ def compile_check(wt, path, sym, flags):
     return r.stdout + r.stderr
 
 
+ROW = re.compile(r'(\*\*|  ) [0-9a-f]{8}  ')   # match.py's listing: '%s %08x  %-36s | %s', ** where a word differs
+TARGET = re.compile(r'-?(0x)?[0-9a-f]+')   # a branch's last operand when it is an address, not a register
+
+
+def branch_key(t):
+    """A branch without its target (ours is relative, the game's absolute, and calls are relocated)."""
+    op, _, rest = t.partition(' ')
+    ops = [o.strip() for o in rest.split(',') if o.strip()]
+    if op[:1] == 'b' and ops and TARGET.fullmatch(ops[-1]):
+        ops = ops[:-1]
+    return ' '.join([op] + [', '.join(ops)] if ops else [op])
+
+
+def aligned(out):
+    """(instructions that line up, the longer side's count, difference lines) from match.py's listing, lined up by
+    instruction rather than by position: one extra instruction near the top is one line, not every word after it.
+    Branch targets are left out of the comparison; a pair match.py marks equal (a relocated address) counts as equal
+    wherever it lines up."""
+    mine, theirs, same = [], [], {}
+    for l in out.splitlines():
+        if ROW.match(l):
+            a, _, b = l[13:].partition(' | ')
+            a, b = a.strip(), b.strip()
+            if a:
+                mine.append(a)
+            if b:
+                theirs.append(b)
+            if l[:2] == '  ' and a and b and a != b and not a.startswith('.long'):
+                same[a] = b
+    if not theirs:
+        return 0, 0, []
+    sm = difflib.SequenceMatcher(None, [branch_key(same.get(t, t)) for t in mine], [branch_key(t) for t in theirs], autojunk=False)
+    lines = []
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == 'equal':
+            continue
+        n = min(i2 - i1, j2 - j1)
+        lines += ['+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), mine[i1 + k], theirs[j1 + k]) for k in range(n)]
+        lines += ['+0x%X: extra in yours: `%s`' % (4 * i, mine[i]) for i in range(i1 + n, i2)]
+        lines += ['+0x%X: missing from yours (the game has): `%s`' % (4 * j, theirs[j]) for j in range(j1 + n, j2)]
+    return sum(b.size for b in sm.get_matching_blocks()), max(len(mine), len(theirs)), lines
+
+
+def rank(out):
+    """How close a compile is, for keeping the best attempt: 1.0 when EXACT, 0.0 when it did not compile, else mostly
+    the aligned share with match.py's positional share as the tie-break (both 0-1, so the portal's percent holds)."""
+    eq, tot, exact = score(out)
+    if exact or not tot:
+        return 1.0 if exact else 0.0
+    a, at, _ = aligned(out)
+    return 0.999 * (a / at if at else eq / tot) + 0.001 * eq / tot
+
+
 def feedback(out):
-    diff = [l for l in out.splitlines() if l.startswith('**')]
     summ = [l for l in out.splitlines() if SUMMARY.search(l)]
     if not summ:  # compile error: cl's own messages
         return 'It did not compile:\n' + '\n'.join(out.strip().splitlines()[-25:])
-    more = '\n(%d more differing words not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
-    return summ[-1] + '\n' + '\n'.join(diff[:40]) + more
+    a, at, diff = aligned(out)
+    more = '\n(%d more not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
+    return '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (summ[-1], a, at, '\n'.join(diff[:40]), more)
 
 
 def packet(wt, n, addr, size, hint, matched):
@@ -269,8 +323,8 @@ def seed(args, addr):
         for flags in ('/O2', '/O1'):
             out = compile_check(args.wt, p, 'Sub_' + addr, flags)
             eq, tot, _ = score(out)
-            if tot and eq / tot > best[0]:
-                best = (eq / tot, src, 'Sub_' + addr, flags, out)
+            if tot and rank(out) > best[0]:
+                best = (rank(out), src, 'Sub_' + addr, flags, out)
     return best
 
 
@@ -309,8 +363,8 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
             if score(o1)[2]:
                 out, flags = o1, '/O1'
         eq, tot, exact = score(out)
-        if tot and eq / tot > best[0]:
-            best = (eq / tot, src, sym, flags, out)
+        if tot and rank(out) > best[0]:
+            best = (rank(out), src, sym, flags, out)
             open('%s/%s.cpp' % (d, addr), 'w', encoding='utf-8').write(src)
         note = feedback(out)
     log_event(args, what, addr, rnd=rnd, out=out, best=best, usage=usage, flags=flags if used else '')
@@ -362,6 +416,31 @@ def selftest():
     assert BANNED.search('x = __gregister_get(2);') and BANNED.search('#pragma optimize("", off)')
     assert not BANNED.search('#pragma intrinsic(__mftb)')
     assert (cap(64), cap(100), cap(124), cap(200), cap(204)) == (10, 10, 12, 12, 15)
+    # aligned feedback: one extra instruction near the top is one line, not every word after it
+    L = lambda rows: '\n'.join('%s %08x  %-36s | %s' % (('  ' if a == b else '**'), 0x82000000 + 4 * k, a, b)
+                               for k, (a, b) in enumerate(rows))
+    ins = L([('li r3, 0', 'li r3, 0'), ('mr r4, r3', 'lwz r4, 8(r3)'), ('lwz r4, 8(r3)', 'stw r4, 0(r5)'),
+             ('stw r4, 0(r5)', 'blr'), ('blr', '')]) + '\nx: 1/5 equal, mine 5, theirs 4, same order 80% -> NOT EXACT'
+    assert aligned(ins) == (4, 5, ['+0x4: extra in yours: `mr r4, r3`'])
+    assert aligned(L([('li r3, 0', 'li r3, 0'), ('', 'blr')]))[2] == ['+0x4: missing from yours (the game has): `blr`']
+    assert aligned(L([('li r3, 1', 'li r3, 2')]))[2] == ['+0x0: yours `li r3, 1` | the game\'s `li r3, 2`']
+    assert aligned(L([('bne cr6, 0x10', 'bne cr6, 0x82000010')]))[0] == 1   # branch targets aren't compared
+    assert aligned(L([('bl 0', 'bl 0x82123450'), ('b 0x8', 'b 0x82000010')]))[0] == 2
+    assert aligned(L([('beqlr cr6', 'beqlr cr7'), ('bne cr6, 0x10', 'bne cr1, 0x82000010')]))[0] == 0   # registers are
+    rel = '\n'.join('%s %08x  %-36s | %s' % r for r in (   # match.py marks a relocated pair equal: so does the alignment
+        ('  ', 0x82000000, 'lis r11, -0x7dff', 'lis r11, -0x7dfe'), ('**', 0x82000004, 'mr r3, r4', 'lis r11, -0x7dfe'),
+        ('**', 0x82000008, 'lis r11, -0x7dff', 'blr')))
+    assert aligned(rel)[:2] == (2, 3)
+    assert aligned('x: 0/0 equal') == (0, 0, [])
+    two = L([('li r3, 0', 'li r3, 0'), ('li r4, 1', 'lwz r4, 8(r3)')]) + '\nx: 1/2 equal, mine 2, theirs 2, same order 50% -> NOT EXACT'
+    assert 0 < rank(two) < rank(ins) < 1.0
+    assert rank('x: 5/5 equal, mine 5, theirs 5, same order 100% -> EXACT') == 1.0 and rank('error C2065') == 0.0
+    f = feedback(ins).splitlines()
+    assert f[:3] == ['x: 1/5 equal, mine 5, theirs 4, same order 80% -> NOT EXACT',
+                     'Lined up: 4 of 5 instructions match. Differences:', '+0x4: extra in yours: `mr r4, r3`']
+    many = L([('li r%d, 1' % k, 'li r%d, 2' % k) for k in range(45)]) + '\nx: 0/45 equal, mine 45, theirs 45, same order 100% -> NOT EXACT'
+    assert len(feedback(many).splitlines()) == 2 + 40 + 1 and feedback(many).endswith('(5 more not shown)')
+    assert feedback('error C2065: x').startswith('It did not compile:')
     t = '| Address | Function | Flags |\n|---|---|---|\n| 82000000 | a | /O2 |\n| 82000020 | b | /O2 |\n## Limits\n'
     assert readme_insert(t, '82000010', '// 0x82000010: c | d\nint x;', '/O1').split('\n')[3] == '| 82000010 | c / d | /O1 |'
     assert readme_insert(t, '82000030', 'int x;', '/O2').split('\n')[4:6] == ['| 82000030 | - | /O2 |', '## Limits']
