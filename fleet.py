@@ -828,13 +828,14 @@ def retry_rank(paths):
     return rank
 
 
-def picker_source(src, rank=None, budget=(10 ** 9, 0)):
+def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
     """The fleet's copy of nextbatch.py: (source, whether the small-first patch applied). Its last check reads every
     open issue once instead of once per picked row (7 s each, 23 min for 200 rows). It hands out the smallest rows
     first across your systems and systems no hand-out names (other people's after them), none over MAX_BYTES;
     rows functions.csv doesn't list are kept. Rows you gave up on come back last, after every row never tried (JOIN.md:
     the tool won't hand them back unless you claim them by hand): fewest tries, then closest (`rank`, retry_rank's),
-    then smallest. A claim stops at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
+    then smallest. `first` (rows the user wants done now) go before every row past the table, tried or not. A claim stops
+    at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
     slow = '    if clash := [x for x in got if x in everyone(listing())]:'
     src = src.replace(slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:')
     more = "rows.append((z, int(f['size'] or 0), a))"
@@ -843,7 +844,7 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0)):
     later = '        got = cpp_pick(todo + cpp_more(me, systems, local_csv(INDEX), skip), taken, matched, prs, a.count)'
     if not (index and more in src and pick in src and later in src):
         return src, False
-    size = ('\nMAX_BYTES = %d   # lsc4-fleet: no row over this many bytes\n_SIZES = {}\n_RANK = %r\nBYTES, LEAST = %r\n\n\ndef size(a):\n'
+    size = ('\nMAX_BYTES = %d   # lsc4-fleet: no row over this many bytes\n_SIZES = {}\n_RANK = %r\n_FIRST = %r\nBYTES, LEAST = %r\n\n\ndef size(a):\n'
             '    if not _SIZES:\n'
             "        _SIZES.update((f['address'].upper(), int(f['size'] or 0)) for f in local_csv(INDEX))\n"
             '    return _SIZES.get(a, 0)\n\n\ndef small(a):\n    return size(a) <= MAX_BYTES\n\n\n'
@@ -856,10 +857,10 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0)):
             '            break\n'
             '        out.append(a)\n'
             '        total += size(a)\n'
-            '    return out\n\n' % (MAX_BYTES, rank or {}, tuple(budget)))
+            '    return out\n\n' % (MAX_BYTES, rank or {}, list(first), tuple(budget)))
     src = src.replace(index.group(0), index.group(0) + size, 1)
     src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if int(f['size'] or 0) <= MAX_BYTES else None")
-    src = src.replace(later, later.replace('skip)', 'skip) + again(gone - others - nothing)'))
+    src = src.replace(later, later.replace('skip)', 'skip) + again(gone - others - nothing)').replace('todo + ', 'todo + _FIRST + '))
     return src.replace(pick, '    return fit([a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text '
                                      'and small(a)], count)'), True
 
@@ -868,8 +869,10 @@ def claim_rows(ag):
     with RN_LOCK, flock('fleet-rn', 300):   # every agent's claim, in either fleet process, shares the nextbatch checkout
         sh(['git', '-C', RN, *CRED, 'fetch', '-q', 'origin', 'main'])
         sh(['git', '-C', RN, 'checkout', '-q', '--detach', 'origin/main'])
+    wish = T + '/%s-first.txt' % ag.name   # rows the user wants in the next claim, first; one claim, then it is removed
+    first = open(wish, encoding='utf-8').read().split() if os.path.exists(wish) else []
     src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), retry_rank(glob.glob(T + '/fleet-state-*.json')),
-                                  claim_budget(ag))
+                                  claim_budget(ag), first)
     tool = 'tools/.nextbatch-fleet.py'
     open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src)
     if not capped:
@@ -890,6 +893,10 @@ def claim_rows(ag):
                                                        out.strip().splitlines()[-1][:200] if out.strip() else 'no output'))
         return
     new_batch(ag, iss.group(1), m.group(1).split(), None)
+    if first:
+        os.remove(wish)
+        log('%s: %d of the %d rows in %s went first in this claim (the rest were taken or matched meanwhile); file removed'
+            % (ag.name, len(set(first) & set(m.group(1).split())), len(first), os.path.basename(wish)))
 
 
 def drop_tail(ag, addrs):
@@ -1187,6 +1194,9 @@ def selftest():
     ns['local_csv'] = lambda path: index
     assert ns['again']({'82000108', '8200010C', '82000104', '82000114', '82FFFFF0'}) == \
         ['8200010C', '82000104', '82000114', '82FFFFF0', '82000108']   # 82FFFFF0: released by hand, no fleet record
+    # rows named in state/<agent>-first.txt go before every other row past the table (one claim, then the file goes)
+    src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), rank, first=['82000108', '8200010C'])
+    assert capped and 'cpp_pick(todo + _FIRST + cpp_more(' in src and "_FIRST = ['82000108', '8200010C']" in src
     # each row reads the guide at the commit the worktree is on (a full check moves it to the newest main), so a trick
     # merged while the fleet runs reaches the next row without a restart; a file half-written by a checkout is never read
     keep_wt, d = WT, tempfile.mkdtemp()
