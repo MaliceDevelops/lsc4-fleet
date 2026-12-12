@@ -107,7 +107,11 @@ function drawTeam(F, mine) {
   if (!F) return;
   const T = F.team;
   $('#team-sub').textContent = `${num(T.functions)} functions · ${kb(T.bytes)} of game code · from the live page's feed, generated ${ago(F.generated_at)}`;
-  $('#team-bars').innerHTML = [['Written in Rust', T.rust, 'rust'], ['Proven', T.proven, 'proven'], ['Matched in C++', T.cpp, 'cpp']].map(([name, v, k]) =>
+  $('#team-bars').innerHTML = `<dl class="kv team-bytes">
+      <dt>Whole game</dt><dd><b>${num(T.bytes)}</b> bytes <span class="muted">(${kb(T.bytes)})</span></dd>
+      <dt>Matched in C++, whole team</dt><dd><b>${num(T.cpp[3])}</b> bytes <span class="muted">(${T.cpp[2]}%)</span></dd>
+      <dt>Matched in C++, yours</dt><dd>${mine ? `<b>${num(mine.bytes)}</b> bytes <span class="muted">(${(100 * mine.bytes / T.bytes).toFixed(2)}%)</span>` : '…'}</dd>
+    </dl>` + [['Written in Rust', T.rust, 'rust'], ['Proven', T.proven, 'proven'], ['Matched in C++', T.cpp, 'cpp']].map(([name, v, k]) =>
     `<div class="bar-row ${k}"><div class="bar-top"><b>${name}</b><span class="num">${num(v[0])} fns · <b>${v[1]}%</b> of functions · <b>${v[2]}%</b> of code</span></div>
      <div class="track"><div class="fill" style="width:${v[1]}%"></div><div class="fill code" style="width:${v[2]}%" title="${v[2]}% of the code"></div></div></div>`).join('');
   $('#team-stack').innerHTML = T.groups.map((g, i) => `<i style="width:${100 * g[1] / T.functions}%;background:var(--g${i})" title="${esc(g[0])}: ${num(g[1])} functions, ${kb(g[2])}"></i>`).join('');
