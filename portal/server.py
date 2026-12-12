@@ -416,6 +416,15 @@ def fleet_state(path=None):
     return whole
 
 
+def helper_activity(agent, path=None):
+    """A helper's line, which the fleet it helps writes under the helper's agent name."""
+    try:
+        act = fleet_state(path)['_activity'].get(agent)
+    except (OSError, ValueError):
+        return None
+    return {'activity': act[0], 'since': act[1]} if act else None
+
+
 def fleet_progress(cmdline, w, path=None):
     """fleet.py's batch for the agent whose --fleet spec lists worker w: the open batch, else the last one."""
     m = next((m for m in re.finditer(r'--fleet\s+"?(\w+)=([\w,]+)', cmdline) if w in m.group(2).split(',')), None)
@@ -477,17 +486,21 @@ def agents():
     now = time.time()
     procs = processes()
     cmdlines = [r.get('CommandLine') or '' for r in procs]
-    cards = []
-    for w, (name, lane, port, model, logo) in harness_workers().items():
+    cards, ws = [], config.workers()
+    for w, (name, lane, port, model, logo) in harness_workers(ws).items():
         ev = EVENTS.setdefault(w, [])
         ev += jsonl(follow('%s/%s/harness/events.jsonl' % (TOOLS, w)))
         del ev[:-20000]
         mine = lambda r, f: (config.HERE + '/' + f) in (r.get('CommandLine') or '').replace('\\', '/')   # this folder's, not another copy's
         run_ = next((r for r in procs if mine(r, 'harness.py') and re.search(r'--worker\s+%s\b' % w, r['CommandLine'])), None)
         fl = None if run_ else next((r for r in procs if mine(r, 'fleet.py') and re.search(r'[=,]%s\b' % w, r['CommandLine'])), None)
+        helper = not run_ and not fl and ws[w].get('helps')
+        if helper:   # a helper claims nothing: it runs inside the fleet of the agent it helps
+            fl = next((r for r in procs if mine(r, 'fleet.py') and re.search(r'--fleet\s+"?%s=' % helper, r['CommandLine'])), None)
         v = harness_view(ev, now, created_at(run_ or fl) if run_ or fl else 0)
         state = 'working' if run_ or fl else 'idle' if port_open(port) else 'offline'
-        claim = claim_progress(run_['CommandLine'], created_at(run_), ev) if run_ else fl and fleet_progress(fl['CommandLine'], w)
+        claim = claim_progress(run_['CommandLine'], created_at(run_), ev) if run_ else \
+            (fl and helper_activity(ws[w]['agent'])) if helper else fl and fleet_progress(fl['CommandLine'], w)
         cards.append(dict(v, key=w, name=name, lane=lane, model=model, kind='harness', state=state, port=port,
                           proxy=port_open(port), claim=claim, logo=logo))
     app = any(r.get('Name') == 'ChatGPT.exe' for r in procs) or any(r.get('Name') == 'codex.exe' for r in procs)
@@ -921,6 +934,8 @@ def selftest():
     json.dump({'muse': [], '_activity': {'muse': ['a', 1.0]}}, open(d + '/fleet-state-muse.json', 'w'))
     json.dump({'ergo': [], '_activity': {'ergo': ['b', 2.0]}}, open(d + '/fleet-state-ergo.json', 'w'))
     assert fleet_state(d + '/fleet-state-*.json') == {'muse': [], 'ergo': [], '_activity': {'muse': ['a', 1.0], 'ergo': ['b', 2.0]}}
+    assert helper_activity('ergo', d + '/fleet-state-*.json') == {'activity': 'b', 'since': 2.0}
+    assert helper_activity('big', d + '/fleet-state-*.json') is None and helper_activity('x', d + '/none-*.json') is None
     p = d + '/events.jsonl'
     now = time.time()
     with open(p, 'w', encoding='utf-8') as fh:

@@ -130,20 +130,30 @@ AGENTS = []
 HELP_LOCK, HELP_REST = threading.Lock(), {}   # one helper row at a time; helper worker -> when it may try again
 
 
+def helper_note(h, text):
+    """The helper's line on the portal: it has no fleet of its own to show one."""
+    ACTIVITY[harness.BACKENDS[h]['agent']] = [text, time.time()]
+    with LOCK:
+        save()
+
+
 def rescue(ag, key, a, guide, matched, row, r):
     """One more conversation on a row ag just missed, by the agent whose settings say `helps: <ag>` (a bigger model with
     a small daily allowance), from the best source so far. While it is busy or resting, misses go out as before."""
     h = next((w for w, i in harness.BACKENDS.items() if i.get('helps') == ag.name), None)
     if not h or time.time() < HELP_REST.get(h, 0) or not HELP_LOCK.acquire(blocking=False):
         return r
-    hb = harness.BACKENDS[h]
+    hb, idle = harness.BACKENDS[h], 'waiting for a row %s misses' % ag.name.capitalize()
     try:
         os.makedirs('%s/%s/harness' % (T, h), exist_ok=True)
         log('%s %s: %s takes one more try' % (key, row[1], h))
+        helper_note(h, 'one more try at %s, which %s missed' % (row[1], ag.by(key)))
         r2 = harness.work(types.SimpleNamespace(**dict(vars(a), worker=h, passes=1)), guide, matched, row)
+        helper_note(h, idle)
     except Exception as e:   # most likely its daily allowance ran out
         log('%s %s error: %s; it rests for an hour' % (h, row[1], e))
         HELP_REST[h] = time.time() + 3600
+        helper_note(h, 'its calls failed (%s); resting until %s' % (str(e)[:90], time.strftime('%H:%M', time.localtime(HELP_REST[h]))))
         return r
     finally:
         HELP_LOCK.release()
@@ -906,9 +916,10 @@ def selftest():
         harness.work = boom
         assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss and HELP_REST['big'] > time.time()
         assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss   # resting: no call at all
+        assert ACTIVITY['big'][0].startswith('its calls failed (model down); resting until ')
     finally:
         harness.work, g['proxy_up'], g['save'], g['log'], time.sleep = old
-        STREAK.clear(); HELP_REST.clear()
+        STREAK.clear(); HELP_REST.clear(); ACTIVITY.pop('big', None)
     src = 'struct S { int volatile a; volatile int b; };  // volatile here stays\nvoid f(volatile S* p) { p->a = 0; }\n'
     assert fewer_volatile(src, lambda t: 'volatile int b' in t) == \
         'struct S { int a; volatile int b; };  // volatile here stays\nvoid f(S* p) { p->a = 0; }\n'
@@ -958,6 +969,9 @@ def main():
     AGENTS.extend(Agent(s) for s in a.fleet)
     STATE = '%s/fleet-state-%s.json' % (T, '-'.join(g.name for g in AGENTS))
     load()
+    for i in harness.BACKENDS.values():   # a helper of one of these agents waits for its first miss
+        if any(i.get('helps') == g.name for g in AGENTS):
+            ACTIVITY[i['agent']] = ['waiting for a row %s misses' % i['helps'].capitalize(), time.time()]
     guide = open(WT + '/HOW-TO-MATCH.md', encoding='utf-8').read()
     for ag in AGENTS:
         ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(WT + '/matches.csv').read().splitlines()[1:]}
