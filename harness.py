@@ -22,6 +22,18 @@ BANNED = re.compile(r'__asm|__declspec\s*\(\s*naked|__emit\s*\(|__gregister_(get
 def cap(size):  # MODEL-TIERS.md compile-run caps per function: tiers 1-2 / 3 / 4
     return 10 if size <= 100 else 12 if size <= 200 else 15
 SUMMARY = re.compile(r'(\d+)/(\d+) equal, mine (\d+), theirs (\d+)')
+O1_FROM = 0x82A00000   # the automatic /O1 second compile: 48 of 253 matches from here on came at /O1, 4 of 1,705 below
+EXTRA = 5              # rounds a conversation may run past its budget while its best keeps rising
+
+
+def more(hist, extra):
+    """Whether a conversation whose budget is spent gets one more round. hist: its best score after each compile.
+    The first extra round needs the best to have risen over the last 3 compiles; each later one, the last compile."""
+    if extra >= EXTRA:
+        return False
+    if extra == 0:
+        return len(hist) >= 4 and hist[-1] > hist[-4]
+    return len(hist) >= 2 and hist[-1] > hist[-2]
 
 RULES = """You write C++ that the Xbox 360 XDK compiler (cl 14.00, PowerPC) turns into exactly the game's machine code
 for one function. Reply with exactly one ```cpp block holding the whole source file, then two lines:
@@ -290,12 +302,18 @@ def work_row(args, guide, matched, row):
         if best[1] is not None and score(best[4])[2]:
             break
         msgs = [{'role': 'system', 'content': RULES + guide}, {'role': 'user', 'content': first + seed_note(best)}]
-        runs, empty = 0, 0
-        for rnd in range(1, args.rounds + 1):
-            if runs >= limit:
-                break
-            best, exact, used, blank = one_round(args, d, addr, msgs, usage, best, rnd, limit - runs)
+        runs, empty, hist, extra, rnd = 0, 0, [], 0, 0
+        while True:
+            rnd += 1
+            if rnd > args.rounds or runs >= limit:   # its budget is spent: go on only while it is still climbing
+                if not more(hist, extra):
+                    rnd -= 1   # this round never ran
+                    break
+                extra += 1
+            best, exact, used, blank = one_round(args, d, addr, msgs, usage, best, rnd, max(limit - runs, 1))
             runs += used
+            if used:
+                hist.append(best[0])
             empty = empty + 1 if blank else 0
             if exact or empty >= 2:  # two empty replies running: the model spends its budget reasoning; stop paying
                 break
@@ -357,7 +375,7 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
         open(tmp, 'w', encoding='utf-8').write(src)
         out = compile_check(args.wt, tmp, sym, flags)
         used = 1
-        if flags == '/O2' and not score(out)[2] and used < left:  # second try: XDK-range code is often /O1
+        if flags == '/O2' and not score(out)[2] and used < left and int(addr, 16) >= O1_FROM:  # XDK-range code is often /O1
             o1 = compile_check(args.wt, tmp, sym, '/O1')
             used += 1
             if score(o1)[2]:
@@ -441,6 +459,11 @@ def selftest():
     many = L([('li r%d, 1' % k, 'li r%d, 2' % k) for k in range(45)]) + '\nx: 0/45 equal, mine 45, theirs 45, same order 100% -> NOT EXACT'
     assert len(feedback(many).splitlines()) == 2 + 40 + 1 and feedback(many).endswith('(5 more not shown)')
     assert feedback('error C2065: x').startswith('It did not compile:')
+    # extra compiles: only when the best rose over the last 3, then only while each one raises it, at most EXTRA
+    assert more([0.5, 0.6, 0.7, 0.8], 0) and not more([0.8, 0.8, 0.8, 0.8], 0) and not more([0.9], 0)
+    assert more([0.5, 0.6, 0.7, 0.8, 0.85], 1) and not more([0.5, 0.6, 0.7, 0.8, 0.8], 1)
+    assert not more([0.1 * k for k in range(12)], EXTRA) and EXTRA == 5
+    assert O1_FROM == 0x82A00000
     t = '| Address | Function | Flags |\n|---|---|---|\n| 82000000 | a | /O2 |\n| 82000020 | b | /O2 |\n## Limits\n'
     assert readme_insert(t, '82000010', '// 0x82000010: c | d\nint x;', '/O1').split('\n')[3] == '| 82000010 | c / d | /O1 |'
     assert readme_insert(t, '82000030', 'int x;', '/O2').split('\n')[4:6] == ['| 82000030 | - | /O2 |', '## Limits']
@@ -464,6 +487,21 @@ def selftest():
             opencode_reply(bad, e0, u); assert False
         except RuntimeError as e:
             assert 'opencode' in str(e)
+    # the round loop: a row still climbing at round 8 gets 5 more rounds; a flat one stops at 8
+    g = globals()
+    keep = {k: g[k] for k in ('one_round', 'packet', 'log_event', 'TOOLS')}
+    g['TOOLS'] = tempfile.mkdtemp()
+    os.makedirs(g['TOOLS'] + '/w/harness')
+    g['packet'], g['log_event'] = (lambda *a: 'p'), (lambda *a, **k: None)
+    a = types.SimpleNamespace(worker='w', seed=False, passes=1, rounds=8, wt='', issue='105')
+    try:
+        for step, want in ((0.05, 13), (0.0, 8)):
+            g['one_round'] = lambda ar, d, addr, msgs, u, best, rnd, left: (
+                (min(0.9, max(best[0], 0) + step), 'int x;', 'Sub_82000000', '/O2', 'x: 1/9 equal, mine 9, theirs 9'), False, 1, False)
+            r = work_row(a, '', {}, ['-', '82000000', 64, ''])
+            assert (r['runs'], r['rounds']) == (want, want), (step, r['runs'], r['rounds'])
+    finally:
+        g.update(keep)
     print('selftest ok')
 
 
