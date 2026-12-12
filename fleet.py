@@ -558,10 +558,11 @@ def pr_body(ag, b):
         out.append('It also carries %d rows that matched after an earlier batch\'s PR had closed: %s.'
                    % (len(b['carried']), ' '.join('`%s`' % x for x in b['carried'])))
     out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness, every row. Budget: '
-            '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above; up to two fresh '
+            '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above, and up to 8 rounds per '
+            'conversation, plus up to %d more while its score is still rising; up to two fresh '
             'conversations per row, each from the best earlier source; a 24,000-token reply budget. %d of the %d finished '
             'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
-            % (ag.model, len(miss), len(res), tin / 1e6, tout / 1e6),
+            % (ag.model, harness.EXTRA, len(miss), len(res), tin / 1e6, tout / 1e6),
             'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '',
             '| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|']
     out += ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), '%s after %s' % (r['helper'].capitalize(), ag.by(
@@ -599,16 +600,17 @@ def release(ag, b, misses, why=None):
     misses = sorted(misses, key=lambda r: int(r['addr'], 16))
     out = ['release ' + ' '.join(r['addr'] for r in misses), '',
            why[0] if why else
-           '%s batch %d missed these %d rows within the harness budget: up to two fresh conversations of 10-15 compile runs '
-           'each, each from the best earlier source. Their best sources stay on %s\'s machine. '
-           'Differing words are written as ours | the game\'s.' % (ag.name.capitalize(), b['num'], len(misses), config.me()), '']
+           '%s batch %d missed these %d rows within the harness budget: up to two fresh conversations of up to 8 rounds each '
+           '(plus up to %d more while the score still rises) and 10-15 compile runs, each from the best earlier source. '
+           'Their best sources stay on %s\'s machine. Differing words are written as ours | the game\'s.'
+           % (ag.name.capitalize(), b['num'], len(misses), harness.EXTRA, config.me()), '']
     for r in misses:
         out.append('- %s: %s' % (r['addr'], 'not started' if r.get('untried') else
                                  'still running on %s, not finished' % r['stopped'] if r.get('stopped') else
                                  'the model calls kept failing; not tried' if r.get('error') else
                                  'best %s.%s%s' % (r['score'], ' First differing words: ' + words(r['diff']) if r.get('diff') else '',
                                                    ' Also given one more conversation on %s.' % r['helped'] if r.get('helped') else '')))
-    out += ['', 'gave up: ' + (why[1] if why else 'out-of-budget: missed within the harness budget of two conversations of 10-15 compile runs'),
+    out += ['', 'gave up: ' + (why[1] if why else 'out-of-budget: missed within the harness budget of two conversations of up to 8 rounds and 10-15 compile runs'),
             '', 'Agent: ' + ag.line]
     url = gh_body(['issue', 'comment', b['issue'], '-R', CPP], '\n'.join(out))
     b['released'] += [r['addr'] for r in misses]
@@ -956,6 +958,14 @@ def selftest():
     body = pr_body(ag, b)
     assert '| `82000010` | 24 | x | Muse (key 1) | 2 |' in body and '**Still running** when this opened: 82000020' in body
     assert body.endswith('Agent: tester/muse (muse-ember-1.1)') and '1 match so far' in body
+    assert 'up to 8 rounds per conversation, plus up to %d more while its score is still rising' % harness.EXTRA in body
+    said, keep_gh, keep_log = [], gh_body, log   # a release comment states the same budget
+    globals().update(gh_body=lambda args, text: said.append(text) or 'u', log=lambda *a: None)
+    try:
+        release(ag, dict(b, released=[]), [dict(addr='82000020', score='3/7', diff=[])])
+    finally:
+        globals().update(gh_body=keep_gh, log=keep_log)
+    assert 'up to two fresh conversations of up to 8 rounds each (plus up to %d more while the score still rises)' % harness.EXTRA in said[0]
     harness.BACKENDS.clear(); harness.BACKENDS.update(keep_ws); SETTINGS.update(keep_settings); config.ME.clear()
     # the fleet's picker copy: smallest first across zones 1 and 2 (zone 3 after), nothing over MAX_BYTES
     src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read())
