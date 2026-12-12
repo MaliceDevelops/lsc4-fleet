@@ -573,6 +573,9 @@ def gh_body(args, text):
         os.remove(f.name)
 
 
+PR_BODY_MAX = 65536   # GitHub refuses a longer PR body ("Body is too long")
+
+
 def pr_body(ag, b):
     res = list(b['results'].values())
     ex = sorted((r for r in res if r['exact'] and r['addr'] in b['pushed']), key=lambda r: int(r['addr'], 16))
@@ -591,10 +594,13 @@ def pr_body(ag, b):
             'conversations per row, each from the best earlier source; a 24,000-token reply budget. %d of the %d finished '
             'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
             % (ag.model, harness.EXTRA, len(miss), len(res), tin / 1e6, tout / 1e6),
-            'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '',
-            '| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|']
-    out += ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), '%s after %s' % (r['helper'].capitalize(), ag.by(
-        r['key'])) if r.get('helper') else ag.by(r['key']), r['runs']) for r in ex]
+            'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]   # None: the table, below
+    by = lambda r: '%s after %s' % (r['helper'].capitalize(), ag.by(r['key'])) if r.get('helper') else ag.by(r['key'])
+    tables = (['| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|'] +
+              ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), by(r), r['runs']) for r in ex],
+              ['| Address | Bytes | By | Runs |', '|---|---|---|---|'] +
+              ['| `%s` | %d | %s | %d |' % (r['addr'], r['size'], by(r), r['runs']) for r in ex],
+              ['**Matched:** ' + ' '.join('`%s`' % r['addr'] for r in ex)])
     helped = [r for r in res if r.get('helped')]
     if helped:
         won = [r['addr'] for r in ex if r.get('helper')]
@@ -618,7 +624,11 @@ def pr_body(ag, b):
     n, tot = b['check']
     out += ['', '**Check:** `match.py --all` on main %s gave %d of %d EXACT, and each new row was compiled again from its '
             'committed source.' % (b['base'][:8], n, tot), '', 'Agent: ' + ag.line]
-    return '\n'.join(out)
+    for t in tables:   # the first that fits: with each row's description, without, or the addresses alone
+        body = '\n'.join(y for x in out for y in (t if x is None else [x]))
+        if len(body) <= PR_BODY_MAX:
+            break
+    return body
 
 
 def release(ag, b, misses, why=None):
@@ -1045,6 +1055,14 @@ def selftest():
     assert '| `82000010` | 24 | x | Muse (key 1) | 2 |' in body and '**Still running** when this opened: 82000020' in body
     assert body.endswith('Agent: tester/muse (muse-ember-1.1)') and '1 match so far' in body
     assert 'up to 8 rounds per conversation, plus up to %d more while its score is still rising' % harness.EXTRA in body
+    # GitHub refuses a PR body over 65,536 characters (batch 20's 593 rows): the table drops its Function column, then
+    # becomes a plain address list, and the body always ends with its Check and Agent lines
+    for n, short in ((300, False), (700, True), (2500, True)):
+        big = {'82%06X' % i: dict(r, addr='82%06X' % i, src='// 0x82%06X: %s\nint f();' % (i, 'a long description ' * 6))
+               for i in range(n)}
+        body = pr_body(ag, dict(b, rows=[['-', a, 24, ''] for a in big], results=big, pushed=list(big), running={}))
+        assert len(body) <= PR_BODY_MAX and body.endswith('Agent: tester/muse (muse-ember-1.1)') and '**Check:**' in body
+        assert ('| Function |' not in body) == short and '82%06X' % (n - 1) in body
     said, keep_gh, keep_log = [], gh_body, log   # a release comment states the same budget
     globals().update(gh_body=lambda args, text: said.append(text) or 'u', log=lambda *a: None)
     try:
