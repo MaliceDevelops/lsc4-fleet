@@ -730,19 +730,39 @@ def claim(ag):
             doing(ag, None)
 
 
+MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut
+
+
+def picker_source(src):
+    """The fleet's copy of nextbatch.py: (source, whether the small-first patch applied). Its last check reads every
+    open issue once instead of once per picked row (7 s each, 23 min for 200 rows). It hands out the smallest rows
+    first across your systems and systems no hand-out names (other people's after them), none over MAX_BYTES;
+    rows functions.csv doesn't list are kept. Every patch is an exact-text swap, so a changed picker just isn't patched."""
+    slow = '    if clash := [x for x in got if x in everyone(listing())]:'
+    src = src.replace(slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:')
+    more = "rows.append((z, int(f['size'] or 0), a))"
+    pick = 'if a not in taken and a not in matched and a not in text][:count]'
+    index = re.search(r"^INDEX = .*\n", src, re.M)
+    if not (index and more in src and pick in src):
+        return src, False
+    size = ('\nMAX_BYTES = %d   # lsc4-fleet: no row over this many bytes\n_SIZES = {}\n\n\ndef small(a):\n'
+            '    if not _SIZES:\n'
+            "        _SIZES.update((f['address'].upper(), int(f['size'] or 0)) for f in local_csv(INDEX))\n"
+            '    return _SIZES.get(a, 0) <= MAX_BYTES\n\n' % MAX_BYTES)
+    src = src.replace(index.group(0), index.group(0) + size, 1)
+    src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if int(f['size'] or 0) <= MAX_BYTES else None")
+    return src.replace(pick, 'if a not in taken and a not in matched and a not in text and small(a)][:count]'), True
+
+
 def claim_rows(ag):
     with RN_LOCK, flock('fleet-rn', 300):   # every agent's claim, in either fleet process, shares the nextbatch checkout
         sh(['git', '-C', RN, *CRED, 'fetch', '-q', 'origin', 'main'])
         sh(['git', '-C', RN, 'checkout', '-q', '--detach', 'origin/main'])
-    # nextbatch's last check re-reads every open issue once per row it picked (about 7 s each, 23 min for 200 rows):
-    # run a copy that reads them once; the same check, against one fresh listing
-    src = open(RN + '/tools/nextbatch.py', encoding='utf-8').read()
-    slow = '    if clash := [x for x in got if x in everyone(listing())]:'
-    tool = 'tools/nextbatch.py'
-    if slow in src:
-        tool = 'tools/.nextbatch-fleet.py'
-        open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src.replace(
-            slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:'))
+    src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read())
+    tool = 'tools/.nextbatch-fleet.py'
+    open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src)
+    if not capped:
+        log('%s claim error: the picker source changed, so this claim uses the repo order with no %d-byte cap' % (ag.name, MAX_BYTES))
     p = subprocess.run([PY, '-I', tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,
                         '--model', ag.model], cwd=RN, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=1200)
     out = p.stdout + p.stderr
@@ -937,6 +957,18 @@ def selftest():
     assert '| `82000010` | 24 | x | Muse (key 1) | 2 |' in body and '**Still running** when this opened: 82000020' in body
     assert body.endswith('Agent: tester/muse (muse-ember-1.1)') and '1 match so far' in body
     harness.BACKENDS.clear(); harness.BACKENDS.update(keep_ws); SETTINGS.update(keep_settings); config.ME.clear()
+    # the fleet's picker copy: smallest first across zones 1 and 2 (zone 3 after), nothing over MAX_BYTES
+    src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read())
+    assert capped and 'MAX_BYTES = %d' % MAX_BYTES in src
+    ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
+    exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
+    F = lambda a, size, system: dict(address=a, size=str(size), system=system, status='not started')
+    index = [F('82000100', 300, 'x'), F('82000104', 8, 'y'), F('82000108', 40, 'x'), F('8200010C', 4, 'z')]
+    ns['local_csv'] = lambda path: index
+    systems = {'me': {'x'}, 'ann': {'z'}}
+    assert ns['cpp_more']('me', systems, index, set()) == ['82000104', '82000108', '8200010C']
+    assert ns['cpp_pick'](['82000100', '82000104', '82FFFFF0'], {}, set(), [], 5) == ['82000104', '82FFFFF0']
+    assert picker_source('nothing to patch') == ('nothing to patch', False)
     print('selftest ok')
 
 
