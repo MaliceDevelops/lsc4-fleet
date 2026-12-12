@@ -383,7 +383,7 @@ def load():
     for a in AGENTS:
         a.batches = old.get(a.name, [])
         for b in a.batches:   # rows that were running when the fleet stopped go back in the queue
-            b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results']]
+            b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results'] and x not in b.get('released', [])]
             b['running'] = {}
 
 
@@ -868,8 +868,8 @@ def tick(ag):
         if x['final'] and not x['settled']:
             release(ag, x, [r for r in list(x['results'].values()) if not r['exact'] and r['addr'] not in x['released']])
     for x in ag.batches:
-        if x['final'] and not x['settled'] and not x['running'] and not x['queue']:
-            settle(ag, x)
+        if x['final'] and not x['settled'] and set(x['running']) <= set(x['released']) and not x['queue']:
+            settle(ag, x)   # a row still running that was already handed back is not ours: its batch need not wait for it
     if not ag.cur() and not os.path.exists(STOP) and time.time() >= ag.wait_until and not past_stop(ag):
         claim(ag)
 
@@ -986,7 +986,7 @@ def selftest():
         globals().update(gh_body=keep_gh, log=keep_log)
     assert 'up to two fresh conversations of up to 8 rounds each (plus up to %d more while the score still rises)' % harness.EXTRA in said[0]
     # settings stop_at: from then on the agent starts nothing; rows nobody started go back, running ones finish
-    kept, calls = (config.load, release, finalize, claim, save), []
+    kept, calls, keep_settle = (config.load, release, finalize, claim, save), [], settle
     globals().update(release=lambda ag_, b_, rows, why=None: calls.append(('release', [x['addr'] for x in rows], why)),
                      finalize=lambda *x: calls.append(('finalize',)), claim=lambda *x: calls.append(('claim',)), save=lambda: None)
     try:
@@ -1004,9 +1004,30 @@ def selftest():
         config.load = lambda *x: {'agents': [{'name': 'muse'}]}
         tick(ag)
         assert not past_stop(ag) and calls[-1] == ('claim',)
+        # a final batch settles once every row still running was already handed back: its late matches need not wait
+        globals().update(settle=lambda ag_, x: calls.append(('settle', x['num'])))
+        mk_b = lambda run, rel: dict(num=18, issue='105', rows=[], queue=[], running=run, final=True, settled=False, pr=534,
+                                     released=rel, results={'E': dict(addr='E', exact=True)})
+        ag.batches = [mk_b({'R': 'muse'}, ['S'])]
+        tick(ag)
+        assert ('settle', 18) not in calls   # R is still ours and running
+        ag.batches = [mk_b({'R': 'muse'}, ['R'])]
+        tick(ag)
+        assert ('settle', 18) in calls
     finally:
         config.load, f1, f2, f3, f4 = kept
-        globals().update(release=f1, finalize=f2, claim=f3, save=f4)
+        globals().update(release=f1, finalize=f2, claim=f3, save=f4, settle=keep_settle)
+    # a restart puts running rows back in the queue, but not ones already handed back
+    keep_load = (STATE, shared_checks, AGENTS)
+    tmp = os.path.join(tempfile.mkdtemp(), 's.json')
+    json.dump({'muse': [dict(queue=['Q'], running={'R': 'muse', 'H': 'muse', 'D': 'muse'}, results={'D': {}}, released=['H'])]},
+              open(tmp, 'w', encoding='utf-8'))
+    globals().update(STATE=tmp, shared_checks=lambda: None, AGENTS=[types.SimpleNamespace(name='muse')])
+    try:
+        load()
+        assert AGENTS[0].batches[0]['queue'] == ['Q', 'R'] and AGENTS[0].batches[0]['running'] == {}
+    finally:
+        globals().update(STATE=keep_load[0], shared_checks=keep_load[1], AGENTS=keep_load[2])
     harness.BACKENDS.clear(); harness.BACKENDS.update(keep_ws); SETTINGS.update(keep_settings); config.ME.clear()
     # the fleet's picker copy: smallest first across zones 1 and 2 (zone 3 after), nothing over MAX_BYTES
     src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read())
