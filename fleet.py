@@ -21,7 +21,7 @@ branch starts from a main commit whose --all run passed in the worktree (checked
 compiled again from its committed source. State: state/fleet-state-<agent>.json. Create state/fleet.stop to finish
 every batch and claim no more.
 """
-import argparse, collections, contextlib, csv, difflib, glob, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
+import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config, harness
 
@@ -496,32 +496,59 @@ def fewer_volatile(src, exact):
             k += 1
 
 
+def verify_all(rows, exact_for, jobs=8, step=None):
+    """Each row's volatile trimming and its last compile, `jobs` rows at a time (a compile is its own process, so the
+    batch's PR opens in minutes, not half an hour): [(row, still EXACT)] in the rows' order. exact_for(row) gives that
+    row's exact(text); step(n) is called as each row is done."""
+    done, lk = [0], threading.Lock()
+
+    def one(r):
+        exact = exact_for(r)
+        if 'volatile' in r['src']:
+            n0, r['src'] = r['src'].count('volatile'), fewer_volatile(r['src'], exact)
+            if r['src'].count('volatile') < n0:
+                log('%s: dropped %d of %d volatile it did not need' % (r['addr'], n0 - r['src'].count('volatile'), n0))
+        ok = exact(r['src'])
+        with lk:
+            done[0] += 1
+            n = done[0]
+        if step:
+            step(n)
+        return r, ok
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+        return list(ex.map(one, rows))
+
+
 def build(ag, parent, rows):
     """One commit per EXACT row on top of parent, each compiled again from its committed text; returns (tip, rows kept)."""
     env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tempfile.gettempdir(), 'fleet-%s.idx' % ag.name))
     tmp = tempfile.mkdtemp()
     csvt, readme, tip, kept = git('show', parent + ':matches.csv'), git('show', parent + ':README.md'), parent, []
     rows, head = sorted(rows, key=lambda r: int(r['addr'], 16)), ACTIVITY.get(ag.name)
-    for i, r in enumerate(rows, 1):
-        a = r['addr']
-        if head:   # live count for the portal; not logged, 200 lines would flood the log
-            ACTIVITY[ag.name] = ['%s: commit %d of %d' % (head[0], i, len(rows)), head[1]]
+    for r in rows:
+        if re.search(r'^%s,' % r['addr'], csvt, re.M):
+            log('%s is already in matches.csv; skipped' % r['addr'])
+    rows = [r for r in rows if not re.search(r'^%s,' % r['addr'], csvt, re.M)]
+
+    def show(what):   # live count for the portal; not logged, 600 lines would flood the log
+        if head:
+            ACTIVITY[ag.name] = ['%s: %s' % (head[0], what), head[1]]
             with LOCK:
                 save()
-        if re.search(r'^%s,' % a, csvt, re.M):
-            log('%s is already in matches.csv; skipped' % a); continue
-        path = '%s/%s.cpp' % (tmp, a)
+
+    def exact_for(r):
+        path = '%s/%s.cpp' % (tmp, r['addr'])
 
         def exact(text):
             open(path, 'w', encoding='utf-8', newline='\n').write(text)
             return harness.score(harness.compile_check(WT, path, r['sym'], r['flags']))[2]
-        if 'volatile' in r['src']:
-            n0, r['src'] = r['src'].count('volatile'), fewer_volatile(r['src'], exact)
-            if r['src'].count('volatile') < n0:
-                log('%s: dropped %d of %d volatile it did not need' % (a, n0 - r['src'].count('volatile'), n0))
+        return exact
+    for i, (r, ok) in enumerate(verify_all(rows, exact_for, step=lambda n: show('checked %d of %d' % (n, len(rows)))), 1):
+        a = r['addr']
+        show('commit %d of %d' % (i, len(rows)))
         if config.scrub(r['src']) != r['src']:
             log('%s: its source holds something shaped like a key; left out' % a); continue
-        if not exact(r['src']):
+        if not ok:
             log('%s does not verify from its own text; left out' % a); continue
         lines = csvt.splitlines()
         lines.insert(next((j for j in range(1, len(lines)) if int(lines[j][:8], 16) > int(a, 16)), len(lines)),
@@ -1097,6 +1124,26 @@ def selftest():
     ns['local_csv'] = lambda path: index
     assert ns['again']({'82000108', '8200010C', '82000104', '82000114', '82FFFFF0'}) == \
         ['8200010C', '82000104', '82000114', '82FFFFF0', '82000108']   # 82FFFFF0: released by hand, no fleet record
+    # build checks several rows at once (each compile is its own process) and hands them back in the rows' order
+    live, peak, lk, steps = [0], [0], threading.Lock(), []
+    def slow_for(r):
+        def exact(text):
+            with lk:
+                live[0] += 1; peak[0] = max(peak[0], live[0])
+            time.sleep(0.05)
+            with lk:
+                live[0] -= 1
+            return True
+        return exact
+    keep_log = log
+    globals().update(log=lambda *a: None)
+    try:
+        rs = [dict(addr=x, src='volatile int x;' if x == 'B' else 'int x;') for x in 'ABCDEF']
+        out = verify_all(rs, slow_for, 4, steps.append)
+    finally:
+        globals().update(log=keep_log)
+    assert [r['addr'] for r, _ in out] == list('ABCDEF') and all(ok for _, ok in out) and peak[0] > 1
+    assert out[1][0]['src'] == 'int x;' and sorted(steps) == [1, 2, 3, 4, 5, 6]
     # a claim holds about CLAIM_BYTES_PER_ROW bytes per row it may take, never fewer than `least` rows: bigger rows, smaller claims
     src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), {}, (48, 2))
     ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
