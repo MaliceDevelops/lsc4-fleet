@@ -459,8 +459,8 @@ def fleet_timeline(path=None):
         if ag.startswith('_') or not st:
             continue
         b = next((b for b in st if not b['final']), None) or st[-1]
-        if b['final'] and not b.get('pr'):
-            continue   # released with no matches: headed to no PR (e.g. Ergo's batch 9 when it was switched off)
+        if b['final'] and (not b.get('pr') or b.get('settled')):
+            continue   # closed out: released with no PR (Ergo's batch 9), or settled into its PR (OpenCode's #523)
         res, run = b['results'], b['running']
         rows = sorted(b['rows'], key=lambda r: int(r[1], 16))
         cells = ''.join(('e' if res[r[1]]['exact'] else 'm') if r[1] in res else 'r' if r[1] in run else 'q' for r in rows)
@@ -934,6 +934,9 @@ def selftest():
     json.dump({'ergo': [{'num': 9, 'final': True, 'pr': None, 'rows': [['-', 'A', 4, '']], 'running': {}, 'results': {}}]},
               open(d + '/fl.json', 'w'))
     assert fleet_timeline(d + '/fl.json') == []   # released with nothing to PR: no strip
+    json.dump({'opencode': [{'num': 1, 'final': True, 'settled': True, 'pr': 523, 'rows': [['-', 'A', 4, '']],
+                             'running': {}, 'results': {}}]}, open(d + '/fl.json', 'w'))
+    assert fleet_timeline(d + '/fl.json') == []   # settled: its matches are in the PR and the rest released
     json.dump({'_activity': {'ergo': ['claiming 60 rows', 100.0]}, 'ergo': []}, open(d + '/fl.json', 'w'))
     assert fleet_progress(fc, 'ergo', d + '/fl.json') == {'activity': 'claiming 60 rows', 'since': 100.0}
     json.dump({'muse': [], '_activity': {'muse': ['a', 1.0]}}, open(d + '/fleet-state-muse.json', 'w'))
