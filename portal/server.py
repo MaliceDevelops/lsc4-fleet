@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))   # config.py and harness.py live one folder up
 import config  # noqa: E402
+import report  # noqa: E402
 
 HOME = os.path.expanduser('~').replace('\\', '/')
 TOOLS = config.STATE   # every worker's harness logs and the fleet's state files
@@ -1024,7 +1025,7 @@ def main():
     if args.test_alert is not None:
         threading.Timer(args.test_alert, alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('feed', 60, feed), ('prs', 60, prs), ('usage', 60, usage),
-                           ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses)):
+                           ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses), ('report', 30, report.tick)):
         every(name, secs, fn)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     print('Agent portal on http://127.0.0.1:%d  (Ctrl+C stops it)' % args.port, flush=True)
