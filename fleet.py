@@ -765,8 +765,8 @@ CLAIM_BYTES_PER_ROW = 64   # a claim holds about this many bytes of code per row
 
 
 def claim_budget(ag):
-    """(bytes of code a claim may hold, the fewest rows it takes): two rows a slot, so no slot idles at a batch's end."""
-    return ag.count * CLAIM_BYTES_PER_ROW, 2 * len(ag.keys) * ag.jobs
+    """(bytes of code a claim may hold, the fewest rows it takes): one row a slot, so every slot starts with one."""
+    return ag.count * CLAIM_BYTES_PER_ROW, len(ag.keys) * ag.jobs
 
 
 MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut
@@ -1152,7 +1152,7 @@ def selftest():
     assert ns['cpp_pick'](['8200010C', '82000104', '82000108'], {}, set(), [], 9) == ['8200010C', '82000104']   # 4+8+40 > 48
     assert ns['cpp_pick'](['82000108', '8200010C'], {}, set(), [], 9) == ['82000108', '8200010C']   # 2 rows at least
     assert ns['cpp_pick'](['8200010C', '82000104', '82000108'], {}, set(), [], 1) == ['8200010C']   # never over the count
-    assert claim_budget(Agent('muse=muse,muse2:600:24')) == (600 * CLAIM_BYTES_PER_ROW, 96)
+    assert claim_budget(Agent('muse=muse,muse2:300:24')) == (300 * CLAIM_BYTES_PER_ROW, 48)   # one row a slot at least
     print('selftest ok')
 
 
