@@ -668,6 +668,7 @@ def every(name, secs, fn):
 # ---- settings ------------------------------------------------------------------------------------------------
 
 NAME = re.compile(r'^[a-z][a-z0-9]{0,15}$')   # agent names go into worker names, folder names and branch names
+STOP = config.STATE + '/fleet.stop'   # fleet.py's: finish the batches in hand and claim no more
 JOBS = {}   # long settings-page jobs (setup, check, dry run): name -> {'running', 'log', 'result'}
 
 
@@ -863,11 +864,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 run_job('%s:%s' % (kind, agent) if agent else kind, fn)
                 return self.send_json(settings_view())
             if path == '/api/fleet':
-                act, agent = body.get('action'), body.get('agent')
-                if act not in ('up', 'stop', 'restart') or (agent and not NAME.match(agent)):
+                act, agent, out = body.get('action'), body.get('agent'), ''
+                if act not in ('up', 'stop', 'restart', 'drain') or (agent and not NAME.match(agent)):
                     raise ValueError('unknown action')
-                out = fleet_cmd('--' + act, *([agent] if agent else []))
+                if act == 'drain':   # state/fleet.stop: each fleet finishes the batches in hand, claims no more, then stops
+                    open(STOP, 'w').close()
+                    return self.send_json(dict(settings_view(), output='state/fleet.stop is there: each fleet finishes the batches in hand, claims no more and stops. Start fleet takes it away.'))
+                if act == 'up' and os.path.exists(STOP):   # Start means claim again
+                    os.remove(STOP)
+                    out = 'took away state/fleet.stop\n'
+                out += fleet_cmd('--' + act, *([agent] if agent else []))
                 return self.send_json(dict(settings_view(), output=out))
+            if path == '/api/test-alert':   # what the page's Test alerts plays, raised here: a toast on this PC, then every open page
+                alert('merged', 'cpp', 'Test: this is how a merged PR looks', 0)
+                alert('closed', 'rust', 'Test: this is how a PR closed without merging looks', 0)
+                return self.send_json({'output': 'raised a test merged and a test closed alert: a toast on this PC, the animations on its open portal page, a notification on the map board if Notifications is on there'})
             return self.send_error(404)
         except (ValueError, KeyError, StopIteration) as e:
             return self.send_json({'error': str(e) or type(e).__name__}, 400)
@@ -1025,7 +1036,7 @@ def main():
     if args.test_alert is not None:
         threading.Timer(args.test_alert, alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('feed', 60, feed), ('prs', 60, prs), ('usage', 60, usage),
-                           ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses), ('report', 30, report.tick)):
+                           ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses), ('report', 10, report.tick)):
         every(name, secs, fn)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     print('Agent portal on http://127.0.0.1:%d  (Ctrl+C stops it)' % args.port, flush=True)

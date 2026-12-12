@@ -232,7 +232,8 @@ They still read their PRs' review comments and answer them; the fleet doesn't.
 | See it | http://127.0.0.1:8787 |
 | Change an agent | the settings page: change it, **Save settings**, then that agent's **Restart** |
 | Stop | **Stop fleet** on the settings page, or `python -I fleet.py --stop` |
-| Finish the batches in hand and claim no more | create an empty file `state\fleet.stop` |
+| Finish the batches in hand and claim no more | create an empty file `state\fleet.stop`; **Start fleet** takes it away |
+| The same buttons on the live map | add `"report_to_map": true` to `settings.json`, restart the portal, then sign in with GitHub on the map: **Your fleet** shows this board, to them only, with Start, Stop, Finish batches, Test alerts, Restart per agent and the safe settings (on/off, jobs, batch, model; never keys) |
 | After a reboot | double-click `start.cmd`, then **Start fleet** |
 
 ## When something goes wrong
