@@ -213,12 +213,40 @@ def branch_key(t):
     return ' '.join([op] + [', '.join(ops)] if ops else [op])
 
 
+MEM = re.compile(r'(-?(?:0x)?[0-9a-f]+)\((r\d+)\)$')   # a load or store's d(rA)
+
+
+def global_keys(insns):
+    """Each instruction's key for lining up, and whether ours holds the linker's placeholder (0) there. The part of a
+    global's address the linker fills in is left out of the key: a lis's value, and the low half on an addi, load or
+    store whose base register a lis set. Struct offsets on other registers stay in."""
+    keys, hold, hi = [], [], set()
+    for t in insns:
+        op, _, rest = t.partition(' ')
+        ops = [o.strip() for o in rest.split(',') if o.strip()]
+        k, ph, m = branch_key(t), False, MEM.match(ops[-1]) if ops else None
+        if op == 'lis' and len(ops) == 2:
+            k, ph = 'lis ' + ops[0], ops[1] == '0'
+        elif op == 'addi' and len(ops) == 3 and ops[1] in hi:
+            k, ph = 'addi %s, %s' % (ops[0], ops[1]), ops[2] == '0'
+        elif m and len(ops) == 2 and m.group(2) in hi:
+            k, ph = '%s %s, (%s)' % (op, ops[0], m.group(2)), m.group(1) == '0'
+        keys.append(k)
+        hold.append(ph)
+        if ops and not op.startswith(('st', 'b', 'cmp', 'mt')):   # its first operand is the register it writes
+            if op == 'lis':
+                hi.add(ops[0])
+            else:
+                hi.discard(ops[0])
+    return keys, hold
+
+
 def aligned(out):
     """(instructions that line up, the longer side's count, difference lines) from match.py's listing, lined up by
     instruction rather than by position: one extra instruction near the top is one line, not every word after it.
-    Branch targets are left out of the comparison; a pair match.py marks equal (a relocated address) counts as equal
-    wherever it lines up."""
-    mine, theirs, same = [], [], {}
+    Branch targets and the linker-filled parts of global addresses are left out; a pair match.py marks equal counts
+    as equal wherever it lines up."""
+    mine, theirs, same = [], [], set()
     for l in out.splitlines():
         if ROW.match(l):
             a, _, b = l[13:].partition(' | ')
@@ -228,19 +256,26 @@ def aligned(out):
             if b:
                 theirs.append(b)
             if l[:2] == '  ' and a and b and a != b and not a.startswith('.long'):
-                same[a] = b
+                same.add(a)
     if not theirs:
         return 0, 0, []
-    sm = difflib.SequenceMatcher(None, [branch_key(same.get(t, t)) for t in mine], [branch_key(t) for t in theirs], autojunk=False)
-    lines = []
+    mk, ph = global_keys(mine)
+    sm = difflib.SequenceMatcher(None, mk, global_keys(theirs)[0], autojunk=False)
+    lines, eq = [], 0
     for op, i1, i2, j1, j2 in sm.get_opcodes():
-        if op == 'equal':
+        if op == 'equal':   # same key: a real difference only in a part ours doesn't leave to the linker
+            for k in range(i2 - i1):
+                a, b = mine[i1 + k], theirs[j1 + k]
+                if branch_key(a) == branch_key(b) or ph[i1 + k] or a in same:
+                    eq += 1
+                else:
+                    lines.append('+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), a, b))
             continue
         n = min(i2 - i1, j2 - j1)
         lines += ['+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), mine[i1 + k], theirs[j1 + k]) for k in range(n)]
         lines += ['+0x%X: extra in yours: `%s`' % (4 * i, mine[i]) for i in range(i1 + n, i2)]
         lines += ['+0x%X: missing from yours (the game has): `%s`' % (4 * j, theirs[j]) for j in range(j1 + n, j2)]
-    return sum(b.size for b in sm.get_matching_blocks()), max(len(mine), len(theirs)), lines
+    return eq, max(len(mine), len(theirs)), lines
 
 
 def rank(out):
@@ -450,6 +485,12 @@ def selftest():
         ('**', 0x82000008, 'lis r11, -0x7dff', 'blr')))
     assert aligned(rel)[:2] == (2, 3)
     assert aligned('x: 0/0 equal') == (0, 0, [])
+    # a global's address: ours reads 0 until the linker fills it, the game's has the value; equal wherever it lines up
+    glob_ = L([('mr r3, r4', 'lis r11, -0x7df4'), ('lis r11, 0', 'lfs f1, 0x5c(r11)'), ('lfs f1, 0(r11)', 'addi r4, r11, -0x1bd0'),
+               ('addi r4, r11, 0', 'blr'), ('blr', '')])   # one extra instruction shifts every row by position
+    assert aligned(glob_) == (4, 5, ['+0x0: extra in yours: `mr r3, r4`']), aligned(glob_)
+    assert aligned(L([('lwz r3, 0(r31)', 'lwz r3, 8(r31)')]))[2] == ['+0x0: yours `lwz r3, 0(r31)` | the game\'s `lwz r3, 8(r31)`']
+    assert aligned(L([('lis r3, 0x4000', 'lis r3, 0x3f80')]))[2] == ['+0x0: yours `lis r3, 0x4000` | the game\'s `lis r3, 0x3f80`']
     two = L([('li r3, 0', 'li r3, 0'), ('li r4, 1', 'lwz r4, 8(r3)')]) + '\nx: 1/2 equal, mine 2, theirs 2, same order 50% -> NOT EXACT'
     assert 0 < rank(two) < rank(ins) < 1.0
     assert rank('x: 5/5 equal, mine 5, theirs 5, same order 100% -> EXACT') == 1.0 and rank('error C2065') == 0.0
