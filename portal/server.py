@@ -715,6 +715,8 @@ def save_settings(new):
     for k in ('portal_port', 'max_prs'):
         if str(new.get(k, '')).strip():
             s[k] = int(new[k])
+    if 'report_to_map' in new:   # report.py reads it every 10 s: no restart
+        s['report_to_map'] = new['report_to_map'] is True
     if 'agents' in new:
         agents, seen = [], set()
         for a in new['agents']:
@@ -991,6 +993,9 @@ def selftest():
         save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4, 'max_tokens': '', 'keys': ['forged']}], 'max_prs': ''})
         st = config.load()
         assert st['xdk'] == 'C:/x/XDK' and st['agents'][0]['keys'] == ['muse_1'] and st['agents'][0]['jobs'] == 4
+        assert st['report_to_map'] is False
+        save_settings({'report_to_map': True}); assert config.load()['report_to_map'] is True
+        save_settings({'report_to_map': 'yes'}); assert config.load()['report_to_map'] is False
         config.ME[:] = ['tester']
         assert 'sk-secret' not in json.dumps(settings_view()) and settings_view()['settings']['agents'][0]['keys'] == [{'name': 'muse_1', 'set': True}]
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
