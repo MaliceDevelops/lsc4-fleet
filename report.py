@@ -1,7 +1,7 @@
 """Sends your fleet board to the LSC4 map's sign-in mailbox, so the live map shows it to you, and only you, once you
 sign in with GitHub there; and runs the commands you send from that board's buttons.
 
-Off unless settings.json has "report_to_map": true. Then the portal (portal/server.py) calls tick() every 10 s while it
+On for a new install; an older settings.json without "report_to_map" keeps it off. Then the portal (portal/server.py) calls tick() every 10 s while it
 runs: it posts the board every 30 s and, while your board is open on the map, asks for commands in between.
 `python -I report.py` posts once now, flag or not, and prints the mailbox's answer (it runs no commands).
 
