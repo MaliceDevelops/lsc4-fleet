@@ -733,6 +733,15 @@ def claim(ag):
             doing(ag, None)
 
 
+CLAIM_BYTES_PER_ROW = 64   # a claim holds about this many bytes of code per row its count allows: bigger rows, fewer rows,
+                           # so the rest stay free for everyone else (the user, 12-12)
+
+
+def claim_budget(ag):
+    """(bytes of code a claim may hold, the fewest rows it takes): two rows a slot, so no slot idles at a batch's end."""
+    return ag.count * CLAIM_BYTES_PER_ROW, 2 * len(ag.keys) * ag.jobs
+
+
 MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut
 
 
@@ -751,38 +760,48 @@ def retry_rank(paths):
     return rank
 
 
-def picker_source(src, rank=None):
+def picker_source(src, rank=None, budget=(10 ** 9, 0)):
     """The fleet's copy of nextbatch.py: (source, whether the small-first patch applied). Its last check reads every
     open issue once instead of once per picked row (7 s each, 23 min for 200 rows). It hands out the smallest rows
     first across your systems and systems no hand-out names (other people's after them), none over MAX_BYTES;
     rows functions.csv doesn't list are kept. Rows you gave up on come back last, after every row never tried (JOIN.md:
     the tool won't hand them back unless you claim them by hand): fewest tries, then closest (`rank`, retry_rank's),
-    then smallest. Every patch is an exact-text swap, so a changed picker just isn't patched."""
+    then smallest. A claim stops at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
     slow = '    if clash := [x for x in got if x in everyone(listing())]:'
     src = src.replace(slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:')
     more = "rows.append((z, int(f['size'] or 0), a))"
-    pick = 'if a not in taken and a not in matched and a not in text][:count]'
+    pick = '    return [a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text][:count]'
     index = re.search(r"^INDEX = .*\n", src, re.M)
     later = '        got = cpp_pick(todo + cpp_more(me, systems, local_csv(INDEX), skip), taken, matched, prs, a.count)'
     if not (index and more in src and pick in src and later in src):
         return src, False
-    size = ('\nMAX_BYTES = %d   # lsc4-fleet: no row over this many bytes\n_SIZES = {}\n_RANK = %r\n\n\ndef size(a):\n'
+    size = ('\nMAX_BYTES = %d   # lsc4-fleet: no row over this many bytes\n_SIZES = {}\n_RANK = %r\nBYTES, LEAST = %r\n\n\ndef size(a):\n'
             '    if not _SIZES:\n'
             "        _SIZES.update((f['address'].upper(), int(f['size'] or 0)) for f in local_csv(INDEX))\n"
             '    return _SIZES.get(a, 0)\n\n\ndef small(a):\n    return size(a) <= MAX_BYTES\n\n\n'
             'def again(rows):   # lsc4-fleet: rows you gave up on, last: fewest tries, closest to a match, smallest\n'
-            '    return sorted(rows, key=lambda a: (*_RANK.get(a, (1, 0)), size(a), a))\n\n' % (MAX_BYTES, rank or {}))
+            '    return sorted(rows, key=lambda a: (*_RANK.get(a, (1, 0)), size(a), a))\n\n\n'
+            'def fit(rows, count):   # lsc4-fleet: stop at BYTES of code once LEAST rows are in\n'
+            '    out, total = [], 0\n'
+            '    for a in rows[:count]:\n'
+            '        if len(out) >= LEAST and total + size(a) > BYTES:\n'
+            '            break\n'
+            '        out.append(a)\n'
+            '        total += size(a)\n'
+            '    return out\n\n' % (MAX_BYTES, rank or {}, tuple(budget)))
     src = src.replace(index.group(0), index.group(0) + size, 1)
     src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if int(f['size'] or 0) <= MAX_BYTES else None")
     src = src.replace(later, later.replace('skip)', 'skip) + again(gone - others - nothing)'))
-    return src.replace(pick, 'if a not in taken and a not in matched and a not in text and small(a)][:count]'), True
+    return src.replace(pick, '    return fit([a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text '
+                                     'and small(a)], count)'), True
 
 
 def claim_rows(ag):
     with RN_LOCK, flock('fleet-rn', 300):   # every agent's claim, in either fleet process, shares the nextbatch checkout
         sh(['git', '-C', RN, *CRED, 'fetch', '-q', 'origin', 'main'])
         sh(['git', '-C', RN, 'checkout', '-q', '--detach', 'origin/main'])
-    src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), retry_rank(glob.glob(T + '/fleet-state-*.json')))
+    src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), retry_rank(glob.glob(T + '/fleet-state-*.json')),
+                                  claim_budget(ag))
     tool = 'tools/.nextbatch-fleet.py'
     open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src)
     if not capped:
@@ -1078,6 +1097,15 @@ def selftest():
     ns['local_csv'] = lambda path: index
     assert ns['again']({'82000108', '8200010C', '82000104', '82000114', '82FFFFF0'}) == \
         ['8200010C', '82000104', '82000114', '82FFFFF0', '82000108']   # 82FFFFF0: released by hand, no fleet record
+    # a claim holds about CLAIM_BYTES_PER_ROW bytes per row it may take, never fewer than `least` rows: bigger rows, smaller claims
+    src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), {}, (48, 2))
+    ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
+    exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
+    ns['local_csv'] = lambda path: index   # sizes: 82000104 8, 82000108 40, 8200010C 4, 82000100 300 (over the cap)
+    assert ns['cpp_pick'](['8200010C', '82000104', '82000108'], {}, set(), [], 9) == ['8200010C', '82000104']   # 4+8+40 > 48
+    assert ns['cpp_pick'](['82000108', '8200010C'], {}, set(), [], 9) == ['82000108', '8200010C']   # 2 rows at least
+    assert ns['cpp_pick'](['8200010C', '82000104', '82000108'], {}, set(), [], 1) == ['8200010C']   # never over the count
+    assert claim_budget(Agent('muse=muse,muse2:600:24')) == (600 * CLAIM_BYTES_PER_ROW, 96)
     print('selftest ok')
 
 
