@@ -150,9 +150,10 @@ def rescue(ag, key, a, guide, matched, row, r):
         helper_note(h, 'one more try at %s, which %s missed' % (row[1], ag.by(key)))
         r2 = harness.work(types.SimpleNamespace(**dict(vars(a), worker=h, passes=1)), guide, matched, row)
         helper_note(h, idle)
-    except Exception as e:   # most likely its daily allowance ran out
-        log('%s %s error: %s; it rests for an hour' % (h, row[1], e))
-        HELP_REST[h] = time.time() + 3600
+    except Exception as e:   # most likely its daily allowance ran out: rest until it resets if the error says when
+        m = re.search(r'\[reset (\d{10,13})\]', str(e))
+        HELP_REST[h] = int(m.group(1)) / (1000 if len(m.group(1)) == 13 else 1) + 60 if m else time.time() + 3600
+        log('%s %s error: %s; it rests until %s' % (h, row[1], e, time.strftime('%m-%d %H:%M', time.localtime(HELP_REST[h]))))
         helper_note(h, 'its calls failed (%s); resting until %s' % (str(e)[:90], time.strftime('%H:%M', time.localtime(HELP_REST[h]))))
         return r
     finally:
@@ -939,6 +940,9 @@ def selftest():
         assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss and HELP_REST['big'] > time.time()
         assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss   # resting: no call at all
         assert ACTIVITY['big'][0].startswith('its calls failed (model down); resting until ')
+        HELP_REST.clear()   # a daily allowance used up: rest until it resets (a minute after), not for an hour
+        harness.work = lambda *x: (_ for _ in ()).throw(RuntimeError('model call failed: 429 {...} [reset 4102444800000]'))
+        assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss and HELP_REST['big'] == 4102444860
     finally:
         harness.work, g['proxy_up'], g['save'], g['log'], time.sleep = old
         STREAK.clear(); HELP_REST.clear(); ACTIVITY.pop('big', None)

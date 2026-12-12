@@ -96,6 +96,13 @@ def log_event(args, what, addr, n='', rnd=0, out='', best=(-1.0,), usage=(0, 0),
         f.write(line + '\n')
 
 
+def http_error(code, body):
+    """A failed call's error: the body's start, plus `[reset <ms>]` when the body says when a rate limit resets
+    (OpenRouter's daily free allowance), so the fleet can rest the worker until then."""
+    m = re.search(r'"X-RateLimit-Reset"\s*:\s*"?(\d{10,13})', body)
+    return '%s %s%s' % (code, body[:300], ' [reset %s]' % m.group(1) if m else '')
+
+
 def ask(worker, messages, usage):
     b = BACKENDS[worker]
     if b['connect'].endswith('-cli'):
@@ -115,7 +122,7 @@ def ask(worker, messages, usage):
             usage[0] += u.get('prompt_tokens', 0); usage[1] += u.get('completion_tokens', 0)
             return r['choices'][0]['message'].get('content') or ''
         except urllib.error.HTTPError as e:
-            err = '%s %s' % (e.code, e.read()[:300].decode('utf-8', 'replace'))
+            err = http_error(e.code, e.read().decode('utf-8', 'replace'))
             if 400 <= e.code < 500 and e.code not in (408, 429):   # a bad request or key: retrying won't help
                 break
         except Exception as e:  # rate limits and network hiccups: back off and retry
@@ -460,6 +467,10 @@ def commit(args, results):
 
 
 def selftest():
+    body = '{"error":{"message":"Rate limit exceeded: free-models-per-day","code":429,"metadata":{"headers":{' \
+           '"X-RateLimit-Limit":"50","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"1797120000000"}}}}'
+    assert http_error(429, ' ' * 300 + body).endswith(' [reset 1797120000000]')   # found past the 300 characters kept
+    assert http_error(500, 'oops') == '500 oops'
     s, y, f = parse_reply('x\n```cpp\nint f() { return 1; }\n```\nsymbol: `Sub_82000000`\nflags: /O1\n')
     assert s == 'int f() { return 1; }\n' and y == 'Sub_82000000' and f == '/O1'
     assert parse_reply('no code') == (None, None, '/O2')
