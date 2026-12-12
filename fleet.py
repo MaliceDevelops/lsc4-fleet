@@ -387,7 +387,21 @@ def load():
             b['running'] = {}
 
 
-def worker(ag, key, guide):
+GUIDE = {}   # worktree commit -> HOW-TO-MATCH.md at it
+
+
+def current_guide():
+    """HOW-TO-MATCH.md at the commit the worktree is on. Each full check moves it to the newest main, so a trick merged
+    while the fleet runs (Codex's rounds) reaches the next row without a restart. Read from git, never the file, which
+    a checkout may be rewriting."""
+    head = git('rev-parse', 'HEAD').strip()
+    if head not in GUIDE:
+        GUIDE.clear()
+        GUIDE[head] = git('show', head + ':HOW-TO-MATCH.md')
+    return GUIDE[head]
+
+
+def worker(ag, key):
     a = types.SimpleNamespace(worker=key, wt=WT, issue='105', rounds=8, seed=True, passes=2)
     while True:
         if not proxy_up(key):   # a dead proxy pauses this key; its rows wait instead of failing
@@ -403,6 +417,7 @@ def worker(ag, key, guide):
             ag.busy[key] += 1
             row, a.issue, matched = next(tuple(r) for r in b['rows'] if r[1] == addr), b['issue'], ag.matched
         try:
+            guide = current_guide()
             r = harness.work(a, guide, matched, row)
             r.update(key=key, size=row[2])
             log('%s %s %s %s in %s compiles' % (key, addr, 'EXACT' if r['exact'] else 'miss', r['score'], r['runs']))
@@ -1002,6 +1017,7 @@ def selftest():
     def boom(*a):
         raise RuntimeError('model down')
     g, old = globals(), (harness.work, globals()['proxy_up'], globals()['save'], globals()['log'], time.sleep)
+    keep_guide, g['current_guide'] = current_guide, lambda: ''
     ag = Agent('muse=muse,muse2:200:3')
     ag.batches = [dict(num=1, rows=[['-', 'A', 4, ''], ['-', 'B', 4, '']], queue=['A', 'B'], running={}, results={},
                        issue='105', final=False)]
@@ -1009,14 +1025,14 @@ def selftest():
     try:
         for want in (60, 300):
             try:
-                worker(ag, 'muse', '')
+                worker(ag, 'muse')
             except Stop as e:
                 assert e.args[0] == want, e.args
         assert ag.batches[0]['fails'] == {'A': 1, 'B': 0} and ACTIVITY['muse'][0].startswith('muse: its model calls keep failing')
         calls = iter([True])   # recovered: one row matches, then the loop's next proxy check ends the test
         harness.work, g['proxy_up'] = lambda *a: {'exact': True, 'score': '1/1', 'runs': 1}, lambda k: next(calls)
         try:
-            worker(ag, 'muse', '')
+            worker(ag, 'muse')
         except StopIteration:
             pass
         assert STREAK['muse'] == 0 and 'muse' not in ACTIVITY
@@ -1037,6 +1053,7 @@ def selftest():
         assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss and HELP_REST['big'] == 4102444860
     finally:
         harness.work, g['proxy_up'], g['save'], g['log'], time.sleep = old
+        g['current_guide'] = keep_guide
         STREAK.clear(); HELP_REST.clear(); ACTIVITY.pop('big', None)
     src = 'struct S { int volatile a; volatile int b; };  // volatile here stays\nvoid f(volatile S* p) { p->a = 0; }\n'
     assert fewer_volatile(src, lambda t: 'volatile int b' in t) == \
@@ -1142,6 +1159,20 @@ def selftest():
     ns['local_csv'] = lambda path: index
     assert ns['again']({'82000108', '8200010C', '82000104', '82000114', '82FFFFF0'}) == \
         ['8200010C', '82000104', '82000114', '82FFFFF0', '82000108']   # 82FFFFF0: released by hand, no fleet record
+    # each row reads the guide at the commit the worktree is on (a full check moves it to the newest main), so a trick
+    # merged while the fleet runs reaches the next row without a restart; a file half-written by a checkout is never read
+    keep_wt, d = WT, tempfile.mkdtemp()
+    globals()['WT'] = d
+    try:
+        git('init', '-q')
+        for t in ('one', 'two'):
+            open(d + '/HOW-TO-MATCH.md', 'w', encoding='utf-8').write(t)
+            git('add', 'HOW-TO-MATCH.md')
+            git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', t)
+            open(d + '/HOW-TO-MATCH.md', 'w', encoding='utf-8').write('half-writ')
+            assert current_guide() == t
+    finally:
+        globals()['WT'] = keep_wt
     # build checks several rows at once (each compile is its own process) and hands them back in the rows' order
     live, peak, lk, steps = [0], [0], threading.Lock(), []
     def slow_for(r):
@@ -1206,13 +1237,13 @@ def main():
     for i in harness.BACKENDS.values():   # a helper of one of these agents waits for its first miss
         if any(i.get('helps') == g.name for g in AGENTS):
             ACTIVITY[i['agent']] = ['waiting for a row %s misses' % i['helps'].capitalize(), time.time()]
-    guide = open(WT + '/HOW-TO-MATCH.md', encoding='utf-8').read()
+    current_guide()   # a worktree with no guide fails here, at start, not on every row
     for ag in AGENTS:
         ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(WT + '/matches.csv').read().splitlines()[1:]}
         for k in ag.keys:
             os.makedirs('%s/%s/harness' % (T, k), exist_ok=True)
             for _ in range(ag.jobs):
-                threading.Thread(target=worker, args=(ag, k, guide), daemon=True).start()
+                threading.Thread(target=worker, args=(ag, k), daemon=True).start()
     threading.Thread(target=base, daemon=True).start()   # the first full check runs while the first batch does
     threading.Thread(target=keepup, daemon=True).start()
     log('fleet up: ' + ', '.join('%s on %d keys x %d, %d rows a claim' % (g.name, len(g.keys), g.jobs, g.count) for g in AGENTS))
