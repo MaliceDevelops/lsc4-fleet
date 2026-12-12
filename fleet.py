@@ -741,21 +741,37 @@ def finalize(ag, b):
     doing(ag, None)
 
 
-def settle(ag, b):
-    """A finalized batch whose last rows are done: push their matches to its PR (or carry them on) and release the rest."""
-    new = [r for r in b['results'].values() if r['exact'] and r['addr'] not in b['pushed'] and r['addr'] not in b['released']]
-    for r in new:
-        r['issue'] = b['issue']
+def late(b):
+    """A batch's matches that are in neither its PR nor handed back."""
+    return [r for r in b['results'].values() if r['exact'] and r['addr'] not in b['pushed'] and r['addr'] not in b['released']]
+
+
+def push_late(ag, b):
+    """Push a batch's late matches to its PR while that PR is open; returns the PR's state ('' with no PR)."""
+    new = late(b)
     state = sh(['gh', 'pr', 'view', str(b['pr']), '-R', CPP, '--json', 'state', '-q', '.state']).strip() if b['pr'] else ''
     if new and state == 'OPEN':
+        for r in new:
+            r['issue'] = b['issue']
         doing(ag, 'batch %d: pushing %d late matches to #%d' % (b['num'], len(new), b['pr']))
         tip, kept = build(ag, b['tip'], new)
         git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
-        b['tip'] = tip
-        b['pushed'] += [r['addr'] for r in kept]
+        with LOCK:
+            b['tip'] = tip
+            b['pushed'] += [r['addr'] for r in kept]
+            save()
         gh_body(['pr', 'edit', str(b['pr']), '-R', CPP], pr_body(ag, b))
         log('%s batch %d: pushed %d late rows to #%d' % (ag.name, b['num'], len(kept), b['pr']))
-    elif new:
+        doing(ag, None)
+    return state
+
+
+def settle(ag, b):
+    """A finalized batch whose last rows are done: push their matches to its PR (or carry them on) and release the rest."""
+    new = late(b)
+    for r in new:
+        r['issue'] = b['issue']
+    if new and push_late(ag, b) != 'OPEN':
         if not ag.cur():   # no batch to carry them into, and these held rows make nextbatch refuse to claim one:
             with LOCK:     # they start a batch of their own, which opens its own PR on the next tick
                 ag.batches.append(dict(num=max(x['num'] for x in ag.batches) + 1, issue=b['issue'], claim=b['claim'], rows=[],
@@ -959,6 +975,9 @@ def tick(ag):
     for x in ag.batches:   # a tail row that missed is released now: an unreleased miss makes nextbatch refuse the next claim
         if x['final'] and not x['settled']:
             release(ag, x, [r for r in list(x['results'].values()) if not r['exact'] and r['addr'] not in x['released']])
+    for x in ag.batches:   # a row that matches after its batch's PR opened goes in that PR now: held, it blocks the next claim
+        if x['final'] and not x['settled'] and x['pr'] and late(x):
+            push_late(ag, x)
     for x in ag.batches:
         if x['final'] and not x['settled'] and set(x['running']) <= set(x['released']) and not x['queue']:
             settle(ag, x)   # a row still running that was already handed back is not ours: its batch need not wait for it
@@ -1088,7 +1107,7 @@ def selftest():
         globals().update(gh_body=keep_gh, log=keep_log)
     assert 'up to two fresh conversations of up to 8 rounds each (plus up to %d more while the score still rises)' % harness.EXTRA in said[0]
     # settings stop_at: from then on the agent starts nothing; rows nobody started go back, running ones finish
-    kept, calls, keep_settle = (config.load, release, finalize, claim, save), [], settle
+    kept, calls, keep_settle, keep_push = (config.load, release, finalize, claim, save), [], settle, push_late
     globals().update(release=lambda ag_, b_, rows, why=None: calls.append(('release', [x['addr'] for x in rows], why)),
                      finalize=lambda *x: calls.append(('finalize',)), claim=lambda *x: calls.append(('claim',)), save=lambda: None)
     try:
@@ -1109,16 +1128,25 @@ def selftest():
         # a final batch settles once every row still running was already handed back: its late matches need not wait
         globals().update(settle=lambda ag_, x: calls.append(('settle', x['num'])))
         mk_b = lambda run, rel: dict(num=18, issue='105', rows=[], queue=[], running=run, final=True, settled=False, pr=534,
-                                     released=rel, results={'E': dict(addr='E', exact=True)})
+                                     released=rel, pushed=[], results={'E': dict(addr='E', exact=True)})
         ag.batches = [mk_b({'R': 'muse'}, ['S'])]
         tick(ag)
         assert ('settle', 18) not in calls   # R is still ours and running
         ag.batches = [mk_b({'R': 'muse'}, ['R'])]
         tick(ag)
         assert ('settle', 18) in calls
+        # a row that matches after its batch's PR opened goes in that PR now, not when the batch's last row ends (825DA888)
+        globals().update(push_late=lambda ag_, x: calls.append(('push_late', x['num'])))
+        ag.batches = [mk_b({'R': 'muse'}, ['S'])]
+        tick(ag)
+        assert ('push_late', 18) in calls and calls.count(('settle', 18)) == 1   # R still runs: no settle yet
+        calls.clear()
+        ag.batches = [dict(mk_b({'R': 'muse'}, ['S']), pushed=['E'])]
+        tick(ag)
+        assert ('push_late', 18) not in calls   # nothing new to push
     finally:
         config.load, f1, f2, f3, f4 = kept
-        globals().update(release=f1, finalize=f2, claim=f3, save=f4, settle=keep_settle)
+        globals().update(release=f1, finalize=f2, claim=f3, save=f4, settle=keep_settle, push_late=keep_push)
     # a restart puts running rows back in the queue, but not ones already handed back
     keep_load = (STATE, shared_checks, AGENTS)
     tmp = os.path.join(tempfile.mkdtemp(), 's.json')
