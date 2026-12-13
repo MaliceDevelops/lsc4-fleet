@@ -29,8 +29,9 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 
 ## By hand
 
-1. Double-click `start.cmd`. It installs what Python needs and opens the settings page:
-   http://127.0.0.1:8787/settings.html.
+1. Double-click `start.cmd`. It installs what Python needs and opens the settings page,
+   http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start and
+   answers only calls that carry it, so other programs and other users of this PC can't drive it.
    With **Show my board on the LSC4 map** on, pair this PC once: sign in on the map's Fleet tab, press **Pair a PC**,
    and type the code it shows on this page. After that start.cmd opens the map's Fleet tab, and every step below works
    the same from the map. The local page stays as the fallback.
@@ -57,18 +58,24 @@ checks and installs what's missing (with your OK), and does the setup. It starts
     blanked out first.
 - **Nothing of yours goes into this repo.** `settings.json`, `keys.json` and `state/` are in `.gitignore`.
 - **Only your PC can reach the page.** The portal only answers this PC (127.0.0.1), and only its own pages can change
-  settings.
+  settings. It makes a new pass each start, kept where only your Windows user can read it (`%LOCALAPPDATA%\lsc4-fleet`),
+  and answers `/api/...` only with it: other programs and other users of this PC can't drive it.
 - **The map gets only what it needs.** The PC pairs with a one-time code and gets its own token for the map; your `gh`
-  token never leaves the PC, and a code from another GitHub account than this PC's is refused. A key typed on the map
-  is locked to this PC's lock: a browser trusts it only once you type its first 4 characters there, from this page. A
-  path, a new address, a repo that isn't the project's own, a command-line agent or removing a key, sent from the map,
-  waits for **OK, use it** on this page.
-- **The team's tools wait for your OK.** The fleet runs both repos' `tools/` on your PC. It records them the first
-  time you set up or start; when either changes on main, it claims and compiles nothing (and Dry-run refuses) until
-  you press **OK, run the new tools** on this page, which lists the new commits. The map can't OK it.
+  token never leaves the PC, and a code from another GitHub account than this PC's is refused. Once a PC of yours is
+  paired, another one pairing as you gets nothing until you OK it on this page. A key typed on the map is locked to
+  this PC's lock: a browser trusts it only once you type all 20 of its characters there, from this page. A path, a new
+  address, a repo that isn't the project's own, a LiteLLM model, a command-line agent or removing a key, sent from the
+  map, waits for **OK, use it** on this page; the OK is for what the page showed, and refused if the map changed it
+  since. The PC runs at most 30 of the map's commands in 10 minutes.
+- **The team's tools wait for your OK.** The fleet runs both repos' `tools/` on your PC and tells the AI what
+  `HOW-TO-MATCH.md` says. It records them the first time you set up or start; when either changes on main, it claims
+  and compiles nothing (and Dry-run and Check setup's test compile refuse) until you press **OK, run the new tools** on
+  this page, which lists the new commits. The map can't OK it. A repo source the AI's code includes may include only
+  what the AI's own code may, so no file from outside the repo reaches the compiler's errors.
 - **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
   holds only its sign-in (and not at all if its code-mode host is on), OpenCode with an empty config folder. A
-  committed source keeps only its first comment line.
+  committed source keeps only its first comment line. A model name is passed as `--model=NAME`, never as a switch, and
+  what a model or the map chose shows up in PRs and claims without @mentions, #numbers or links.
 - **The LiteLLM proxy gets a new random admin key each time it starts** (it was the fixed `sk-local` before), and runs
   one pinned LiteLLM release.
 - **It follows the project's rules.**

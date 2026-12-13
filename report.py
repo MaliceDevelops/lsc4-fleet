@@ -68,7 +68,8 @@ def payload(state, setup=None):
 
 def portal(path, body=None):
     """This PC's portal API, as its own pages call it."""
-    req = urllib.request.Request('http://127.0.0.1:%d%s' % (PORT or int(config.load()['portal_port']), path), headers={'X-Portal': '1',
+    port = PORT or int(config.load()['portal_port'])
+    req = urllib.request.Request('http://127.0.0.1:%d%s' % (port, path), headers={'X-Portal': '1', 'X-Portal-Token': config.portal_token(port),
                                  'Content-Type': 'application/json'}, data=None if body is None else json.dumps(body).encode())
     try:
         with urllib.request.urlopen(req, timeout=180) as r:
@@ -234,7 +235,7 @@ def tools_change(s):
         key = (w, t, was.get('commit'))
         if key not in TOOLS:
             try:
-                new = git_out('log', '-5', '--format=%h%x09%cs%x09%s', '%s..origin/main' % was['commit'], '--', 'tools', d=d).splitlines()
+                new = git_out('log', '-5', '--format=%h%x09%cs%x09%s', '%s..origin/main' % was['commit'], '--', *config.STEER, d=d).splitlines()
             except (KeyError, OSError, RuntimeError):
                 new = []
             TOOLS[key] = [l.split('\t', 2) for l in new if l.count('\t') == 2]
@@ -304,7 +305,8 @@ def pair(code):
             pass
         raise ValueError('that code is from the GitHub account "%s", but this PC is signed in to GitHub as %s. A PC pairs only with its own '
                          'account: sign in to the map as %s, press "Pair a PC" there, and type that code here.' % (who or '?', me, me))
-    paired({'token': r['token'], 'login': who, 'at': int(time.time())})
+    # a PC paired while you have one counts only once that one OKs it on its own settings page: till then it sends nothing
+    paired(dict({'token': r['token'], 'login': who, 'at': int(time.time())}, **({'waiting': True} if r.get('waiting') is True else {})))
     return r.get('login')
 
 
@@ -336,7 +338,33 @@ def sign_out():
 def map_state():
     """What the settings page shows of this PC's map sign-in (never the token), and its lock's fingerprint."""
     p = paired()
-    return {'login': p.get('login'), 'paired': bool(p.get('token')), 'out': p.get('out'), 'fp': fingerprint()}
+    return {'login': p.get('login'), 'paired': bool(p.get('token')), 'waiting': bool(p.get('waiting')), 'out': p.get('out'), 'fp': fingerprint()}
+
+
+ASK_ID = re.compile(r'^[0-9a-f]{12}$')
+
+
+def asks(a):
+    """PCs paired as you after this one: each counts only once you OK it on this PC's settings page (pair_<id> asks)."""
+    a = {'pair_' + x['id']: {'id': x['id'], 'at': x['at']} for x in (a if isinstance(a, list) else [])[:5]
+         if isinstance(x, dict) and ASK_ID.match(str(x.get('id'))) and type(x.get('at')) is int}
+    w = waits()
+    nw = dict({k: x for k, x in w.items() if not k.startswith('pair_') or k in a}, **{k: w.get(k, x) for k, x in a.items()})
+    if nw != w:
+        waits(nw)
+
+
+def polled(r):
+    """The mailbox answered this PC: if it was waiting for the OK of your PC paired before it, it has it now; and the PCs
+    paired as you after this one ask for this PC's OK."""
+    if paired().get('waiting'):
+        paired({k: v for k, v in paired().items() if k != 'waiting'})
+    asks(r.get('asks'))
+
+
+def pair_ok(i, ok):
+    """This PC's OK (or No) for a PC paired as you after it."""
+    return call('/pair-ok', json.dumps({'id': i, 'ok': ok is True}))
 
 
 def post(body):
@@ -346,7 +374,7 @@ def post(body):
 # ---- commands from the board ----------------------------------------------------------------------------------------
 
 AGENT = re.compile(r'^[a-z][a-z0-9]{0,15}$')
-MODEL = re.compile(r'^[\w.:/@-]{0,100}$')
+MODEL = re.compile(r'^(\w[\w.:/@-]{0,99})?$')   # never a leading '-' (a CLI would read it as a switch) or '@'
 LOCAL = re.compile(r'^([A-Za-z]:[\\/][^<>"|?*\x00-\x1f]{0,240})?$')   # a drive path or nothing: never \\server\share
 REPO = re.compile(r'^[\w.-]{1,40}/[\w.-]{1,100}$')
 s_ = lambda r: lambda v: isinstance(v, str) and bool(r.match(v))
@@ -568,7 +596,7 @@ def run(cmd, a):
             raise ValueError('%s has no key %s' % (ag['name'], a['key']))
         waits(dict(waits(), **{'drop_' + a['key']: {'agent': ag['name'], 'key': a['key'], 'at': int(time.time())}}))
         return "removing %s from %s waits for OK on this PC's own settings page" % (a['key'], ag['name'])
-    new, held_cli = [dict(x) for x in ags], None   # add, remove, set: the agents, saved as the settings page saves them
+    new, held_cli, held_lm = [dict(x) for x in ags], None, None   # add, remove, set: the agents, saved as the settings page saves them
     if cmd == 'add':
         p = v['presets'].get(a['preset'])
         if not p:
@@ -589,12 +617,14 @@ def run(cmd, a):
         held = ch.pop('base_url') if 'base_url' in ch and not ag.get('keys') and not near(ch['base_url'], v['presets']) else None
         # an AI app on this PC (a *-cli connection) can use tools here: switching to one waits for an OK on this PC
         held_cli = ch.pop('connect') if str(ch.get('connect', '')).endswith('-cli') else None
+        # LiteLLM's model picks the provider it goes to (and with a cloud sign-in, whose account): an OK here too
+        held_lm = ch.pop('litellm_model') if 'litellm_model' in ch else None
         b = next(x for x in new if x['name'] == ag['name'])
         b.update(ch)
         out = 'saved %s: %s. It takes effect when %s restarts.' % (ag['name'], ', '.join('%s %s -> %s' % (k, ag.get(k, '') if ag.get(k, '') != '' else '(empty)',
               x if x != '' else '(empty)') for k, x in ch.items()) or ('nothing else changed' if held or held_cli else 'nothing changed'), b['name'])
-        for what, x in (('address', held), ('connection', held_cli)):
-            if x:
+        for what, x in (('address', held), ('connection', held_cli), ('LiteLLM model', held_lm)):
+            if x is not None:
                 out += ' Its new %s %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (what, x, PORT or 8787)
     guard(ags, new)
     portal('/api/settings', {'agents': new})
@@ -604,10 +634,14 @@ def run(cmd, a):
             w.pop(ag['name'], None)
         if 'connect' in a or 'name' in a:
             w.pop('cli_' + ag['name'], None)
+        if 'litellm_model' in a or 'name' in a:
+            w.pop('lm_' + ag['name'], None)
         if held:
             w[b['name']] = {'base_url': held, 'at': int(time.time())}
         if held_cli:
             w['cli_' + b['name']] = {'connect': held_cli, 'at': int(time.time())}
+        if held_lm is not None:
+            w['lm_' + b['name']] = {'litellm_model': held_lm, 'at': int(time.time())}
         waits(w)
     return out
 
@@ -639,6 +673,7 @@ def tick():
             r = post(body)
             LAST.update(post=t, digest=dg, alert=alert)
     r = r or call('/pending')
+    polled(r)
     LAST['next'] = r.get('next') if r.get('next') in GAP else SLOW
     if LAST['next'] < nx:   # the board just opened, or a button was pressed: a fresh board at the next tick
         LAST['ask'] = LAST['post'] = 0
@@ -647,11 +682,22 @@ def tick():
 
 
 CMDS_PER_POLL = 10   # the map hands out at most this many at once: more in one poll is not the map's doing
+CMDS_PER_10MIN = 30   # the map takes at most this many in 10 minutes (worker.js): this PC holds to it too, whatever the map says
+RAN = []   # when this PC ran the map's commands, the last 10 minutes
 
 
 def handle(cmds):
-    """Runs the commands one poll brought, CMDS_PER_POLL at most; the rest are dropped unanswered."""
+    """Runs the commands one poll brought, CMDS_PER_POLL at most (the rest are dropped unanswered) and CMDS_PER_10MIN in
+    any 10 minutes (the rest are answered as refused)."""
+    def refuse():
+        raise ValueError('over %d commands in 10 minutes on this PC: wait a little' % CMDS_PER_10MIN)
     for c in (cmds if isinstance(cmds, list) else [])[:CMDS_PER_POLL]:
+        t = time.time()
+        RAN[:] = [x for x in RAN if x > t - 600]
+        if len(RAN) >= CMDS_PER_10MIN:
+            answer(c['id'], refuse)
+            continue
+        RAN.append(t)
         answer(c['id'], lambda c=c: run(c.get('command'), c.get('args')))
 
 
@@ -689,7 +735,10 @@ def selftest():
                       ('set', {'agent': 'a', 'jobs': True}), ('set', {'agent': 'a', 'model': 'x; rm -rf'}), ('restart', {}), ('stop', []),
                       ('set', {'agent': 'a'}), ('set', {'agent': 'a', 'base_url': 'file:///c:/x'}), ('files', {'xdk': 'C:/x'}), ('browse', {'field': 'xdk', 'pub': 'A' * 512}),
                       ('browse', {'field': 'cl', 'pub': 'A' * 512}), ('files', {'cpp_repo': 'a/b c'}), ('job', {'kind': 'test'}), ('job', {'kind': 'rm'}),
-                      ('job', {'kind': 'check', 'agent': 'a'}), ('key', {'agent': 'a', 'kid': 'x', 'ct': ['A' * 512]}), ('dropkey', {'agent': 'a', 'key': '../k'})):
+                      ('job', {'kind': 'check', 'agent': 'a'}), ('key', {'agent': 'a', 'kid': 'x', 'ct': ['A' * 512]}), ('dropkey', {'agent': 'a', 'key': '../k'}),
+                      # the review's cases: a model a CLI would read as a switch (--share uploads the session), or an @mention
+                      ('set', {'agent': 'a', 'api_model': '--share'}), ('set', {'agent': 'a', 'model': '-x'}), ('set', {'agent': 'a', 'litellm_model': '--help'}),
+                      ('set', {'agent': 'a', 'model': '@octocat'})):
         try:
             check(cmd, args)
             assert False, (cmd, args)
@@ -786,6 +835,13 @@ def selftest_tools():
         assert config.tools_held() == ['rust'] and list(tools_change({})) == ['rust']
         config.tools_record({'rust': t['rust']['tree']})
         assert config.tools_held() == [] and tools_change({}) == {}
+        commit(d, 'HOW-TO-MATCH.md', 'match like this', 'guide: new rule')   # the guide the AI is told: held the same way
+        assert config.tools_held() == ['cpp'] and [c[2] for c in tools_change({})['cpp']['commits']] == ['guide: new rule']
+        config.tools_record({'cpp': tools_change({})['cpp']['tree']})
+        commit(d, 'HOW-TO-MATCH.md', 'match like that', 'guide: changed')
+        assert config.tools_held() == ['cpp']
+        config.tools_record({'cpp': tools_change({})['cpp']['tree']})
+        assert config.tools_held() == []
     finally:
         config.WT, config.RN, config.TOOLS_SEEN = old
         TOOLS.clear()
@@ -803,12 +859,16 @@ def selftest_pair():
         sent.append((path, body, tok))
         if path == '/pair' and json.loads(body) == {'code': 'MAQQRRYX'}:   # a code from someone else's board
             return {'token': 'lsc4pc_' + 'm' * 43, 'login': 'mallory'}
+        if path == '/pair' and json.loads(body) == {'code': 'W8TQ2NNP'}:   # you have a PC paired already: this one waits for its OK
+            return {'token': 'lsc4pc_' + 'w' * 43, 'login': 'alice', 'waiting': True}
         if path == '/pair':
             if json.loads(body) != {'code': 'K7QF3XPM'}:
                 raise urllib.error.HTTPError(URL + path, 401, 'no', {}, io.BytesIO(b'{"error":"that pairing code is wrong, used or expired"}'))
             return {'token': 'lsc4pc_' + 'a' * 43, 'login': 'alice'}
         if tok == 'lsc4pc_dead':
             raise urllib.error.HTTPError(URL + path, 401, 'out', {}, io.BytesIO(b'{"error":"signed out","out":true}'))
+        if tok == 'lsc4pc_' + 'w' * 43:
+            raise urllib.error.HTTPError(URL + path, 401, 'wait', {}, io.BytesIO(b'{"error":"this PC waits for an OK","waiting":true}'))
         return {'login': 'alice', 'cmds': [], 'next': 30}
     send, me = fake, config.me
     config.me = lambda: 'Alice'   # this PC's gh login
@@ -848,6 +908,25 @@ def selftest_pair():
             assert 'signed out' in str(e) and len(sent) == n   # signed out: nothing is sent at all
         pair('K7QF3XPM'); sign_out()
         assert sent[-1][0] == '/unpair' and sent[-1][2] == 'lsc4pc_' + 'a' * 43 and paired()['out'] == 'signed out on this PC'
+        assert pair('W8TQ-2NNP') == 'alice' and map_state()['waiting'] and map_state()['paired']   # waits for the other PC's OK
+        try:
+            call('/pending'); assert False
+        except RuntimeError as e:
+            assert 'waits for an OK' in str(e) and paired().get('token') and not paired().get('out')   # kept, not signed out
+        polled({'login': 'alice'})   # it was OK'd: the mailbox answers it now
+        assert not map_state()['waiting'] and paired().get('token')
+        keep_w, WAIT_ = globals()['WAIT'], tempfile.mkdtemp() + '/w.json'
+        globals()['WAIT'] = WAIT_
+        try:   # the PCs paired as you after this one: each an ask on this PC's page, gone when the map drops it
+            polled({'asks': [{'id': '0123456789ab', 'at': 5}, {'id': '../x', 'at': 1}, {'id': 'abcdefabcdef', 'at': '1'}, 'x']})
+            assert waits() == {'pair_0123456789ab': {'id': '0123456789ab', 'at': 5}}
+            polled({'asks': [{'id': '0123456789ab', 'at': 5}]}); assert list(waits()) == ['pair_0123456789ab']
+            polled({}); assert waits() == {}
+            paired({'token': 'lsc4pc_' + 'a' * 43, 'login': 'alice'})   # (the stand-in mailbox still holds the w token back)
+            pair_ok('0123456789ab', 'yes')
+            assert sent[-1] == ('/pair-ok', '{"id": "0123456789ab", "ok": false}', paired()['token'])   # only True is an OK
+        finally:
+            globals()['WAIT'] = keep_w
     finally:
         send, PAIRED = keep
         config.me = me
@@ -892,6 +971,11 @@ def selftest_wait():
         assert waits()['cli_b']['connect'] == 'codex-cli'
         run('set', {'agent': 'b', 'connect': 'direct'})   # a newer choice: the old ask goes
         assert 'cli_b' not in waits()
+        out = run('set', {'agent': 'b', 'litellm_model': 'openai/x', 'jobs': 4})   # LiteLLM's model picks the provider: waits too
+        assert 'LiteLLM model openai/x waits for OK' in out and saved[-1]['agents'][0].get('litellm_model', '') == '' and saved[-1]['agents'][0]['jobs'] == 4, out
+        assert waits()['lm_b'] == {'litellm_model': 'openai/x', 'at': waits()['lm_b']['at']}
+        run('set', {'agent': 'b', 'litellm_model': ''})   # a newer ask, for what it has now: the old ask goes
+        assert 'lm_b' not in waits()
         assert add_agent(ags, P, 'opencode-free')[1] == 'opencodefree' and add_agent(ags, P, 'opencode-free')[0][-1]['connect'] == 'opencode-cli'
         # paths: typed on the map they wait; the board learns only that one waits, never the path
         opened = {}
@@ -947,12 +1031,26 @@ def selftest_wait():
     body = payload(st)[0]
     assert json.loads(body)['agents'] == [{'kind': 'harness', 'name': 'muse'}] and 'Hunter2Prod' not in body
     got, keep = [], answer   # a poll that brings a flood of commands: CMDS_PER_POLL of them run, no more
-    globals()['answer'] = lambda cid, fn: got.append(cid)
+    def fake(cid, fn):
+        try:
+            got.append((cid, fn.__name__ == 'refuse' and fn()))
+        except ValueError as e:
+            got.append((cid, str(e)))
+    globals()['answer'] = fake
     try:
+        RAN.clear()
         handle([{'id': 'c%d' % i, 'command': 'stop', 'args': {}} for i in range(25)])
+        assert [c for c, _ in got] == ['c%d' % i for i in range(CMDS_PER_POLL)] and len(RAN) == CMDS_PER_POLL
+        for p in range(3):   # the review's case: a map that hands out more than its own cap, poll after poll
+            handle([{'id': 'p%d_%d' % (p, i), 'command': 'stop', 'args': {}} for i in range(CMDS_PER_POLL)])
+        ran = [c for c, said in got if not said]
+        assert len(ran) == CMDS_PER_10MIN and all('over 30 commands in 10 minutes' in said for c, said in got[CMDS_PER_10MIN:]), got
+        RAN[:] = [x - 601 for x in RAN]   # 10 minutes on
+        got.clear(); handle([{'id': 'n', 'command': 'stop', 'args': {}}])
+        assert got == [('n', False)]
     finally:
         globals()['answer'] = keep
-    assert got == ['c%d' % i for i in range(CMDS_PER_POLL)]
+        RAN.clear()
 
 
 if __name__ == '__main__':

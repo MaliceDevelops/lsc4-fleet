@@ -67,6 +67,29 @@ def save(s):
     write(SETTINGS_FILE, {k: v for k, v in s.items() if k in DEFAULTS})
 
 
+def token_file(port):
+    """This start's pass for the portal on that port: in this user's own profile, which other users of the PC can't
+    open (the app's folder may let them), so only this user's own pages and programs can call the portal."""
+    return os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~/.local/state'), 'lsc4-fleet', 'portal-%d.token' % int(port))
+
+
+def new_token(port):
+    """A new pass for this start, written where token_file() says, readable by this user only."""
+    t, f = secrets.token_urlsafe(32), token_file(port)
+    os.makedirs(os.path.dirname(f), mode=0o700, exist_ok=True)
+    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.write(fd, t.encode()), os.close(fd)
+    return t
+
+
+def portal_token(port):
+    try:
+        with open(token_file(port), encoding='ascii') as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+
 def write(path, obj):
     with open(path + '.tmp', 'w', encoding='utf-8') as f:
         json.dump(obj, f, indent=1)
@@ -154,7 +177,7 @@ def workers(s=None):
             names = [None]
         for i, kn in enumerate(names):
             w = a['name'] + (str(i + 1) if i else '')
-            model = a.get('model') or a.get('api_model') or a['connect']
+            model = plain(a.get('model') or a.get('api_model') or a['connect'])   # shown in PRs and claims
             d = dict(agent=a['name'], model=model, connect=a['connect'], api_model=a.get('api_model', ''), port=None,
                      key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
             if a['connect'] == 'direct':
@@ -168,9 +191,16 @@ def workers(s=None):
     return out
 
 
+def plain(s):
+    """Text a model or the map chose, made inert in what's posted on GitHub as you: no @mention, no #N or GH-N (a PR
+    body's "closes #2" would close issue 2), no link."""
+    s = re.sub(r'(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)\S*', 'link', str(s))
+    return re.sub(r'(?i)(?:#|\bGH-)(?=\d)', '', s).replace('@', '').replace('`', "'")
+
+
 def line(w, info):
     """The Agent line every commit, PR and claim ends with: <github>/<agent> (<model>)."""
-    return scrub('%s/%s (%s)' % (me(), info['agent'], info['model']))
+    return scrub('%s/%s (%s)' % (me(), info['agent'], plain(info['model'])))
 
 
 def litellm_config(a):
@@ -271,10 +301,15 @@ def tools_seen():
         return {}
 
 
+STEER = ('tools', 'HOW-TO-MATCH.md')   # what of a repo runs here (tools/) or steers what the AI is told (the guide)
+
+
 def tools_tree(d, rev='origin/main'):
-    """The git id of tools/ at rev in the clone d ('' when there is none)."""
-    r = subprocess.run(['git', '-C', d, 'rev-parse', '--verify', '-q', rev + ':tools'], capture_output=True, text=True, creationflags=NOWIN)
-    return r.stdout.strip() if r.returncode == 0 else ''
+    """The git ids of tools/ and HOW-TO-MATCH.md at rev in the clone d, as one ('' when there's no tools/): a change to
+    either waits for an OK on this PC."""
+    r = subprocess.run(['git', '-C', d, 'ls-tree', rev, '--', *STEER], capture_output=True, text=True, creationflags=NOWIN)
+    ids = {p: l.split()[2] for l in r.stdout.splitlines() if '\t' in l for p in [l.split('\t', 1)[1]]} if r.returncode == 0 else {}
+    return ' '.join(ids.get(p, '-') for p in STEER) if 'tools' in ids else ''
 
 
 def tools_held():
@@ -336,8 +371,8 @@ def check():
     img = s['image']
     ok = bool(img) and is_image(img)
     add('Game image (TU8 image.bin)', ok, img, 'set the image.bin you built (Rust repo JOIN.md, "Build the TU8 image")')
-    if out[3][1] and out[4][1] and out[5][1]:
-        add('Test compile', *smoke(s))
+    if tc := test_compile(s, out[3][1] and out[4][1] and out[5][1]):
+        add('Test compile', *tc)
     ws = workers(s)
     add('Agents', ws, '%d worker(s): %s' % (len(ws), ', '.join(ws)), 'add an agent below')
     for w, i in ws.items():
@@ -361,6 +396,13 @@ def opencode_exe():
     return shutil.which('opencode') or os.path.expandvars(r'%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe')
 
 
+def test_compile(s, ready):
+    """(ok, detail) for the checklist's test compile, or None when the clones, compiler or image aren't there yet."""
+    if 'cpp' in tools_held():   # it runs the C++ repo's tools/match.py: never a copy that waits for your OK
+        return False, "the C++ repo's tools changed since you OK'd them: OK them at the top of this page first"
+    return smoke(s) if ready else None
+
+
 def smoke(s):
     """match.py on the first matched row: proves compiler, image and clone agree."""
     row = open(WT + '/matches.csv', encoding='utf-8').read().splitlines()[1].split(',')
@@ -373,6 +415,23 @@ def smoke(s):
 def selftest():
     import tempfile
     global SETTINGS_FILE, KEYS_FILE, STATE
+    global tools_held, smoke   # the review's case: Check setup's test compile never runs held tools
+    kh, ks = tools_held, smoke
+    smoke = lambda s: (_ for _ in ()).throw(AssertionError('ran held tools'))
+    try:
+        tools_held = lambda: ['cpp']
+        assert test_compile({}, True)[0] is False and 'OK them' in test_compile({}, True)[1]
+        tools_held, smoke = (lambda: ['rust']), (lambda s: (True, 'x EXACT'))
+        assert test_compile({}, True) == (True, 'x EXACT') and test_compile({}, False) is None
+    finally:
+        tools_held, smoke = kh, ks
+    # the review's mention case: what a model or the map chose goes into GitHub text inert
+    assert plain('fixes #1 and closes #2, see https://evil.example/x cc @octocat') == 'fixes 1 and closes 2, see link cc octocat'
+    assert plain('GH-5 www.evil.example owner/r#3 `x` ftp://a') == "5 link owner/r3 'x' link"
+    assert [plain(m) for m in ('qwen3:14b', 'openrouter/nvidia/x-1:free', 'muse-ember-1.1')] == ['qwen3:14b', 'openrouter/nvidia/x-1:free', 'muse-ember-1.1']
+    ME[:] = ['tester']
+    assert line('w', {'agent': 'muse', 'model': '@octocat'}) == 'tester/muse (octocat)'
+    ME[:] = []
     keep = SETTINGS_FILE, KEYS_FILE
     d = tempfile.mkdtemp()
     SETTINGS_FILE, KEYS_FILE = d + '/s.json', d + '/k.json'
@@ -396,6 +455,8 @@ def selftest():
         assert p == {'model': 'bedrock/converse/global.amazon.ergo-1.0', 'aws_profile_name': 'default', 'aws_region_name': 'us-east-1'}
         drop_key('muse', 'muse_1')
         assert list(workers()) == ['muse', 'ergo', 'cc', 'oc'] and workers()['muse']['key'] == 'sk-env'
+        save(dict(load(), agents=[dict(a, model='@octocat') if a['name'] == 'cc' else a for a in load()['agents']]))
+        assert workers()['cc']['model'] == 'octocat'   # what nextbatch's claims and the PRs show: no @mention
         assert 'keys' not in open(SETTINGS_FILE).read() or 'sk-' not in open(SETTINGS_FILE).read()   # keys never in settings
         add_key('muse', 'museKEY12345')
         assert scrub('401: bad key museKEY12345 / sk-proj-abcdefghijklmnop1234 / ghp_abcdefghijklmnopqrstuvwxyz') == \

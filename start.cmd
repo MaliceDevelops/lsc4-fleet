@@ -9,5 +9,6 @@ if not exist .venv\Scripts\python.exe (
 rem the map knows you by your GitHub sign-in: sign in once here if gh isn't yet
 where gh >nul 2>nul || (echo Install the GitHub CLI first: winget install GitHub.cli  then run this again. & pause & exit /b 1)
 gh auth status >nul 2>nul || (echo Sign in to GitHub: & gh auth login --web --git-protocol https --hostname github.com) || (echo gh could not sign in & pause & exit /b 1)
-echo Opening the LSC4 map's Fleet tab. This PC's own settings page is http://127.0.0.1:8787/settings.html if you need it.
+rem the portal makes a new pass each start; this opens this PC's settings page with it (after #), then the map's Fleet tab
+echo Opening this PC's settings page and the LSC4 map's Fleet tab.
 .venv\Scripts\python.exe -I fleet.py --portal --open

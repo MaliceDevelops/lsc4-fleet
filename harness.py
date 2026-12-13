@@ -64,17 +64,18 @@ def cli_cmd(b, work, home):
     """(argv, stdin prefix, env) for one CLI run in the empty folder `work`, with its config in the throwaway folder `home`."""
     if b['connect'] == 'opencode-cli':
         # OpenCode serves its free models only to its stock agent, which has tools: denied, and its config is an empty folder
-        return ([config.opencode_exe(), 'run', '--format', 'json', '-m', b['api_model'] or 'opencode/muse-ember-1.1-free'],
+        # (each model goes as --model=VALUE: one that starts with '-' is a value, never a switch such as --share)
+        return ([config.opencode_exe(), 'run', '--format', 'json', '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')],
                 'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n',
                 dict(os.environ, OPENCODE_PERMISSION=opencode_permission(work), OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_CLAUDE_CODE='1',
                      XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode'))
     if b['connect'] == 'claude-cli':   # --safe-mode: no CLAUDE.md, skills, plugins, hooks, MCP servers or custom agents
         return ([shutil.which('claude') or 'claude', '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
                  '--no-session-persistence', '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
-                 *(['--model', b['api_model']] if b['api_model'] else [])], '', None)
+                 *(['--model=' + b['api_model']] if b['api_model'] else [])], '', None)
     return ([shutil.which('codex') or 'codex', 'exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
              '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', work,
-             '--json', '-o', work + '/reply.txt', *(['-m', b['api_model']] if b['api_model'] else []), '-'], '', dict(os.environ, CODEX_HOME=home))
+             '--json', '-o', work + '/reply.txt', *(['--model=' + b['api_model']] if b['api_model'] else []), '-'], '', dict(os.environ, CODEX_HOME=home))
 
 
 def codex_check(env):
@@ -266,7 +267,30 @@ def ask_cli(b, messages, usage):
             shutil.rmtree(home, ignore_errors=True)
 
 
+def repo_reach(wt, src, name='this file', seen=None):
+    """The first of src and the C++ repo's own files it includes (and they in turn) that could read a file from outside
+    the repo and the XDK into the compiler's output, which goes back to the AI; '' when none. They're held to a model's
+    own rule (includes_ok: names only, no include_alias), and no __pragma or _Pragma, which can carry include_alias."""
+    seen = set() if seen is None else seen
+    if not includes_ok(src) or re.search(r'__pragma|_Pragma', src):
+        return name
+    s = re.sub(r'\\[ \t]*\n', '', src.replace('\r\n', '\n').replace('??/', '\\').replace('??=', '#').replace('%:', '#'))
+    for line in s.split('\n'):
+        m = INCLUDE.fullmatch(line)
+        name = m and (m.group(1) or m.group(2))
+        if not name or name in seen or os.path.isfile(config.xdk() + '/include/xbox/' + name):   # the XDK's own: your copy
+            continue
+        seen.add(name)
+        p = wt + '/src/' + name
+        if os.path.isfile(p) and (bad := repo_reach(wt, open(p, encoding='utf-8', errors='replace').read(), 'src/' + name, seen)):
+            return bad
+    return ''
+
+
 def compile_check(wt, path, sym, flags):
+    bad = repo_reach(wt, open(path if os.path.isabs(path) else wt + '/' + path, encoding='utf-8', errors='replace').read())
+    if bad:   # not compiled: its errors could quote a file from outside the repo
+        return 'error: %s has an #include the fleet doesn\'t allow (a path, #import or include_alias): not compiled\n' % bad
     env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + wt + '/src')
     r = subprocess.run([PY, 'tools/match.py', path, sym, *flags.split()], cwd=wt, env=env, capture_output=True, text=True,
                        creationflags=config.NOWIN)
@@ -479,6 +503,25 @@ def selftest():
     assert includes_ok('#include <ppcintrinsics.h>\n #  include "common.h" // ok\n#include <new>\n#include "8221CA08.cpp"\nint f() { return 1; }\n')
     assert includes_ok('int important;') and not includes_ok('#include "gx/types.h"') and not includes_ok('#include <sys/x.h>')
     assert includes_ok('// grows the box to include a room\n// the import table\nint x; /* include */')
+    # the review's case: a repo source the model's file includes can't pull a file from outside the repo into the errors
+    import tempfile
+    wt = tempfile.mkdtemp().replace('\\', '/')
+    os.makedirs(wt + '/src')
+    put = lambda n, t: open('%s/src/%s' % (wt, n), 'w', encoding='utf-8').write(t)
+    put('common.h', '#include <xtl.h>\nint g;\n'); put('8221CA08.cpp', '#include "common.h"\nint h() { return 1; }\n'); put('lib.h', 'int k;\n')
+    me = '#include "8221CA08.cpp"\n#include <lib.h>\nint f() { return 0; }\n'
+    assert repo_reach(wt, me) == ''
+    for bad in ('#include "C:/Users/me/keys.json"\n', '#include "../../keys.json"\n', '#import "x.tlb"\n',
+                '#define J(a,b) a##b\n__pragma(J(include,_alias)("x.h", "C:/k"))\n', '_Pragma("x")\n', '#pragma include_alias("a", "C:/k")\n'):
+        put('common.h', bad)
+        assert repo_reach(wt, me) == 'src/common.h', bad   # two includes deep
+        assert compile_check(wt, wt + '/src/8221CA08.cpp', 'Sub_8221CA08', '/O2').startswith('error: src/common.h has an #include')
+    put('common.h', 'int g;\n'); put('lib.h', '#include "D:/x"\n')
+    assert repo_reach(wt, me) == 'src/lib.h'   # <name.h> that isn't the XDK's is the repo's own
+    assert repo_reach(wt, '#include "C:/k"\n') == 'this file'
+    put('lib.h', '#include "8221CA08.cpp"\n'); put('common.h', '#include <lib.h>\n')
+    assert repo_reach(wt, me) == ''   # includes in a ring end
+    shutil.rmtree(wt, ignore_errors=True)
     for bad in ('#include "C:/x/keys.json"', '#include "../../keys.json"', '#include </etc/passwd>', '#include "a\\..\\b"',
                 '#define K "k.json"\n#include K', '#/**/include "a.h"', '#\\\ninclude "C:/k"', '??=include "C:/k"', '%:include "C:/k"',
                 '#inc\\\nlude "../k"', '#import "C:/x.tlb"', '#pragma include_alias("a.h", "C:/k")', '/* #include "C:/k" */',
@@ -546,6 +589,9 @@ def selftest_lockdown():
     finally:
         subprocess.run = keep; del os.environ['CODEX_HOME']; CODEX_FEATURES.clear()
     (oc, oc_env), (cl, cl_env), (ft, ft_env), (cx, cx_env) = got[:4]
+    for c in ('opencode-cli', 'claude-cli', 'codex-cli'):   # the review's case: a model that starts with '-' stays a value
+        argv = cli_cmd({'connect': c, 'api_model': '--share'}, 'W', 'H')[0]
+        assert '--model=--share' in argv and '--share' not in argv and '-m' not in argv, argv
     deny = json.loads(oc_env['OPENCODE_PERMISSION'])
     assert all(deny[k] == 'deny' for k in ('bash', 'edit', 'glob', 'grep', 'list', 'webfetch', 'external_directory', 'task')), deny
     assert deny['read']['*'] == 'deny' and len(deny['read']) == 2 and '--archived' not in oc, deny

@@ -16,9 +16,12 @@ const wallReady = fetch('walls/walls.json').then(r => r.ok ? r.json() : []).then
   $('#bg').style.backgroundImage = `url("${url}")`;
 })).catch(() => {});
 
+// this start's pass for the portal (start.cmd opens this page with it after '#'): kept for this portal's own pages only
+const PASS = (h => { if (/^[\w-]{20,}$/.test(h)) { localStorage.setItem('portal-pass', h); history.replaceState(null, '', location.pathname + location.search); }
+  return localStorage.getItem('portal-pass') || ''; })(location.hash.slice(1));
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? { cache: 'no-store' } : {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Portal': '1' }, body: JSON.stringify(body) });
+  const r = await fetch(path, body === undefined ? { cache: 'no-store', headers: { 'X-Portal-Token': PASS } } : {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Portal': '1', 'X-Portal-Token': PASS }, body: JSON.stringify(body) });
   const o = await r.json().catch(() => ({ error: 'the portal answered ' + r.status }));
   $('#err').hidden = !o.error;
   $('#err').textContent = o.error || '';
@@ -106,6 +109,10 @@ const ASKS = {
   path: (n, x) => `<b>The LSC4 map asks to set this PC's ${n === 'path_xdk' ? 'XDK folder' : 'game image'} to <span class="mono">${esc(x.value)}</span>.</b>
     ${n === 'path_xdk' ? "The fleet runs that folder's compiler on this PC." : 'The fleet shows the AI words from that file.'} OK it only if you typed that path on the map yourself.`,
   add: (n, x) => `<b>The LSC4 map asks to add ${esc(x.label)}: an AI app that runs on this PC.</b> OK it only if you pressed that on the map yourself.`,
+  lm: (n, x) => `<b>The LSC4 map asks to send ${esc(n.slice(3))}'s work through LiteLLM as <span class="mono">${esc(x.litellm_model || '(its default)')}</span>.</b>
+    That name picks the provider it goes to. OK it only if you typed it on the map yourself.`,
+  pair: (n, x) => `<b>Another PC was paired with the map as you at ${esc(new Date(x.at * 1000).toLocaleString())}.</b> It gets nothing until you OK it here.
+    OK it only if you just paired another PC of yours yourself. If you didn't, press No, and press <b>Sign out</b> on the map's board: someone has a copy of your sign-in there.`,
   cli: (n, x) => `<b>The LSC4 map asks to switch ${esc(n.slice(4))} to ${esc(CONNECT[x.connect] || x.connect)}: an AI app that runs on this PC.</b>
     OK it only if you chose that on the map yourself.`,
   drop: (n, x) => `<b>The LSC4 map asks to remove ${esc(x.agent)}'s key ${esc(x.key)}.</b> It is gone for good from this PC once removed.
@@ -113,14 +120,14 @@ const ASKS = {
   url: (n, x) => `<b>The LSC4 map asks to send ${esc(n)}'s work to <span class="mono">${esc(x.base_url)}</span>.</b> Everything ${esc(n)} is asked goes there.
     OK it only if you typed that address on the map yourself.`,
 };
-const askKind = n => /^(cpp|rust)_repo$/.test(n) ? 'repo' : n.startsWith('path_') ? 'path' : n.startsWith('add_') ? 'add' : n.startsWith('cli_') ? 'cli' : n.startsWith('drop_') ? 'drop' : 'url';
+const askKind = n => /^(cpp|rust)_repo$/.test(n) ? 'repo' : n.startsWith('path_') ? 'path' : n.startsWith('add_') ? 'add' : n.startsWith('pair_') ? 'pair' : n.startsWith('lm_') ? 'lm' : n.startsWith('cli_') ? 'cli' : n.startsWith('drop_') ? 'drop' : 'url';
 function drawWait(w) {
   const k = JSON.stringify(w || {});
   if (k === waitWas) return;
   waitWas = k;
   $('#mapwait').hidden = !Object.keys(w || {}).length;
   $('#mapwait').innerHTML = Object.entries(w || {}).map(([n, x]) => `<div class="warn mapwait">${ASKS[askKind(n)](n, x)}
-    <span class="btns"><button class="primary" data-wait="${esc(n)}" data-ok="1">OK, use it</button><button data-wait="${esc(n)}">No</button></span></div>`).join('');
+    <span class="btns"><button class="primary" data-wait="${esc(n)}" data-seen="${esc(JSON.stringify(x))}" data-ok="1">OK, use it</button><button data-wait="${esc(n)}">No</button></span></div>`).join('');
 }
 let toolsWas = '';
 // the team changed a repo's tools/ since you OK'd it: the fleet runs those tools on this PC, so it claims and compiles
@@ -132,10 +139,10 @@ function drawTools(t) {
   const held = Object.entries(t || {});
   $('#toolswait').hidden = !held.length;
   $('#toolswait').innerHTML = held.length ? `<div class="warn mapwait"><b>The fleet has stopped claiming and compiling.</b> ${held.map(([w, x]) =>
-    `The ${w === 'cpp' ? 'C++' : 'Rust'} repo's tools/ folder ${x.since ? 'changed since you OK\'d it' : 'is not OK\'d on this PC yet'}${x.commits.length ? ':' : '.'}
+    `The ${w === 'cpp' ? 'C++' : 'Rust'} repo's tools/ folder or HOW-TO-MATCH.md ${x.since ? 'changed since you OK\'d them' : 'is not OK\'d on this PC yet'}${x.commits.length ? ':' : '.'}
     ${x.commits.length ? `<ul>${x.commits.map(c => `<li><a href="https://github.com/${esc(x.repo || '')}/commit/${esc(c[0])}" target="_blank" rel="noopener"><span class="mono">${esc(c[0])}</span></a>
       ${esc(c[1])} ${esc(c[2])}</li>`).join('')}${x.commits.length >= 5 ? '<li>and maybe more</li>' : ''}</ul>` : ''}`).join(' ')}
-    The fleet runs those tools on this PC: look at the changes on GitHub, and OK them only if they're the team's own work.
+    The fleet runs those tools on this PC and tells the AI what HOW-TO-MATCH.md says: look at the changes on GitHub, and OK them only if they're the team's own work.
     <span class="btns"><button class="primary" data-tools="${esc(JSON.stringify(Object.fromEntries(held.map(([w, x]) => [w, x.tree]))))}">OK, run the new tools</button></span></div>` : '';
 }
 $('#toolswait').onclick = async e => {
@@ -144,7 +151,8 @@ $('#toolswait').onclick = async e => {
 };
 $('#mapwait').onclick = async e => {
   const b = e.target.closest('button[data-wait]');
-  if (b) draw(await api('/api/map-wait', { agent: b.dataset.wait, ok: !!b.dataset.ok }).catch(() => V));
+  // the ask as this page showed it goes with the OK: if the map changed it since, the OK is refused
+  if (b) draw(await api('/api/map-wait', { agent: b.dataset.wait, ok: !!b.dataset.ok, seen: b.dataset.seen ? JSON.parse(b.dataset.seen) : null }).catch(() => V));
 };
 
 let signWas = '';
@@ -152,13 +160,17 @@ function drawSign(m) {   // this PC's sign-in to the map: its own token, from a 
   const k = JSON.stringify(m || {});
   if (!m || k === signWas || document.activeElement?.id === 'paircode') return;
   signWas = k;
-  $('#mapsign').innerHTML = (m.paired
+  $('#mapsign').innerHTML = (m.paired && m.waiting
+    ? `<span class="bad">This PC is paired with the map${m.login ? ' as ' + esc(m.login) : ''}, but you have another PC paired there: this one sends and gets
+       nothing until you press OK for it on that PC's own settings page (within a day).</span> <button data-sign="out">Sign this PC out</button>`
+    : m.paired
     ? `<span class="muted">This PC is paired with the map${m.login ? ' as ' + esc(m.login) : ''}: it has its own token there, and gh's token stays here.</span>
        <button data-sign="out" title="Its token stops working on the map, and it sends nothing until you pair it again">Sign this PC out</button>`
     : `<span class="${m.out ? 'bad' : 'muted'}">${m.out ? `This PC is signed out of the map (${esc(m.out)}).` : 'This PC is not paired with the map yet.'}
        On the map's Fleet board press <b>Pair a PC</b>, then type its code here.</span>
        <span class="keyrow"><input id="paircode" placeholder="K7QF-3XPM" maxlength="12" spellcheck="false" autocomplete="off" aria-label="Pairing code from the map"><button data-sign="pair">Pair</button></span>`) +
-    `<div class="muted">This PC's lock for keys typed on the map: <b class="mono">${esc(m.fp)}</b>. The first time a browser sees it, the map's board asks for its first 4 characters: type them from here only.</div>`;
+    `<div class="muted">This PC's lock for keys typed on the map:</div><div class="lockfp mono" aria-label="This PC's lock">${esc(m.fp)}</div>
+     <div class="muted">The first time a browser sees it, the map's board asks for all 20 characters: type them from here only, group by group.</div>`;
 }
 $('#mapsign').onclick = async e => {
   const b = e.target.closest('button[data-sign]');

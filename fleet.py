@@ -84,7 +84,7 @@ def words(diff):
 
 def describe(src):
     m = re.match(r'\s*//\s*0x[0-9A-Fa-f]+:\s*(.+)', src or '')
-    return (m.group(1).strip() if m else '-').replace('|', '/').rstrip('.')
+    return config.plain(m.group(1).strip() if m else '-').replace('|', '/').rstrip('.')   # the model's own words, in the PR
 
 
 def near_miss(r):
@@ -331,11 +331,10 @@ def portal(open_page=False):
             if port_up(PORTAL[1]):
                 break
             time.sleep(0.25)
-    if open_page:   # the map's Fleet tab, where you set it all up and drive it; this PC's own settings page if the map is
-        import webbrowser, report   # off, or too while this PC isn't paired (the code the board shows is typed there)
+    if open_page:   # this PC's own settings page, with this start's pass after '#' (the page keeps it; it's never logged),
+        import webbrowser   # and the map's Fleet tab, where you set it all up and drive it
         s = config.load()
-        if not s.get('report_to_map') or report.unpaired(report.paired()):
-            webbrowser.open(url + '/settings.html')
+        webbrowser.open(url + '/settings.html#' + config.portal_token(PORTAL[1]))
         if s.get('report_to_map'):
             webbrowser.open(s['map_url'] + '#fleet')
 
@@ -798,7 +797,7 @@ def claim_rows(ag):
             open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src.replace(
                 slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:'))
         p = subprocess.run([PY, '-I', tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,
-                            '--model', ag.model], cwd=RN, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS)
+                            '--model=' + ag.model], cwd=RN, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS)
     out = p.stdout + p.stderr
     m, iss = re.search(r'^claim: \S+ \(\S+\) (.+)$', out, re.M), re.search(r'from #(\d+)', out)
     held = re.search(r'still holds \d+ claimed row\(s\) on C\+\+ #(\d+) .*?\(([0-9A-F]{8})', out)
@@ -930,6 +929,7 @@ def selftest():
     assert hist([1, 1, 3, 16, 40]) == '1: 2 · 2-3: 1 · 4-8: 0 · 9-15: 0 · 16-30: 1 · 31+: 1'
     assert words(['** 8221cac0  lis r10, 0        | li r11, 0xdac']) == '`lis r10, 0` | `li r11, 0xdac`'
     assert describe('// 0x82000000: a | b.\nint x;') == 'a / b'
+    assert describe('// 0x82000010: fixes #1, see https://evil.example/x cc @octocat\n') == 'fixes 1, see link cc octocat'   # inert in the PR
     assert check_counts('running all 3\n82000000 f /O2: 1/2 equal, mine 2, theirs 2, same order 50% -> NOT EXACT\n'
                         '2 of 3 EXACT; not exact: 82000000') == (2, 3) and check_counts('') == (0, 0)
     config.ME[:] = ['tester']

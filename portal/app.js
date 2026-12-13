@@ -339,16 +339,20 @@ function drawWarnings(S) {
   $('#warn').innerHTML = w.map(x => `<div>${esc(x)}</div>`).join('');
 }
 
+// this start's pass for the portal (start.cmd opens this page with it after '#'): kept for this portal's own pages only
+const PASS = (h => { if (/^[\w-]{20,}$/.test(h)) { localStorage.setItem('portal-pass', h); history.replaceState(null, '', location.pathname + location.search); }
+  return localStorage.getItem('portal-pass') || ''; })(location.hash.slice(1));
 // ---- loop ----
 async function tick() {
   let S;
   try {
-    const r = await fetch('/api/state', { cache: 'no-store' });
+    const r = await fetch('/api/state', { cache: 'no-store', headers: { 'X-Portal-Token': PASS } });
     S = await r.json();
+    if (!r.ok) throw new Error(S.error);
     $('#pulse').className = 'dot on';
   } catch (e) {
     $('#pulse').className = 'dot off';
-    $('#pulse').title = 'The portal server is not answering. Start it with start.cmd.';
+    $('#pulse').title = S?.error ? 'The portal says ' + S.error : 'The portal server is not answering. Start it with start.cmd.';
     return;
   }
   if (S.me) $('#me-name').textContent = S.me;

@@ -59,19 +59,22 @@ From a terminal in this folder. On Windows, `python` below means `.venv\Scripts\
 | Stop all, or one | `python -I fleet.py --stop`, or `--stop <agent>` |
 | Restart one after changing it | `python -I fleet.py --restart <agent>` |
 
-The settings page's buttons are also calls to the portal: POST with the header `X-Portal: 1` (it refuses anything
-else), and read the results from `GET /api/settings`. In PowerShell:
+The settings page's buttons are also calls to the portal. Every `/api/*` call carries this start's pass in the header
+`X-Portal-Token` (the portal makes a new one each start, in `%LOCALAPPDATA%\lsc4-fleet\portal-<port>.token`, which only
+this Windows user can read; never print it or put it in a file), and a POST also `X-Portal: 1`; it refuses anything
+else. Read the results from `GET /api/settings`. In PowerShell:
 
 ```powershell
 $P = 'http://127.0.0.1:8787'
+$H = @{ 'X-Portal' = '1'; 'X-Portal-Token' = (Get-Content "$env:LOCALAPPDATA\lsc4-fleet\portal-8787.token") }   # read again after a portal restart
 function Send-Portal($path, $body) {
-  Invoke-RestMethod -Method Post -Uri "$P$path" -Headers @{ 'X-Portal' = '1' } -ContentType 'application/json' `
+  Invoke-RestMethod -Method Post -Uri "$P$path" -Headers $H -ContentType 'application/json' `
     -Body ($body | ConvertTo-Json -Depth 8 -Compress) }
 function Wait-PortalJob($name) {   # jobs: check, setup, test:<agent>, dryrun:<agent>
-  do { Start-Sleep 2; $j = (Invoke-RestMethod "$P/api/settings").jobs.$name } while ($j.running); $j.log }
+  do { Start-Sleep 2; $j = (Invoke-RestMethod "$P/api/settings" -Headers $H).jobs.$name } while ($j.running); $j.log }
 ```
 
-From Git Bash, use `curl -s -X POST -H 'X-Portal: 1' -H 'Content-Type: application/json' -d '<json>' <url>` instead.
+From Git Bash, use `curl -s -X POST -H 'X-Portal: 1' -H "X-Portal-Token: $(cat "$LOCALAPPDATA/lsc4-fleet/portal-8787.token")" -H 'Content-Type: application/json' -d '<json>' <url>` instead.
 
 What `GET /api/settings` returns:
 - `settings`: paths and agents. Each agent's `keys` is a list of `{name, set}`, never the values.
@@ -158,7 +161,7 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 **Create the agent.** Send the whole agent list back; an agent left out is removed. Keys stay with their agent by name.
 
 ```powershell
-$v = Invoke-RestMethod "$P/api/settings"; $pre = $v.presets.deepseek   # not $p: PowerShell names ignore case, $p is $P
+$v = Invoke-RestMethod "$P/api/settings" -Headers $H; $pre = $v.presets.deepseek   # not $p: PowerShell names ignore case, $p is $P
 $new = @{ name = 'deepseek'; preset = 'deepseek'; connect = $pre.connect; base_url = $pre.base_url; api_model = $pre.api_model
           litellm_model = $pre.litellm_model; litellm_params = $pre.litellm_params; jobs = 3; batch = 60; max_tokens = 8192; enabled = $true }
 Send-Portal /api/settings @{ agents = @($v.settings.agents) + @($new) } | Out-Null
@@ -180,7 +183,7 @@ Send-Portal /api/settings @{ agents = @($v.settings.agents) + @($new) } | Out-Nu
   variable's name.
 
 **Confirm the key is saved**, without reading it:
-`(Invoke-RestMethod "$P/api/settings").settings.agents | Where-Object name -eq deepseek | ForEach-Object keys` should
+`(Invoke-RestMethod "$P/api/settings" -Headers $H).settings.agents | Where-Object name -eq deepseek | ForEach-Object keys` should
 show `set: True`.
 
 **Test it:** `Send-Portal /api/job @{ kind = 'test'; agent = 'deepseek' } | Out-Null; Wait-PortalJob 'test:deepseek'`.
