@@ -169,6 +169,83 @@ class Tests(unittest.TestCase):
                     self.assertEqual(used, want)
                     self.assertEqual(len(seen['hist']), 2)
 
+    def test_conditional_hints(self):
+        load = [('lwz r3, 0(r11)', 'lfs f9, 0x20(r11)'), ('lfs f9, 0x20(r11)', 'lwz r3, 0(r11)')]
+        tape = listing(load + [('blr',)*2]*8)
+        self.assertNotIn('literal', h.feedback(tape))
+        self.assertNotIn('literal', h.feedback(tape, '82000008 loads 82001234 bits 0x3f800000 = 1'))
+        self.assertIn('verified literal', h.feedback(tape, '82000000 loads 82001234 bits 0x3f800000 = 1'))
+        arg = listing([('mr r31, r3', 'mr r29, r3')] + [('blr',)*2]*5)
+        self.assertNotIn('shown callee', h.feedback(arg))
+        self.assertIn('shown callee', h.feedback(arg, '--- src/8236BCF0.cpp (matched, /O2, direct callee) ---'))
+        self.assertNotIn('. Try:', h.feedback(arg, repeated=True))
+        self.assertIn('register choice', h.feedback(arg, repeated=True))
+
+    def test_exchange_must_be_definition(self):
+        arg = listing([('lwz r10, 0(r3)', 'lwz r9, 0(r3)'), ('stw r9, 0(r5)', 'stw r10, 4(r5)')]
+                      + [('blr',)*2]*5)
+        self.assertNotIn('exchanged temporaries', h.feedback(arg))
+
+    def test_compact_packet(self):
+        a = 'game\nImage reads\nMatched examples:'
+        callee = '\n--- src/8236BCF0.cpp (matched, /O2, direct callee) ---\nvoid f();'
+        shared = '\n--- src/8236BCF1.cpp (matched, /O2, shared call) ---\nvoid g();'
+        near = '\n--- src/8236BCF2.cpp (matched, /O2, nearby) ---\nvoid h();'
+        end = '\nName the function Sub_12345678'
+        self.assertEqual(hf.compact_retry(a+callee+near+end), a+callee+end)
+        self.assertEqual(hf.compact_retry(a+callee+shared+end), a+callee+shared+end)
+        self.assertEqual(hf.compact_retry(a+near+end), 'game\nImage reads'+end)
+        self.assertEqual(hf.compact_retry('game'), 'game')
+        self.assertEqual({hf.compact_arm(str(i), '5-2') for i in range(20)}, {True, False})
+        self.assertEqual(hf.edit('// old\nint i;', '// new\n int j;'), '-int i; +int j;')
+
+    def test_pivot_names_best_after_regression(self):
+        with tempfile.TemporaryDirectory() as d:
+            prompts = []
+            def reply(w, msgs, usage):
+                prompts.append(msgs[-1]['content'])
+                return response('82000004', 'int x%d;' % len(prompts))
+            def build(*args):
+                changed = 1 if len(prompts) == 1 else 4
+                return listing([('li r3, 1', 'li r3, 2')]*changed + [('blr',)*2]*(5-changed))
+            self.run_row(d, ['-', '82000004', 156, ''], reply, build, 8, 1)
+            self.assertIn('Return to the 4/5 best', prompts[-2])
+            self.assertIn('Flat near match', prompts[-2])
+
+    def test_reply_accounting(self):
+        with tempfile.TemporaryDirectory() as d:
+            def reply(w, msgs, usage):
+                usage[0] += 101
+                return response('82000004', 'int x;')
+            r = self.run_row(d, ['-', '82000004', 156, ''], reply,
+                             lambda *a:listing([('li r3, 1', 'li r3, 2'), ('blr', 'blr')]), 2)
+            self.assertEqual((r['replies'], r['rounds'], r['pass_replies']), (4, 2, [2, 2]))
+            self.assertFalse(r['compact_trial'])
+            events = [h.json.loads(t) for t in Path(d,'w/harness/events.jsonl').read_text().splitlines()]
+            es = [e for e in events if e['what'] in ('repeat', 'compile')]
+            self.assertEqual([e['pass_no'] for e in es], [1, 1, 2, 2])
+            self.assertEqual([e['builds'] for e in es], [1, 0, 0, 0])
+            self.assertTrue(es[0]['listing_id'])
+            self.assertTrue(all(e['input_tokens']==101 and e['listing_id']==es[0]['listing_id'] for e in es))
+
+    def test_flat_trial(self):
+        for improve,arm,want in [(False,True,6),(True,True,8),(False,False,8)]:
+            with tempfile.TemporaryDirectory() as d, patch.object(hf, 'compact_arm', return_value=arm):
+                Path(d,'flat-ab.enabled').touch()
+                Path(d,'82000004-codex-tricks.cpp').write_text('int seed;')
+                calls=[]
+                def reply(w, msgs, usage):
+                    calls.append(1)
+                    return response('82000004','int x%d;' % len(calls))
+                def build(*args):
+                    m=1 if improve and len(calls)>=9 else 2
+                    return listing([('li r3, 1','li r3, 2')]*m + [('blr',)*2]*(10-m))
+                r=self.run_row(d,['-','82000004',156,''],reply,build,8,2)
+                self.assertEqual(r['pass_replies'],[8,want])
+                self.assertEqual(r['flat_stopped'], want==6)
+                self.assertEqual(r['flat_arm'],arm)
+                self.assertFalse(r['compact_trial'])
+
     def test_experiment(self):
         args = [('82%06X' % k, 180, .67, True) for k in range(64)]
         a = [hf.experiment(*x) for x in args]
