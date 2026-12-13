@@ -1,5 +1,5 @@
 """Rolling batches for harness.py. Each agent claims a batch with nextbatch.py --cpp, and one queue per batch feeds
-every API key it has. When the queue is empty and 3 keys (all of them, if it has fewer) have nothing left running, the
+every API key it has. When the queue is empty and half of all its slots (keys x jobs) are free, the
 batch's matches go up as one PR, its misses are released on the hand-out issue, and the next batch is claimed: one or
 two slow rows never hold the rest. Rows still running then are named in the PR; when they finish, matches are pushed to
 its branch (or carried into the next batch's PR if it has closed) and misses are released.
@@ -986,7 +986,8 @@ def tick(ag):
                  'Its matches from this batch, if any, go in its PR.' % (ag.name.capitalize(), b['num'], len(left), ag.name.capitalize()),
                  'other: not started'))
     with LOCK:
-        ready = b and not b['queue'] and sum(ag.busy[k] == 0 for k in ag.keys) >= min(3, len(ag.keys))
+        # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
+        ready = b and not b['queue'] and 2 * sum(ag.jobs - ag.busy[k] for k in ag.keys) >= len(ag.keys) * ag.jobs
     if ready:
         finalize(ag, b)
     for x in ag.batches:   # a tail row that missed is released now: an unreleased miss makes nextbatch refuse the next claim
@@ -1144,6 +1145,15 @@ def selftest():
         config.load = lambda *x: {'agents': [{'name': 'muse'}]}
         tick(ag)
         assert not past_stop(ag) and calls[-1] == ('claim',)
+        # a batch closes once its queue is empty and half of all slots are free (2 keys x 3 jobs: 3 of 6), no key idle needed
+        ag.batches = [dict(num=5, issue='105', rows=[], queue=[], running={'C': 'muse', 'D': 'muse', 'E': 'muse2', 'F': 'muse2'},
+                           results={}, final=False, settled=False, pr=None, released=[])]
+        ag.busy.update(muse=2, muse2=2); calls.clear()
+        tick(ag)
+        assert ('finalize',) not in calls   # 2 of 6 free
+        ag.busy['muse2'] = 1
+        tick(ag)
+        assert ('finalize',) in calls
         # a final batch settles once every row still running was already handed back: its late matches need not wait
         globals().update(settle=lambda ag_, x: calls.append(('settle', x['num'])))
         mk_b = lambda run, rel: dict(num=18, issue='105', rows=[], queue=[], running=run, final=True, settled=False, pr=534,
