@@ -470,12 +470,22 @@ def check_counts(out):
     return (int(m[1]), int(m[2])) if m else (0, 0)
 
 
+CHECK_EVERY = 3600   # a full check keeps every core (and Defender) busy ~10 min: at most one an hour
+
+
+def check_due():
+    """Whether an hour has passed since a full check last started (either fleet's; the file's time says when)."""
+    f = T + '/fleet-check.last'
+    return not os.path.exists(f) or time.time() - os.path.getmtime(f) >= CHECK_EVERY
+
+
 def full_check(sha):
     """match.py --all in the worktree at sha; remembered only when every row is EXACT."""
     with CHECK_LOCK, flock('fleet-check', 2400):   # both fleets check out in the one worktree: never at once
         shared_checks()
         if sha in CHECKED:
             return
+        open(T + '/fleet-check.last', 'w').close()
         # shortcut: the harness compiles in this worktree too; a compile during the checkout may fail once and cost one run
         git('checkout', '-q', '--detach', sha)
         env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + WT + '/src')
@@ -497,7 +507,7 @@ def base():
     git(*CRED, 'fetch', '-q', 'origin', 'main')
     sha = git('rev-parse', 'origin/main').strip()
     shared_checks()
-    if sha not in CHECKED and not CHECK_LOCK.locked():
+    if sha not in CHECKED and not CHECK_LOCK.locked() and (not CHECKED or check_due()):   # between checks: the newest that passed
         threading.Thread(target=full_check, args=(sha,), daemon=True).start()
     while not CHECKED:   # the first PR waits for the first passing check (the caller's activity line says so)
         time.sleep(30)
@@ -1018,6 +1028,17 @@ def selftest():
     assert describe('// 0x82000000: a | b.\nint x;') == 'a / b'
     assert check_counts('running all 3\n82000000 f /O2: 1/2 equal, mine 2, theirs 2, same order 50% -> NOT EXACT\n'
                         '2 of 3 EXACT; not exact: 82000000') == (2, 3) and check_counts('') == (0, 0)
+    # a full check of main starts at most once an hour (PRs use the newest one that passed meanwhile)
+    keep_T = T
+    globals()['T'] = tempfile.mkdtemp()
+    try:
+        assert check_due()
+        open(T + '/fleet-check.last', 'w').close()
+        assert not check_due()
+        os.utime(T + '/fleet-check.last', (time.time() - CHECK_EVERY - 1,) * 2)
+        assert check_due()
+    finally:
+        globals()['T'] = keep_T
     config.ME[:] = ['tester']
     mk = lambda agent, model, port=None: dict(agent=agent, model=model, port=port, litellm={'x': 'bedrock/y'} if port else None)
     keep_ws, keep_settings = dict(harness.BACKENDS), dict(SETTINGS)
