@@ -37,7 +37,7 @@ CHECKED, CHECK_LOCK, RN_LOCK = {}, threading.Lock(), threading.Lock()   # main s
 WT = None
 ACTIVITY = {}   # agent -> [what the fleet is doing for it, since]; the portal shows it on the agent's cards
 STREAK = collections.Counter()   # key -> model calls that failed in a row
-MAX_PRS = int(SETTINGS['max_prs'])   # open C++ PRs one person may have (JOIN.md), counting every fleet's and your own
+MAX_PRS = int(SETTINGS['max_prs'])   # open C++ PRs one person may have (JOIN.md), counting every fleet's and your own; one draft doesn't count
 
 
 def log(*a):
@@ -169,26 +169,39 @@ def rescue(ag, key, a, guide, matched, row, r):
 
 @contextlib.contextmanager
 def flock(name, stale):
-    """A lock shared with the other fleet process (Muse and Ergo run as two): a file made with O_EXCL."""
-    p = '%s/%s.lock' % (T, name)
+    """A lock shared with the other fleet process (Muse and Ergo run as two): a file made with O_EXCL, holding this
+    process's PID and a value of this hold's own. Its time is renewed while it's held, so only a run killed while
+    holding it leaves one that goes stale; a release removes only its own file, never one another holder made since."""
+    p, mine = '%s/%s.lock' % (T, name), '%d %s' % (os.getpid(), os.urandom(8).hex())
     while True:
         try:
             fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode())   # --restart frees the locks of the run it kills
+            os.write(fd, mine.encode())   # --restart frees the locks of the run it kills, by the PID
             os.close(fd)
             break
         except FileExistsError:
-            try:   # shortcut: a run killed while holding it leaves the file; it counts as free after `stale` seconds
+            try:   # a run killed while holding it leaves the file: free once its time is `stale` seconds old
                 if time.time() - os.path.getmtime(p) > stale:
-                    os.remove(p)
+                    os.remove(p)   # ponytail: two waiters that see it stale in the same 2 s could both remove; needs a killed holder too
             except OSError:
                 pass
             time.sleep(2)
+    done = threading.Event()
+    def renew():
+        while not done.wait(min(60, stale / 4)):
+            try:
+                if open(p).read() == mine:
+                    os.utime(p)
+            except OSError:
+                pass
+    threading.Thread(target=renew, daemon=True).start()
     try:
         yield
     finally:
+        done.set()
         try:
-            os.remove(p)
+            if open(p).read() == mine:
+                os.remove(p)
         except OSError:
             pass
 
@@ -341,7 +354,7 @@ def stop(name=None):
         subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True)
     for f in glob.glob(T + '/*.lock'):
         try:
-            if int(open(f).read().strip() or 0) in pids:
+            if int((open(f).read().split() or ['0'])[0]) in pids:
                 os.remove(f)
                 print('freed %s' % os.path.basename(f))
         except (OSError, ValueError):
@@ -391,9 +404,23 @@ def load():
             b['running'] = {}
 
 
+HELD = [0, []]   # (when, config.tools_held()): read at most once a minute, as every worker asks before each row
+HOLD = {'cpp': "the C++ repo's", 'rust': "the Rust repo's"}
+
+
+def on_hold(now=False):
+    """The repos whose tools/ changed since this PC OK'd it: the fleet claims and compiles nothing until its settings page
+    OKs them (config.tools_held). now: read again, not from the last minute's answer."""
+    if now or time.time() - HELD[0] > 60:
+        HELD[:] = [time.time(), config.tools_held()]
+    return HELD[1]
+
+
 def worker(ag, key, guide):
     a = types.SimpleNamespace(worker=key, wt=WT, issue='105', rounds=8, seed=True, passes=2)
     while True:
+        while on_hold():   # no compiles while the team's changed tools/ waits for your OK
+            time.sleep(30)
         if not proxy_up(key):   # a dead proxy pauses this key; its rows wait instead of failing
             log('%s: proxy down, waiting for it' % key)
             while not proxy_up(key):
@@ -449,11 +476,19 @@ def check_counts(out):
     return (int(m[1]), int(m[2])) if m else (0, 0)
 
 
+HELD_SHAS = set()   # mains whose full check waits for an OK of their tools/ (logged once each)
+
+
 def full_check(sha):
     """match.py --all in the worktree at sha; remembered only when every row is EXACT."""
     with CHECK_LOCK, flock('fleet-check', 2400):   # both fleets check out in the one worktree: never at once
         shared_checks()
         if sha in CHECKED:
+            return
+        if config.tools_tree(WT, sha) != (config.tools_seen().get('cpp') or {}).get('tree'):   # its tools/ isn't OK'd here
+            if sha not in HELD_SHAS:
+                HELD_SHAS.add(sha)
+                log("full check of main %s not run: the C++ repo's tools/ changed since you OK'd it; OK it on the settings page" % sha[:8])
             return
         # shortcut: the harness compiles in this worktree too; a compile during the checkout may fail once and cost one run
         git('checkout', '-q', '--detach', sha)
@@ -649,11 +684,14 @@ def open_pr(ag, b, ex):
 
 
 def open_prs():
-    return int(sh(['gh', 'pr', 'list', '-R', CPP, '--author', '@me', '--state', 'open', '--json', 'number', '-q', 'length']).strip() or 0)
+    """Your open C++ PRs as nextbatch counts them: ready ones, plus every draft past the first (one draft doesn't count)."""
+    d = [p['isDraft'] for p in json.loads(sh(['gh', 'pr', 'list', '-R', CPP, '--author', '@me', '--state', 'open', '--limit', '200',
+                                               '--json', 'isDraft']) or '[]')]
+    return d.count(False) + max(0, d.count(True) - 1)
 
 
 def pr_wait(ag, b, n):
-    text = ('batch %d: waiting: %d PRs of yours are open, the most allowed; it opens its PR when one of them merges'
+    text = ("batch %d: waiting: %d PRs of yours are open (one draft doesn't count), the most allowed; it opens its PR when one of them merges"
             % (b['num'], n))
     if ACTIVITY.get(ag.name, [''])[0] != text:   # checked every minute: log it once
         doing(ag, text)
@@ -736,7 +774,7 @@ def claim(ag):
 
 
 CLAIM_SECS = 1200   # nextbatch's longest run
-CLAIM_STALE = 1500   # the claim lock counts as left behind by a killed run only after this: above CLAIM_SECS
+CLAIM_STALE = 2700   # the claim lock counts as left behind by a killed run only after this: above the longest claim (2400 s)
 
 
 def claim_rows(ag):
@@ -745,6 +783,10 @@ def claim_rows(ag):
     # took first, never another agent of yours). Both fleet processes share the lock file; a claim takes about a minute.
     with RN_LOCK, flock('fleet-rn', CLAIM_STALE):
         sh(['git', '-C', RN, *CRED, 'fetch', '-q', 'origin', 'main'])
+        if h := on_hold(now=True):   # the team changed tools/ since you OK'd it: nothing of theirs runs until you OK it
+            ag.wait_until = time.time() + 60
+            return doing(ag, "waiting: %s tools/ changed since you OK'd it. OK it on this PC's settings page; until then the fleet "
+                             "claims and compiles nothing" % ' and '.join(HOLD[w] for w in h))
         sh(['git', '-C', RN, 'checkout', '-q', '--detach', 'origin/main'])
         # nextbatch's last check re-reads every open issue once per row it picked (about 7 s each, 23 min for 200 rows):
         # run a copy that reads them once; the same check, against one fresh listing
@@ -869,12 +911,19 @@ def selftest_claim_lock():
         seen.append((RN_LOCK.locked(), os.path.exists(T + '/fleet-rn.lock'), k.get('timeout')))
         return types.SimpleNamespace(stdout='nothing to claim', stderr='')
     subprocess.run = nextbatch
+    kh, said = config.tools_held, []
     try:
+        config.tools_held = lambda: []
         claim_rows(types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0))
+        config.tools_held, doing = lambda: ['rust'], lambda ag, text: said.append(text)   # nextbatch changed on main: not run
+        ag = types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0)
+        claim_rows(ag)
+        assert len(seen) == 1 and ag.wait_until > time.time() and "the Rust repo's tools/ changed" in said[-1], said
     finally:
         T, RN, sh, doing, subprocess.run = keep
+        config.tools_held = kh; HELD[0] = 0
     assert seen == [(True, True, CLAIM_SECS)], seen   # held through the whole nextbatch run, in this process and the other
-    assert not RN_LOCK.locked() and CLAIM_STALE > CLAIM_SECS
+    assert not RN_LOCK.locked() and CLAIM_STALE > 2400 > CLAIM_SECS
 
 
 def selftest():
@@ -903,8 +952,25 @@ def selftest():
     KEEP_PORTAL = False
     AGENTS.clear()
     with flock('fleet-selftest', 60):   # taken, held, released; a stale one is taken over
-        assert open(T + '/fleet-selftest.lock').read() == str(os.getpid())
+        assert open(T + '/fleet-selftest.lock').read().split()[0] == str(os.getpid())
     assert not os.path.exists(T + '/fleet-selftest.lock')
+    global sh
+    keep, sh = sh, lambda *a, **k: '[{"isDraft":true},{"isDraft":false},{"isDraft":true}]'
+    try:   # JOIN.md: one draft doesn't count toward your open PRs, a second does
+        assert open_prs() == 2
+    finally:
+        sh = keep
+    got = []   # held longer than `stale`: renewed while held, so a second holder waits for the release
+    def second():
+        with flock('fleet-selftest', 1):
+            got.append(time.time())
+    with flock('fleet-selftest', 1):
+        t0 = time.time(); th = threading.Thread(target=second); th.start(); time.sleep(5.5)   # (a waiter takes a stale lock within 4 s)
+        assert not got, 'a lock held past its stale time was taken over'
+    th.join(); assert got and got[0] >= t0 + 5.5
+    with flock('fleet-selftest', 60):   # a release removes only its own file
+        open(T + '/fleet-selftest.lock', 'w').write('1 another-holder')
+    assert open(T + '/fleet-selftest.lock').read() == '1 another-holder'; os.remove(T + '/fleet-selftest.lock')
     open(T + '/fleet-selftest.lock', 'w').close(); os.utime(T + '/fleet-selftest.lock', (0, 0))
     with flock('fleet-selftest', 60):
         pass
@@ -924,6 +990,19 @@ def selftest():
                        issue='105', final=False)]
     harness.work, g['proxy_up'], g['save'], g['log'], time.sleep = boom, lambda k: True, lambda: None, lambda *a: None, stop
     try:
+        HELD[:] = [time.time() + 3600, ['cpp']]   # the team's tools/ changed, not OK'd yet: no row is taken, nothing compiles
+        try:
+            worker(ag, 'muse', ''); assert False
+        except Stop as e:
+            assert e.args[0] == 30 and ag.batches[0]['queue'] == ['A', 'B'], e.args
+        ran, kt = [], (config.tools_tree, config.tools_seen, g['git'])   # nor the full check: main isn't even checked out
+        config.tools_tree, config.tools_seen, g['git'] = lambda d, rev='origin/main': 'new', lambda: {'cpp': {'tree': 'old'}}, lambda *a: ran.append(a) or ''
+        try:
+            full_check('f' * 40)
+        finally:
+            config.tools_tree, config.tools_seen, g['git'] = kt
+        assert not ran and 'f' * 40 in HELD_SHAS and 'f' * 40 not in CHECKED
+        HELD[:] = [time.time() + 3600, []]
         for want in (60, 300):
             try:
                 worker(ag, 'muse', '')
@@ -951,7 +1030,7 @@ def selftest():
         assert ACTIVITY['big'][0].startswith('its calls failed (model down); resting until ')
     finally:
         harness.work, g['proxy_up'], g['save'], g['log'], time.sleep = old
-        STREAK.clear(); HELP_REST.clear(); ACTIVITY.pop('big', None)
+        STREAK.clear(); HELP_REST.clear(); ACTIVITY.pop('big', None); HELD[0] = 0
     src = 'struct S { int volatile a; volatile int b; };  // volatile here stays\nvoid f(volatile S* p) { p->a = 0; }\n'
     assert fewer_volatile(src, lambda t: 'volatile int b' in t) == \
         'struct S { int a; volatile int b; };  // volatile here stays\nvoid f(S* p) { p->a = 0; }\n'

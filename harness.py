@@ -18,14 +18,75 @@ TOOLS, PY, HERE = config.STATE, config.PY, config.HERE
 BACKENDS = config.workers()   # worker -> its agent's settings, one worker per API key (settings.json, keys.json)
 # __pragma and _Pragma are #pragma inside a macro: they could carry include_alias past the #include check below
 BANNED = re.compile(r'__asm|__declspec\s*\(\s*naked|__emit\s*\(|__gregister_(get|set)|#\s*pragma\s+optimize|__pragma|_Pragma')
-# The AI apps run with no tools that reach this PC: Codex with these features off and no user config (its MCP servers,
-# rules); OpenCode with these permissions denied (OpenCode 1.19 hangs if read, glob, grep or list is denied, and its
-# outside-folder rule doesn't stop reads, so its agent can still read files: commit() never commits a key it saw)
+# The AI apps run with no tools that reach this PC, and none of the user's own instructions, hooks, plugins or MCP servers:
+# each run gets throwaway config folders (cli_cmd). Codex with these features off; OpenCode with these permissions denied
+# and read allowed only inside its own empty work folder (OpenCode 1.19 hangs if read is denied outright).
 CODEX_OFF = ('shell_tool', 'unified_exec', 'code_mode_host', 'apps', 'plugins', 'browser_use', 'browser_use_external', 'computer_use',
              'image_generation', 'view_image', 'in_app_browser', 'multi_agent', 'hooks', 'goals', 'tool_suggest', 'sleep_tool', 'memories',
              'skill_mcp_dependency_install')
-OPENCODE_DENY = json.dumps({k: 'deny' for k in ('bash', 'edit', 'webfetch', 'websearch', 'task', 'external_directory', 'todowrite', 'lsp',
-                                                'skill', 'question', 'doom_loop')})
+OPENCODE_DENY = ('bash', 'edit', 'glob', 'grep', 'list', 'webfetch', 'websearch', 'task', 'external_directory', 'todowrite', 'lsp', 'skill',
+                 'question', 'doom_loop')
+CODEX_FEATURES = {}   # `codex features list` with CODEX_OFF, read once: code_mode_host must be off
+
+
+def opencode_permission(work):
+    """Every OpenCode tool denied; read allowed only inside the run's own empty work folder."""
+    return json.dumps(dict({k: 'deny' for k in OPENCODE_DENY}, read={'*': 'deny', work.replace('\\', '/') + '/*': 'allow'}))
+
+
+def codex_home():
+    """A throwaway CODEX_HOME holding only the sign-in (auth.json, linked), so no AGENTS.md, config, hooks or plugins of the
+    user's load. Returns (real home, throwaway home, the sign-in as it was)."""
+    real, home = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex'), tempfile.mkdtemp(prefix='lsc4-cx-')
+    before = b''
+    if os.path.exists(real + '/auth.json'):
+        before = open(real + '/auth.json', 'rb').read()
+        try:
+            os.link(real + '/auth.json', home + '/auth.json')
+        except OSError:
+            shutil.copyfile(real + '/auth.json', home + '/auth.json')
+    return real, home, before
+
+
+def codex_home_done(real, home, before):
+    """Codex may renew its sign-in while it runs: a renewed auth.json goes back to the real home (unless that changed meanwhile)."""
+    a, b = home + '/auth.json', real + '/auth.json'
+    try:
+        if before and os.path.exists(a) and not os.path.samefile(a, b):
+            new = open(a, 'rb').read()
+            if new != before and open(b, 'rb').read() == before:
+                shutil.copyfile(a, b)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def cli_cmd(b, work, home):
+    """(argv, stdin prefix, env) for one CLI run in the empty folder `work`, with its config in the throwaway folder `home`."""
+    if b['connect'] == 'opencode-cli':
+        # OpenCode serves its free models only to its stock agent, which has tools: denied, and its config is an empty folder
+        return ([config.opencode_exe(), 'run', '--format', 'json', '-m', b['api_model'] or 'opencode/muse-ember-1.1-free'],
+                'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n',
+                dict(os.environ, OPENCODE_PERMISSION=opencode_permission(work), OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_CLAUDE_CODE='1',
+                     XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode'))
+    if b['connect'] == 'claude-cli':   # --safe-mode: no CLAUDE.md, skills, plugins, hooks, MCP servers or custom agents
+        return ([shutil.which('claude') or 'claude', '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
+                 '--no-session-persistence', '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
+                 *(['--model', b['api_model']] if b['api_model'] else [])], '', None)
+    return ([shutil.which('codex') or 'codex', 'exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
+             '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', work,
+             '--json', '-o', work + '/reply.txt', *(['-m', b['api_model']] if b['api_model'] else []), '-'], '', dict(os.environ, CODEX_HOME=home))
+
+
+def codex_check(env):
+    """Codex starts only if its code-mode host is off with these flags (`codex features list`)."""
+    if not CODEX_FEATURES:
+        r = subprocess.run([shutil.which('codex') or 'codex', *[x for f in CODEX_OFF for x in ('--disable', f)], 'features', 'list'],
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120, creationflags=config.NOWIN, env=env)
+        CODEX_FEATURES.update({l.split()[0]: l.split()[-1] for l in r.stdout.splitlines() if len(l.split()) >= 3})
+    if CODEX_FEATURES.get('code_mode_host') != 'false':
+        raise RuntimeError('codex: its code-mode host is not off (codex features list), so it could run code here: not started')
+
+
 # A model's #include is one of what the C++ repo's own sources use: an XDK header by bare name in <>, "common.h", or
 # another source by its address ("8221CA08.cpp"). Nothing else: no path, and nothing else that reads a file (#import,
 # include_alias); else a made-up "AI" could include keys.json and read it back from the compiler's errors. Trigraphs,
@@ -169,19 +230,16 @@ def opencode_reply(out, usage):
 def ask_cli(b, messages, usage):
     """One reply from your Claude or ChatGPT subscription, or OpenCode's free models, through its CLI, run in an empty folder."""
     tmp = tempfile.mkdtemp(prefix='lsc4-')
+    real, home, before = codex_home() if b['connect'] == 'codex-cli' else (None, tempfile.mkdtemp(prefix='lsc4-cfg-'), b'')
     try:
-        run = lambda cmd, pre='', env=None: subprocess.run(cmd, input=pre + transcript(messages), cwd=tmp, capture_output=True, text=True,
-                                                           encoding='utf-8', errors='replace', timeout=1800, creationflags=config.NOWIN, env=env)
+        cmd, pre, env = cli_cmd(b, tmp, home)
+        run = lambda: subprocess.run(cmd, input=pre + transcript(messages), cwd=tmp, capture_output=True, text=True,
+                                     encoding='utf-8', errors='replace', timeout=1800, creationflags=config.NOWIN, env=env)
         if b['connect'] == 'opencode-cli':
-            # OpenCode serves its free models only to its stock agent, which has tools: they are denied (OPENCODE_DENY)
-            r = run([config.opencode_exe(), 'run', '--format', 'json', '--archived', '-m', b['api_model'] or 'opencode/muse-ember-1.1-free'],
-                    'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n',
-                    dict(os.environ, OPENCODE_PERMISSION=OPENCODE_DENY, OPENCODE_DISABLE_PROJECT_CONFIG='1'))
+            r = run()
             return opencode_reply(r.stdout + r.stderr[-300:] * (not r.stdout.strip()), usage)
         if b['connect'] == 'claude-cli':
-            r = run([shutil.which('claude') or 'claude', '-p', '--output-format', 'json', '--tools', '', '--no-session-persistence',
-                     '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
-                     *(['--model', b['api_model']] if b['api_model'] else [])])
+            r = run()
             o = json.loads(r.stdout or '{}')
             if r.returncode or o.get('is_error') or 'result' not in o:
                 raise RuntimeError('claude: %s' % (o.get('result') or r.stderr or r.stdout)[-300:])
@@ -189,9 +247,8 @@ def ask_cli(b, messages, usage):
             usage[0] += u.get('input_tokens', 0) + u.get('cache_read_input_tokens', 0) + u.get('cache_creation_input_tokens', 0)
             usage[1] += u.get('output_tokens', 0)
             return o['result']
-        r = run([shutil.which('codex') or 'codex', 'exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
-                 '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', tmp,
-                 '--json', '-o', tmp + '/reply.txt', *(['-m', b['api_model']] if b['api_model'] else []), '-'])
+        codex_check(env)
+        r = run()
         for l in r.stdout.splitlines():   # JSONL events; the turn's usage comes on turn.completed
             try:
                 u = json.loads(l).get('usage') or {}
@@ -203,6 +260,10 @@ def ask_cli(b, messages, usage):
         return open(tmp + '/reply.txt', encoding='utf-8', errors='replace').read()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        if real:
+            codex_home_done(real, home, before)
+        else:
+            shutil.rmtree(home, ignore_errors=True)
 
 
 def compile_check(wt, path, sym, flags):
@@ -347,6 +408,16 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
     return best, exact, used, not reply.strip()
 
 
+def strip_comments(src):
+    """The source with every comment gone but its first line (// 0x<address>: ...), so a model can't leave notes, or
+    anything it read, in a committed file. Strings and character literals stay as they are."""
+    first, _, rest = src.partition('\n')
+    head = first + '\n' if re.match(r'\s*//\s*0x[0-9A-Fa-f]+:', first) else ''
+    rest = re.sub(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/',
+                  lambda m: m.group(0) if m.group(0)[0] in '"\'' else ' ' * m.group(0).startswith('/*'), rest if head else src, flags=re.S)
+    return head + re.sub(r'[ \t]+$', '', rest, flags=re.M)
+
+
 def readme_insert(text, addr, src, flags):
     """README with this match's table row added in address order (JOIN.md section 14); the text is the source's first comment."""
     m = re.match(r'\s*//\s*0x[0-9A-Fa-f]+:\s*(.+)', src)
@@ -376,6 +447,7 @@ def commit(args, results):
     for r in sorted((r for r in results if r['exact']), key=lambda r: int(r['addr'], 16)):
         if keyish(r['src']):   # a model that read a key on this PC could hide it in a comment: never committed
             print('row %s (%s): its source holds a saved key or something shaped like one: not committed' % (r['n'], r['addr'])); continue
+        r['src'] = strip_comments(r['src'])   # (the README row's text is its first line; the compile below checks what's left)
         open('%s/src/%s.cpp' % (wt, r['addr']), 'w', encoding='utf-8', newline='\n').write(r['src'])
         rows = open(wt + '/matches.csv', newline='').read().splitlines()
         line = '%s,%s,%s' % (r['addr'], r['sym'], r['flags'])
@@ -447,25 +519,46 @@ def selftest():
 
 
 def selftest_lockdown():
-    """The AI apps start with their tools off; a source holding a key is never committed; a wrong game image stops it."""
+    """The AI apps start with their tools off and none of the user's own config; a source holding a key is never committed;
+    committed sources keep only their first comment line; a wrong game image stops it."""
     import types
-    got, keep = [], subprocess.run
+    got, keep, cx_real = [], subprocess.run, tempfile.mkdtemp(prefix='lsc4-cxreal-')
+    open(cx_real + '/auth.json', 'wb').write(b'old sign-in')
+    feats = ['code_mode_host                     stable             false']
     def fake(cmd, **k):
         got.append((cmd, k.get('env')))
-        if '-o' in cmd:
+        if 'features' in cmd:
+            return types.SimpleNamespace(stdout='\n'.join(feats), stderr='', returncode=0)
+        if '-o' in cmd:   # codex: writes its reply, and renews its sign-in by replacing the file
             open(cmd[cmd.index('-o') + 1], 'w').write('reply')
-        return types.SimpleNamespace(stdout='{"type":"text","part":{"text":"reply"}}', stderr='', returncode=0)
-    subprocess.run = fake
+            h = k['env']['CODEX_HOME']
+            open(h + '/new', 'wb').write(b'new sign-in'); os.replace(h + '/new', h + '/auth.json')
+        return types.SimpleNamespace(stdout='{"type":"text","part":{"text":"reply"},"result":"reply"}', stderr='', returncode=0)
+    subprocess.run, os.environ['CODEX_HOME'] = fake, cx_real
     try:
-        for c in ('opencode-cli', 'codex-cli'):
+        for c in ('opencode-cli', 'claude-cli', 'codex-cli'):
             assert ask_cli({'connect': c, 'api_model': ''}, [{'role': 'user', 'content': 'x'}], [0, 0]) == 'reply'
+        CODEX_FEATURES.clear(); feats[0] = feats[0].replace('false', 'true'); n = len(got)
+        try:
+            ask_cli({'connect': 'codex-cli', 'api_model': ''}, [{'role': 'user', 'content': 'x'}], [0, 0]); assert False
+        except RuntimeError as e:
+            assert 'code-mode host' in str(e) and len(got) == n + 1   # the features list ran, codex itself never did
     finally:
-        subprocess.run = keep
-    (oc, oc_env), (cx, cx_env) = got
+        subprocess.run = keep; del os.environ['CODEX_HOME']; CODEX_FEATURES.clear()
+    (oc, oc_env), (cl, cl_env), (ft, ft_env), (cx, cx_env) = got[:4]
     deny = json.loads(oc_env['OPENCODE_PERMISSION'])
-    assert all(deny[k] == 'deny' for k in ('bash', 'edit', 'webfetch', 'external_directory', 'task')), deny
-    assert '--ignore-user-config' in cx and all(cx[cx.index(f) - 1] == '--disable' for f in ('shell_tool', 'code_mode_host', 'apps', 'plugins'))
-    assert cx_env is None and '--dangerously-bypass-approvals-and-sandbox' not in cx
+    assert all(deny[k] == 'deny' for k in ('bash', 'edit', 'glob', 'grep', 'list', 'webfetch', 'external_directory', 'task')), deny
+    assert deny['read']['*'] == 'deny' and len(deny['read']) == 2 and '--archived' not in oc, deny
+    home = oc_env['XDG_CONFIG_HOME']   # OpenCode's config folder: a fresh empty one, gone afterwards
+    assert home != os.environ.get('XDG_CONFIG_HOME') and oc_env['OPENCODE_CONFIG_DIR'] == home + '/opencode' and not os.path.exists(home)
+    assert '--safe-mode' in cl and cl[cl.index('--setting-sources') + 1] == '' and cl[cl.index('--tools') + 1] == '' and cl_env is None
+    assert 'features' in ft and '--ignore-user-config' in cx and all(cx[cx.index(f) - 1] == '--disable' for f in ('shell_tool', 'code_mode_host', 'apps', 'plugins'))
+    assert ft_env['CODEX_HOME'] == cx_env['CODEX_HOME'] != cx_real and not os.path.exists(cx_env['CODEX_HOME'])
+    assert open(cx_real + '/auth.json', 'rb').read() == b'new sign-in' and '--dangerously-bypass-approvals-and-sandbox' not in cx
+    shutil.rmtree(cx_real)
+    assert strip_comments('// 0x82000000: adds\n/* AGENTS.md says */int f() { return 1; } // sk\nconst char *s = "a//b", c = \'/\';\n') == \
+        '// 0x82000000: adds\n int f() { return 1; }\nconst char *s = "a//b", c = \'/\';\n'
+    assert strip_comments('int g(); // x\n') == 'int g();\n'
     assert keyish('int f(); // sk-proj-abcdefghijklmnopqrstuvwx') and keyish('// ghp_' + 'a' * 36) and not keyish('int f() { return 0x82000000; }')
     keep = config.load
     config.load = lambda: {'image': 'C:/Windows/notepad.exe'}

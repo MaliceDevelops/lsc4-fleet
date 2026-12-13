@@ -54,7 +54,7 @@ function agentForm(a, i) {
       ${field(a, 'batch', 'Functions per batch (one PR)', '', 'type="number" min="1" max="200"')}
     </div>
     <details class="more"><summary>More options</summary><div class="fields">${more}</div></details>
-    <div class="row">${nokey ? `<span class="small muted">${a.connect === 'opencode-cli' ? 'No key: OpenCode\'s free models, through the OpenCode app on this PC. Its daily free limit applies. Its agent can\'t run commands, edit files or fetch web pages here, but it can read files on this PC (OpenCode can\'t turn that off).' : cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`
+    <div class="row">${nokey ? `<span class="small muted">${a.connect === 'opencode-cli' ? 'No key: OpenCode\'s free models, through the OpenCode app on this PC. Its daily free limit applies. Its agent can\'t run commands, edit files, fetch web pages or read your files here, and none of your own OpenCode settings, plugins or MCP servers load.' : cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`
       : `<div class="keys">${keys || '<span class="chip lo">no key yet</span>'}</div>
          <div class="keyrow"><input type="password" class="newkey" placeholder="Paste an API key" autocomplete="off" aria-label="New API key for ${esc(a.name)}"><button data-act="key">Add key</button></div>`}</div>
     <div class="a-foot"><button data-act="test" title="One tiny request through the same code the fleet uses">Test</button>
@@ -108,10 +108,12 @@ const ASKS = {
   add: (n, x) => `<b>The LSC4 map asks to add ${esc(x.label)}: an AI app that runs on this PC.</b> OK it only if you pressed that on the map yourself.`,
   cli: (n, x) => `<b>The LSC4 map asks to switch ${esc(n.slice(4))} to ${esc(CONNECT[x.connect] || x.connect)}: an AI app that runs on this PC.</b>
     OK it only if you chose that on the map yourself.`,
+  drop: (n, x) => `<b>The LSC4 map asks to remove ${esc(x.agent)}'s key ${esc(x.key)}.</b> It is gone for good from this PC once removed.
+    OK it only if you pressed that on the map yourself.`,
   url: (n, x) => `<b>The LSC4 map asks to send ${esc(n)}'s work to <span class="mono">${esc(x.base_url)}</span>.</b> Everything ${esc(n)} is asked goes there.
     OK it only if you typed that address on the map yourself.`,
 };
-const askKind = n => /^(cpp|rust)_repo$/.test(n) ? 'repo' : n.startsWith('path_') ? 'path' : n.startsWith('add_') ? 'add' : n.startsWith('cli_') ? 'cli' : 'url';
+const askKind = n => /^(cpp|rust)_repo$/.test(n) ? 'repo' : n.startsWith('path_') ? 'path' : n.startsWith('add_') ? 'add' : n.startsWith('cli_') ? 'cli' : n.startsWith('drop_') ? 'drop' : 'url';
 function drawWait(w) {
   const k = JSON.stringify(w || {});
   if (k === waitWas) return;
@@ -120,6 +122,26 @@ function drawWait(w) {
   $('#mapwait').innerHTML = Object.entries(w || {}).map(([n, x]) => `<div class="warn mapwait">${ASKS[askKind(n)](n, x)}
     <span class="btns"><button class="primary" data-wait="${esc(n)}" data-ok="1">OK, use it</button><button data-wait="${esc(n)}">No</button></span></div>`).join('');
 }
+let toolsWas = '';
+// the team changed a repo's tools/ since you OK'd it: the fleet runs those tools on this PC, so it claims and compiles
+// nothing until you OK them here (the map can't)
+function drawTools(t) {
+  const k = JSON.stringify(t || {});
+  if (k === toolsWas) return;
+  toolsWas = k;
+  const held = Object.entries(t || {});
+  $('#toolswait').hidden = !held.length;
+  $('#toolswait').innerHTML = held.length ? `<div class="warn mapwait"><b>The fleet has stopped claiming and compiling.</b> ${held.map(([w, x]) =>
+    `The ${w === 'cpp' ? 'C++' : 'Rust'} repo's tools/ folder ${x.since ? 'changed since you OK\'d it' : 'is not OK\'d on this PC yet'}${x.commits.length ? ':' : '.'}
+    ${x.commits.length ? `<ul>${x.commits.map(c => `<li><a href="https://github.com/${esc(x.repo || '')}/commit/${esc(c[0])}" target="_blank" rel="noopener"><span class="mono">${esc(c[0])}</span></a>
+      ${esc(c[1])} ${esc(c[2])}</li>`).join('')}${x.commits.length >= 5 ? '<li>and maybe more</li>' : ''}</ul>` : ''}`).join(' ')}
+    The fleet runs those tools on this PC: look at the changes on GitHub, and OK them only if they're the team's own work.
+    <span class="btns"><button class="primary" data-tools="${esc(JSON.stringify(Object.fromEntries(held.map(([w, x]) => [w, x.tree]))))}">OK, run the new tools</button></span></div>` : '';
+}
+$('#toolswait').onclick = async e => {
+  const b = e.target.closest('button[data-tools]');
+  if (b) draw(await api('/api/tools-ok', { trees: JSON.parse(b.dataset.tools) }).catch(() => V));
+};
 $('#mapwait').onclick = async e => {
   const b = e.target.closest('button[data-wait]');
   if (b) draw(await api('/api/map-wait', { agent: b.dataset.wait, ok: !!b.dataset.ok }).catch(() => V));
@@ -136,7 +158,7 @@ function drawSign(m) {   // this PC's sign-in to the map: its own token, from a 
     : `<span class="${m.out ? 'bad' : 'muted'}">${m.out ? `This PC is signed out of the map (${esc(m.out)}).` : 'This PC is not paired with the map yet.'}
        On the map's Fleet board press <b>Pair a PC</b>, then type its code here.</span>
        <span class="keyrow"><input id="paircode" placeholder="K7QF-3XPM" maxlength="12" spellcheck="false" autocomplete="off" aria-label="Pairing code from the map"><button data-sign="pair">Pair</button></span>`) +
-    `<div class="muted">This PC's lock for keys typed on the map: <b class="mono">${esc(m.fp)}</b>. The map's board shows the lock it uses: they must be the same.</div>`;
+    `<div class="muted">This PC's lock for keys typed on the map: <b class="mono">${esc(m.fp)}</b>. The first time a browser sees it, the map's board asks for its first 4 characters: type them from here only.</div>`;
 }
 $('#mapsign').onclick = async e => {
   const b = e.target.closest('button[data-sign]');
@@ -148,6 +170,7 @@ $('#mapsign').onclick = async e => {
 
 function drawLive(o) {
   drawWait(o.wait);
+  drawTools(o.tools);
   drawSign(o.map);
   V.running = o.running;
   V.jobs = o.jobs;

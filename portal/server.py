@@ -682,11 +682,12 @@ def settings_view():
     ks = config.keys()
     for a in s['agents']:
         a['keys'] = [{'name': k, 'set': bool(ks.get(k))} for k in a.get('keys', [])]
-    names = {a['name'] for a in s['agents']}
+    names, kn = {a['name'] for a in s['agents']}, {k['name'] for a in s['agents'] for k in a['keys']}
     return {'settings': s, 'presets': config.PRESETS, 'me': me, 'jobs': JOBS, 'running': fleet_running(),
             # the map's asks: OK them here (an agent's that is gone, nothing)
             'wait': {k: x for k, x in report.waits().items() if k in names or k[4:] in names and k.startswith('cli_') or k.startswith('add_')
-                     or k in ('cpp_repo', 'rust_repo', 'path_xdk', 'path_image')},
+                     or k[5:] in kn and k.startswith('drop_') or k in ('cpp_repo', 'rust_repo', 'path_xdk', 'path_image')},
+            'tools': report.tools_change(s),   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
             'map': report.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
 
 
@@ -698,6 +699,8 @@ def map_wait(name, ok):
         save_settings({name: x['value']})
     elif x and ok and name in ('path_xdk', 'path_image'):
         save_settings({name[5:]: x['value']})
+    elif x and ok and name.startswith('drop_'):   # a key removed, as the map asked
+        config.drop_key(x['agent'], x['key'])
     elif x and ok and name.startswith('add_'):   # an AI app on this PC, added as the map asked
         save_settings({'agents': report.add_agent(s['agents'], config.PRESETS, x['preset'])[0]})
     elif x and ok:   # an agent's new connection (cli_<name>) or address (<name>)
@@ -818,6 +821,10 @@ def dry_run(name, say):
         raise RuntimeError('%s is not enabled' % name)
     say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (about a minute)')
     config.git('fetch', '-q', 'origin', 'main', cwd=config.RN)
+    if held := config.tools_held():   # the team changed tools/: none of it runs until you OK it on this page
+        say("not run: the %s tools/ changed since you OK'd it. OK it at the top of this page first." % ' and '.join(
+            {'cpp': "C++ repo's", 'rust': "Rust repo's"}[w] for w in held))
+        return False
     config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)
     r = subprocess.run([config.PY, '-I', 'tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model', i['model'],
                         '--dry-run'], cwd=config.RN, capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -901,12 +908,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if act == 'up' and os.path.exists(STOP):   # Start means claim again
                     os.remove(STOP)
                     out = 'took away state/fleet.stop\n'
-                if act == 'up':   # the C++ repo's tools/ as it starts with: the board says when they change after this
-                    report.tools_seen()
+                if act == 'up':   # each repo's tools/ as first started with; a later change waits for an OK on this page
+                    config.tools_record()   # (a repo's first tools/ only: Start never OKs a change)
                 out += fleet_cmd('--' + act, *([agent] if agent else []))
                 return self.send_json(dict(settings_view(), output=out))
             if path == '/api/map-wait':   # this page's OK (or No) for what the map asked for; the map can't send this
                 map_wait(str(body.get('agent')), body.get('ok') is True)
+                return self.send_json(settings_view())
+            if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this
+                config.tools_record({k: str(v) for k, v in (body.get('trees') or {}).items() if k in ('cpp', 'rust')})
                 return self.send_json(settings_view())
             if path == '/api/map-pc':   # "Sign this PC out", or "Pair" with the code the map's board showed, on this page
                 if body.get('action') == 'out':
@@ -1058,6 +1068,23 @@ def selftest():
         finally:
             report.WAIT = keep_w
         assert 'sk-secret' not in json.dumps(settings_view()) and settings_view()['settings']['agents'][0]['keys'] == [{'name': 'muse_1', 'set': True}]
+        keep_w, report.WAIT = report.WAIT, d + '/w2.json'   # a key removed from the map: only on an OK here
+        try:
+            report.waits({'drop_muse_1': {'agent': 'muse', 'key': 'muse_1', 'at': 1}, 'drop_gone_1': {'agent': 'gone', 'key': 'gone_1', 'at': 1}})
+            assert set(settings_view()['wait']) == {'drop_muse_1'} and config.load()['agents'][0]['keys'] == ['muse_1']
+            map_wait('drop_muse_1', True)
+            assert config.load()['agents'][0]['keys'] == [] and 'muse_1' not in config.keys() and not report.waits().get('drop_muse_1')
+        finally:
+            report.WAIT = keep_w
+        import types
+        kw = config.tools_held, config.git, config.workers, subprocess.run   # Dry-run runs the Rust repo's nextbatch: not while its tools/ is held
+        said, gits = [], []
+        config.tools_held, config.git, config.workers = lambda: ['rust'], lambda *a, **k: gits.append(a) or '', lambda: {'muse': {'agent': 'muse', 'model': 'm'}}
+        subprocess.run = lambda *a, **k: gits.append(a) or types.SimpleNamespace(stdout='', stderr='', returncode=0)
+        try:
+            assert dry_run('muse', said.append) is False and gits == [('fetch', '-q', 'origin', 'main')] and "OK it at the top" in said[-1], said
+        finally:
+            config.tools_held, config.git, config.workers, subprocess.run = kw
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
                     {'agents': [{'name': 'x', 'connect': 'direct'}, {'name': 'x', 'connect': 'direct'}]}):
             try:

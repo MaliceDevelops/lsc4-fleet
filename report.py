@@ -212,39 +212,34 @@ def setup():
                      for k, x in (v.get('wait') or {}).items()}}
 
 
-SEEN = config.STATE + '/tools_seen.json'   # the C++ repo's tools/ as it was when this PC last started the fleet
-TOOLS = {}   # origin/main -> what changed in tools/ since then, worked out once per main
+TOOLS = {}   # (repo, its tools/ id, the OK'd commit) -> tools/ commits since, worked out once each
 
 
-def git_out(*a):
-    r = subprocess.run(['git', '-C', config.WT, *a], capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=config.NOWIN)
+def git_out(*a, d=None):
+    r = subprocess.run(['git', '-C', d or config.WT, *a], capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=config.NOWIN)
     if r.returncode:
         raise RuntimeError(r.stderr.strip()[-200:])
     return r.stdout.strip()
 
 
-def tools_seen():
-    """Start fleet: the tools/ this PC starts with (the newest main it fetched). The board says when tools/ changes after."""
-    try:
-        config.write(SEEN, {'commit': git_out('rev-parse', 'origin/main'), 'tree': git_out('rev-parse', 'origin/main:tools'), 'at': int(time.time())})
-        TOOLS.clear()   # what was new is seen now
-    except (OSError, RuntimeError):
-        pass   # no clone yet: nothing to compare with
-
-
 def tools_change(s):
-    """The C++ repo's tools/ commits since this PC last started the fleet, newest first ({} when none). The fleet runs
-    those tools on this PC; the team repo can change them, so the board shows it. Not pinned: just shown."""
-    try:
-        seen, head = json.load(open(SEEN, encoding='utf-8')), git_out('rev-parse', 'origin/main')
-        if head not in TOOLS:
-            new = [] if git_out('rev-parse', 'origin/main:tools') == seen['tree'] else \
-                git_out('log', '-5', '--format=%h%x09%cs%x09%s', '%s..origin/main' % seen['commit'], '--', 'tools').splitlines()
-            TOOLS.clear()
-            TOOLS[head] = {'since': seen['at'], 'repo': s.get('cpp_repo'), 'commits': [l.split('\t', 2) for l in new]} if new else {}
-        return TOOLS[head]
-    except (OSError, ValueError, KeyError, RuntimeError):
-        return {}
+    """Each repo whose tools/ on main isn't the one this PC OK'd (config.tools_held): {'cpp'|'rust': {repo, tree, since,
+    commits}}, commits newest first (up to 5; none when this clone lacks the history). Until this PC's own settings page
+    OKs it, the fleet claims and compiles nothing and runs none of that repo's tools; the board shows why."""
+    seen, out = config.tools_seen(), {}
+    for w, d, k in (('cpp', config.WT, 'cpp_repo'), ('rust', config.RN, 'rust_repo')):
+        t, was = config.tools_tree(d), seen.get(w) or {}
+        if not t or t == was.get('tree'):
+            continue
+        key = (w, t, was.get('commit'))
+        if key not in TOOLS:
+            try:
+                new = git_out('log', '-5', '--format=%h%x09%cs%x09%s', '%s..origin/main' % was['commit'], '--', 'tools', d=d).splitlines()
+            except (KeyError, OSError, RuntimeError):
+                new = []
+            TOOLS[key] = [l.split('\t', 2) for l in new if l.count('\t') == 2]
+        out[w] = {'repo': s.get(k), 'tree': t, 'since': was.get('at', 0), 'commits': TOOLS[key]}
+    return out
 
 
 PAIRED = config.STATE + '/map_pc.json'   # this PC's own mailbox token (from /pair), or why it is signed out of the map
@@ -280,10 +275,14 @@ def unpaired(p):
 
 def pair(code):
     """"Pair" on this PC's settings page: the one-time code the signed-in board showed, traded for this PC's own mailbox
-    token. Only the code goes; gh's token never leaves this PC."""
+    token. Only the code goes; gh's token never leaves this PC. A code from another GitHub account than this PC's gh
+    login is refused, and the token it brought is dropped at once: someone else's board can't steer this PC."""
     c = re.sub(r'[\s-]', '', str(code)).upper()
     if not CODE.match(c):
         raise ValueError('a pairing code is 8 letters and digits, like K7QF-3XPM: press "Pair a PC" on the map\'s board')
+    me = config.me()
+    if not me:
+        raise ValueError('sign in to GitHub on this PC first (gh auth login): a PC pairs only with the GitHub account it is signed in to')
     try:
         r = send('/pair', json.dumps({'code': c}))
     except urllib.error.HTTPError as e:
@@ -297,7 +296,15 @@ def pair(code):
         raise ValueError("couldn't reach the map: %s" % e) from None
     if not (isinstance(r, dict) and re.match(r'^lsc4pc_[\w-]{43}$', str(r.get('token')))):
         raise ValueError('the map gave no PC token')
-    paired({'token': r['token'], 'login': r.get('login'), 'at': int(time.time())})
+    who = re.sub(r'[^\w-]', '', str(r.get('login') or ''))[:39]
+    if who.lower() != me.lower():
+        try:
+            send('/unpair', '{}', r['token'])
+        except (OSError, ValueError):
+            pass
+        raise ValueError('that code is from the GitHub account "%s", but this PC is signed in to GitHub as %s. A PC pairs only with its own '
+                         'account: sign in to the map as %s, press "Pair a PC" there, and type that code here.' % (who or '?', me, me))
+    paired({'token': r['token'], 'login': who, 'at': int(time.time())})
     return r.get('login')
 
 
@@ -394,8 +401,8 @@ def add_agent(ags, presets, preset):
 
 def waits(new=None):
     """The map's asks waiting for an OK on this PC; with new, saves them. By key: an agent's name {base_url}, cpp_repo or
-    rust_repo {value}, path_xdk or path_image {value}, cli_<agent> {connect}, add_<preset> {preset, label}; each with
-    its time. (An agent's name never has an _.)"""
+    rust_repo {value}, path_xdk or path_image {value}, cli_<agent> {connect}, add_<preset> {preset, label}, drop_<key>
+    {agent, key}; each with its time. (An agent's name never has an _.)"""
     if new is not None:
         return config.write(WAIT, new)
     try:
@@ -556,11 +563,11 @@ def run(cmd, a):
         fresh(o, a['ct'])
         portal('/api/key', {'agent': ag['name'], 'value': o['key']})
         return 'saved a key for %s (key %d). It stays in keys.json on this PC and is never shown again.' % (ag['name'], len(ag.get('keys', [])) + 1)
-    if cmd == 'dropkey':
+    if cmd == 'dropkey':   # a key removed is gone for good: done only once you OK it on this PC
         if a['key'] not in [k['name'] for k in ag.get('keys', [])]:
             raise ValueError('%s has no key %s' % (ag['name'], a['key']))
-        portal('/api/key', {'agent': ag['name'], 'drop': a['key']})
-        return 'removed %s from %s and from keys.json' % (a['key'], ag['name'])
+        waits(dict(waits(), **{'drop_' + a['key']: {'agent': ag['name'], 'key': a['key'], 'at': int(time.time())}}))
+        return "removing %s from %s waits for OK on this PC's own settings page" % (a['key'], ag['name'])
     new, held_cli = [dict(x) for x in ags], None   # add, remove, set: the agents, saved as the settings page saves them
     if cmd == 'add':
         p = v['presets'].get(a['preset'])
@@ -635,9 +642,17 @@ def tick():
     LAST['next'] = r.get('next') if r.get('next') in GAP else SLOW
     if LAST['next'] < nx:   # the board just opened, or a button was pressed: a fresh board at the next tick
         LAST['ask'] = LAST['post'] = 0
-    for c in r.get('cmds') or []:
-        answer(c['id'], lambda c=c: run(c.get('command'), c.get('args')))
+    handle(r.get('cmds'))
     return '%s, every %d s' % (r['login'], LAST['next'])
+
+
+CMDS_PER_POLL = 10   # the map hands out at most this many at once: more in one poll is not the map's doing
+
+
+def handle(cmds):
+    """Runs the commands one poll brought, CMDS_PER_POLL at most; the rest are dropped unanswered."""
+    for c in (cmds if isinstance(cmds, list) else [])[:CMDS_PER_POLL]:
+        answer(c['id'], lambda c=c: run(c.get('command'), c.get('args')))
 
 
 def answer(cid, fn):
@@ -734,35 +749,47 @@ def selftest_found():
 
 
 def selftest_tools():
-    """The tools/ line: nothing until tools/ changes on main after Start fleet; then its commits, newest first."""
+    """The tools/ hold: Set up or Start records each repo's tools/ once; a later change on main holds the fleet
+    (config.tools_held) and shows its commits, newest first, until this PC's page OKs that very tools/. Start again
+    (which the map can press) OKs nothing."""
     import shutil, tempfile
-    global SEEN
-    d, old = tempfile.mkdtemp(), (config.WT, SEEN)
-    def commit(path, text, msg):
-        os.makedirs(os.path.dirname(d + '/' + path), exist_ok=True)
-        open(d + '/' + path, 'w').write(text)
+    d, r, old = tempfile.mkdtemp(), tempfile.mkdtemp(), (config.WT, config.RN, config.TOOLS_SEEN)
+    def commit(repo, path, text, msg):
+        os.makedirs(os.path.dirname(repo + '/' + path), exist_ok=True)
+        open(repo + '/' + path, 'w').write(text)
         for a in (['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', msg], ['update-ref', 'refs/remotes/origin/main', 'HEAD']):
-            subprocess.run(['git', '-C', d, *a], capture_output=True, check=True)
+            subprocess.run(['git', '-C', repo, *a], capture_output=True, check=True)
     try:
-        config.WT, SEEN = d, d + '/seen.json'
-        subprocess.run(['git', 'init', '-q', d], capture_output=True, check=True)
-        commit('tools/match.py', 'a', 'first')
+        config.WT, config.RN, config.TOOLS_SEEN = d, r, d + '/seen.json'
+        for x in (d, r):
+            subprocess.run(['git', 'init', '-q', x], capture_output=True, check=True)
+            commit(x, 'tools/match.py', 'a', 'first')
         TOOLS.clear()
-        assert tools_change({}) == {}   # never started here: nothing to compare with
-        tools_seen()
-        assert tools_change({}) == {}
-        commit('src/x.cpp', 'b', 'not tools')
-        assert tools_change({}) == {}
-        commit('tools/match.py', 'c', 'match.py: runs more')
-        commit('tools/sub/y.py', 'd', 'y.py added')
+        assert sorted(config.tools_held()) == ['cpp', 'rust'] and tools_change({})['rust']['since'] == 0   # never recorded: held
+        config.tools_record()   # Set up repos / Start fleet
+        assert config.tools_held() == [] and tools_change({}) == {}
+        commit(d, 'src/x.cpp', 'b', 'not tools')
+        assert config.tools_held() == [] and tools_change({}) == {}
+        commit(d, 'tools/match.py', 'c', 'match.py: runs more')
+        commit(d, 'tools/sub/y.py', 'd', 'y.py added')
+        commit(r, 'tools/nextbatch.py', 'e', 'nextbatch: new')
+        assert config.tools_held() == ['cpp', 'rust']
         t = tools_change({'cpp_repo': 'a/b'})
-        assert [c[2] for c in t['commits']] == ['y.py added', 'match.py: runs more'] and t['repo'] == 'a/b' and t['since'] > 0, t
-        tools_seen()   # Start fleet again: seen
-        assert tools_change({}) == {}
+        assert [c[2] for c in t['cpp']['commits']] == ['y.py added', 'match.py: runs more'] and t['cpp']['repo'] == 'a/b' and t['cpp']['since'] > 0, t
+        config.tools_record()   # Start fleet again (the map can press it): OKs nothing
+        assert config.tools_held() == ['cpp', 'rust']
+        try:
+            config.tools_record({'cpp': t['cpp']['tree'], 'rust': '0' * 40}); assert False   # not what main has now
+        except ValueError as e:
+            assert 'changed again' in str(e)
+        config.tools_record({'cpp': t['cpp']['tree']})   # OK on this PC's page, for what it showed
+        assert config.tools_held() == ['rust'] and list(tools_change({})) == ['rust']
+        config.tools_record({'rust': t['rust']['tree']})
+        assert config.tools_held() == [] and tools_change({}) == {}
     finally:
-        config.WT, SEEN = old
+        config.WT, config.RN, config.TOOLS_SEEN = old
         TOOLS.clear()
-        shutil.rmtree(d, ignore_errors=True)
+        shutil.rmtree(d, ignore_errors=True); shutil.rmtree(r, ignore_errors=True)
 
 
 def selftest_pair():
@@ -774,6 +801,8 @@ def selftest_pair():
     PAIRED = tempfile.mkdtemp() + '/pc.json'
     def fake(path, body, tok=None):
         sent.append((path, body, tok))
+        if path == '/pair' and json.loads(body) == {'code': 'MAQQRRYX'}:   # a code from someone else's board
+            return {'token': 'lsc4pc_' + 'm' * 43, 'login': 'mallory'}
         if path == '/pair':
             if json.loads(body) != {'code': 'K7QF3XPM'}:
                 raise urllib.error.HTTPError(URL + path, 401, 'no', {}, io.BytesIO(b'{"error":"that pairing code is wrong, used or expired"}'))
@@ -781,7 +810,8 @@ def selftest_pair():
         if tok == 'lsc4pc_dead':
             raise urllib.error.HTTPError(URL + path, 401, 'out', {}, io.BytesIO(b'{"error":"signed out","out":true}'))
         return {'login': 'alice', 'cmds': [], 'next': 30}
-    send = fake
+    send, me = fake, config.me
+    config.me = lambda: 'Alice'   # this PC's gh login
     try:
         for c in ('', 'K7QF', 'K7QF-3XP0', 'gho_' + 'x' * 36):   # not a code: nothing goes out
             try:
@@ -797,6 +827,10 @@ def selftest_pair():
             pair('ZZZZ-ZZZZ'); assert False
         except ValueError as e:
             assert 'wrong, used or expired' in str(e) and not paired()
+        try:
+            pair('MAQQ-RRYX'); assert False   # another account's code: refused, and its token dropped at once
+        except ValueError as e:
+            assert '"mallory"' in str(e) and 'as Alice' in str(e) and not paired() and sent[-1] == ('/unpair', '{}', 'lsc4pc_' + 'm' * 43)
         assert pair(' k7qf-3xpm ') == 'alice' and sent[-1] == ('/pair', '{"code": "K7QF3XPM"}', None)   # no Authorization at all
         call('/pending'); call('/report', '{}')
         assert [t for _, _, t in sent[-2:]] == ['lsc4pc_' + 'a' * 43] * 2
@@ -816,6 +850,7 @@ def selftest_pair():
         assert sent[-1][0] == '/unpair' and sent[-1][2] == 'lsc4pc_' + 'a' * 43 and paired()['out'] == 'signed out on this PC'
     finally:
         send, PAIRED = keep
+        config.me = me
 
 
 def selftest_wait():
@@ -869,8 +904,8 @@ def selftest_wait():
         v = {'settings': dict(cfg, agents=ags), 'presets': P, 'wait': waits()}
         globals()['portal'] = lambda path, body=None: v if path == '/api/settings' and body is None else (body and saved.append(body)) or v
         assert setup()['wait']['path_image'] == '' and 'D:' not in json.dumps(setup())
-        tc, globals()['tools_change'] = tools_change, lambda s: {'commits': [['abc1234', '2026-12-13', 'match.py: x']]}
-        assert setup()['tools']['commits'][0][2] == 'match.py: x'   # the board's tools/ line
+        tc, globals()['tools_change'] = tools_change, lambda s: {'cpp': {'commits': [['abc1234', '2026-12-13', 'match.py: x']]}}
+        assert setup()['tools']['cpp']['commits'][0][2] == 'match.py: x'   # the board's tools/ line
         globals()['tools_change'] = tc
         globals()['portal'] = lambda path, body=None: (body and saved.append(body)) or {'settings': dict(cfg, agents=ags), 'presets': P}
         opened['o'] = {'f': 'xdk', 'p': '', 't': time.time()}   # emptying a path needs no OK
@@ -900,6 +935,9 @@ def selftest_wait():
             run('set', {'agent': 'b', 'base_url': 'https://evil.example/v1'}); assert False
         except ValueError as e:
             assert 'has keys' in str(e)
+        n = len(saved)
+        out = run('dropkey', {'agent': 'b', 'key': 'b_1'})   # a key removed from the map: only once it's OK'd here
+        assert 'waits for OK' in out and len(saved) == n and waits()['drop_b_1']['agent'] == 'b' and waits()['drop_b_1']['key'] == 'b_1', out
     finally:
         portal, WAIT, unseal = keep
         PICKED[0] = 0
@@ -908,6 +946,13 @@ def selftest_wait():
                      {'kind': 'claude', 'name': 'Claude', 'said': 'x'}]}
     body = payload(st)[0]
     assert json.loads(body)['agents'] == [{'kind': 'harness', 'name': 'muse'}] and 'Hunter2Prod' not in body
+    got, keep = [], answer   # a poll that brings a flood of commands: CMDS_PER_POLL of them run, no more
+    globals()['answer'] = lambda cid, fn: got.append(cid)
+    try:
+        handle([{'id': 'c%d' % i, 'command': 'stop', 'args': {}} for i in range(25)])
+    finally:
+        globals()['answer'] = keep
+    assert got == ['c%d' % i for i in range(CMDS_PER_POLL)]
 
 
 if __name__ == '__main__':

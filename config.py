@@ -7,7 +7,7 @@ state/ holds the fleet's own clones (state/cpp, state/rust), each worker's harne
 
   python -I config.py --selftest
 """
-import json, os, re, secrets, shutil, subprocess, sys
+import json, os, re, secrets, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/')
 STATE = HERE + '/state'
@@ -20,7 +20,7 @@ LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker aft
 DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
             'agents': [], 'report_to_map': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
-            'map_url': 'https://pvcpc.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
+            'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
 # (on for a new install, see load(); an older settings.json without it keeps it off)
 
 # What the settings page offers. connect: direct (OpenAI-format chat completions, key sent to base_url), litellm (a local
@@ -184,6 +184,9 @@ def litellm_config(a):
             'litellm_settings': {'drop_params': True}}
 
 
+LITELLM = 'litellm[proxy]==1.112.2'   # pinned: a new LiteLLM release runs here only once this line names it
+
+
 def proxy_argv(w, info):
     """How to start one worker's LiteLLM proxy; writes its config to state/<worker>/litellm.yaml, with an admin key made
     new for this start: any web page can reach 127.0.0.1, so a fixed key would let one spend the real key behind it."""
@@ -192,7 +195,7 @@ def proxy_argv(w, info):
     write(d + '/litellm.yaml', dict(info['litellm'], general_settings={'master_key': 'sk-' + secrets.token_urlsafe(32)}))
     model = info['litellm']['model_list'][0]['litellm_params']['model']
     extra = ['--with', 'botocore[crt]'] if model.startswith('bedrock/') else []
-    return (['uvx', '--from', 'litellm[proxy]', *extra, 'litellm', '--config', d + '/litellm.yaml', '--host', '127.0.0.1',
+    return (['uvx', '--from', LITELLM, *extra, 'litellm', '--config', d + '/litellm.yaml', '--host', '127.0.0.1',
              '--port', str(info['port'])], d, dict(os.environ, LSC4_KEY=info['key'], PYTHONUTF8='1', PYTHONIOENCODING='utf-8'))
 
 
@@ -248,9 +251,52 @@ def setup_repos(say=print):
     uid = subprocess.run(['gh', 'api', 'user', '-q', '.id'], capture_output=True, text=True, creationflags=NOWIN).stdout.strip()
     git('config', 'user.name', me(), cwd=WT)
     git('config', 'user.email', '%s+%s@users.noreply.github.com' % (uid, me()), cwd=WT)
-    if os.path.exists(xdk(s) + '/bin/win32/cl.exe'):   # SETUP.md: once per XDK copy, stops a kernel memory leak on Windows 11
+    tools_record()   # a new clone's tools/ is the one the fleet may run; a later change waits for an OK on this PC
+    if 'cpp' in tools_held():
+        say("the C++ repo's tools/ changed since you OK'd it: OK it on this PC's settings page, then Set up repos again")
+    elif os.path.exists(xdk(s) + '/bin/win32/cl.exe'):   # SETUP.md: once per XDK copy, stops a kernel memory leak on Windows 11
         subprocess.run([PY, '-I', WT + '/tools/xdk_asinvoker.py', xdk(s) + '/bin/win32/cl.exe'], capture_output=True, creationflags=NOWIN)
     say('repos ready')
+
+
+TOOLS_SEEN = STATE + '/tools_seen.json'   # each repo's tools/ the fleet may run: as first set up or started with, or OK'd since
+
+
+def tools_seen():
+    """{'cpp'|'rust': {'commit', 'tree', 'at'}} (an older file held the C++ repo's alone)."""
+    try:
+        s = json.load(open(TOOLS_SEEN, encoding='utf-8'))
+        return {'cpp': s} if 'tree' in s else s if isinstance(s, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def tools_tree(d, rev='origin/main'):
+    """The git id of tools/ at rev in the clone d ('' when there is none)."""
+    r = subprocess.run(['git', '-C', d, 'rev-parse', '--verify', '-q', rev + ':tools'], capture_output=True, text=True, creationflags=NOWIN)
+    return r.stdout.strip() if r.returncode == 0 else ''
+
+
+def tools_held():
+    """The repos ('cpp', 'rust') whose tools/ on main isn't the one this PC OK'd. The team can change those tools and the
+    fleet runs them here, so it claims, compiles and runs nothing of theirs until this PC's own settings page OKs it."""
+    s = tools_seen()
+    return [w for w, d in (('cpp', WT), ('rust', RN)) if (t := tools_tree(d)) and t != (s.get(w) or {}).get('tree')]
+
+
+def tools_record(trees=None):
+    """Records each repo's tools/ on main as one the fleet may run. With trees ({'cpp'|'rust': id}, what this PC's own
+    settings page showed and you OK'd there): those, if still the same. Without (Set up repos, Start fleet, which the map
+    can press too): only a repo with none recorded yet, so neither ever OKs a change."""
+    s = tools_seen()
+    for w, d in (('cpp', WT), ('rust', RN)):
+        t = tools_tree(d)
+        if trees is None and (w in s or not t) or trees is not None and w not in trees:
+            continue
+        if trees is not None and trees[w] != t:
+            raise ValueError("the %s repo's tools/ changed again since this page showed it: look again" % ('C++' if w == 'cpp' else 'Rust'))
+        s[w] = {'commit': git('rev-parse', 'origin/main', cwd=d).strip(), 'tree': t, 'at': int(time.time())}
+    write(TOOLS_SEEN, s)
 
 
 IMAGE_SIZE = 19922944   # the TU8 image.bin as the Rust repo's JOIN.md builds it (xeximage): 0x1300000 bytes, starting MZ
@@ -356,7 +402,8 @@ def selftest():
             '401: bad key [hidden] / [hidden] / [hidden]'
         assert scrub('int Sub_8211(Task* task) { return task->field_1c; }') == 'int Sub_8211(Task* task) { return task->field_1c; }'
         keep_state, STATE = STATE, d   # each proxy start makes its own admin key: never the old fixed sk-local
-        proxy_argv('ergo', ws['ergo']); k1 = proxy_key('ergo')
+        argv = proxy_argv('ergo', ws['ergo'])[0]; k1 = proxy_key('ergo')
+        assert argv[1:3] == ['--from', LITELLM] and re.fullmatch(r'litellm\[proxy\]==\d+(\.\d+)+', LITELLM)   # one LiteLLM release, never the newest
         proxy_argv('ergo', ws['ergo']); k2 = proxy_key('ergo')
         assert k1 != k2 and k1.startswith('sk-') and len(k1) > 40 and 'sk-local' not in json.dumps(ws['ergo']['litellm'])
         STATE = keep_state

@@ -15,9 +15,9 @@ It works with:
 - your Claude or ChatGPT subscription, through the `claude` or `codex` CLI;
 - a big model with a small daily allowance (OpenRouter's free models, say) as a helper: it claims nothing and gives
   each row your main agent misses one more try;
-- OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent, which can
-  run commands and edit files on your PC. The fleet runs it in an empty folder and tells it to use no tools, but
-  it isn't sandboxed.
+- OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent. The fleet runs
+  it in an empty folder with none of your OpenCode settings, plugins or MCP servers, and every tool denied but reading
+  that empty folder.
 
 ## The easy way: let your agent do it
 
@@ -59,11 +59,19 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 - **Only your PC can reach the page.** The portal only answers this PC (127.0.0.1), and only its own pages can change
   settings.
 - **The map gets only what it needs.** The PC pairs with a one-time code and gets its own token for the map; your `gh`
-  token never leaves the PC. A key typed on the map is locked to this PC's lock (its fingerprint shows on this page and
-  on the map, and the map's page refuses a changed one). A path, a new address, a repo that isn't the project's own,
-  or a command-line agent sent from the map waits for **OK, use it** on this page.
-- **The LiteLLM proxy gets a new random admin key each time it starts** (it was the fixed `sk-local` before).
+  token never leaves the PC, and a code from another GitHub account than this PC's is refused. A key typed on the map
+  is locked to this PC's lock: a browser trusts it only once you type its first 4 characters there, from this page. A
+  path, a new address, a repo that isn't the project's own, a command-line agent or removing a key, sent from the map,
+  waits for **OK, use it** on this page.
+- **The team's tools wait for your OK.** The fleet runs both repos' `tools/` on your PC. It records them the first
+  time you set up or start; when either changes on main, it claims and compiles nothing (and Dry-run refuses) until
+  you press **OK, run the new tools** on this page, which lists the new commits. The map can't OK it.
+- **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
+  holds only its sign-in (and not at all if its code-mode host is on), OpenCode with an empty config folder. A
+  committed source keeps only its first comment line.
+- **The LiteLLM proxy gets a new random admin key each time it starts** (it was the fixed `sk-local` before), and runs
+  one pinned LiteLLM release.
 - **It follows the project's rules.**
   - Commits use your GitHub noreply address, never your email.
   - The fleet never pushes to main, merges, or force-pushes.
-  - It keeps to 3 open C++ PRs per person.
+  - It keeps to 3 open C++ PRs per person; one draft doesn't count, a second does.
