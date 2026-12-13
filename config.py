@@ -246,6 +246,20 @@ def setup_repos(say=print):
     say('repos ready')
 
 
+IMAGE_SIZE = 19922944   # the TU8 image.bin as the Rust repo's JOIN.md builds it (xeximage): 0x1300000 bytes, starting MZ
+
+
+def is_image(p):
+    """The TU8 image, by size and first bytes. The map's board learns only this about a path, never whether it exists."""
+    try:
+        if os.path.isfile(p) and os.path.getsize(p) == IMAGE_SIZE:
+            with open(p, 'rb') as f:
+                return f.read(2) == b'MZ'
+    except (OSError, TypeError, ValueError):
+        pass
+    return False
+
+
 def check():
     """The setup checklist the settings page shows: [(item, ok, detail)]."""
     s, out = load(), []
@@ -267,7 +281,7 @@ def check():
     ok = os.path.exists(cl) and '14.00.6251' in open(cl, 'rb').read().decode('utf-16le', 'ignore')
     add('XDK compiler (cl 14.00.6251)', ok, cl, 'set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')
     img = s['image']
-    ok = bool(img) and os.path.exists(img) and open(img, 'rb').read(2) == b'MZ'
+    ok = bool(img) and is_image(img)
     add('Game image (TU8 image.bin)', ok, img, 'set the image.bin you built (Rust repo JOIN.md, "Build the TU8 image")')
     if out[3][1] and out[4][1] and out[5][1]:
         add('Test compile', *smoke(s))

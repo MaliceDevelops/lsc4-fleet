@@ -115,8 +115,25 @@ $('#mapwait').onclick = async e => {
   if (b) draw(await api('/api/map-wait', { agent: b.dataset.wait, ok: !!b.dataset.ok }).catch(() => V));
 };
 
+let signWas = '';
+function drawSign(m) {   // this PC's sign-in to the map: its own token, swapped once for gh's; signed out, it sends nothing
+  const k = JSON.stringify(m || {});
+  if (!m || k === signWas) return;
+  signWas = k;
+  $('#mapsign').innerHTML = m.out
+    ? `<span class="bad">This PC is signed out of the map (${esc(m.out)}).</span> <button data-sign="in">Sign this PC in</button>`
+    : `<span class="muted">${m.paired ? `This PC is signed in to the map${m.login ? ' as ' + esc(m.login) : ''} with its own token; gh's token stays here.`
+      : m.legacy ? "This PC signs in to the map with gh's token: the map's server is older." : 'This PC signs in to the map the first time it sends its board.'}</span>
+      ${m.paired || m.legacy ? '<button data-sign="out" title="Its token stops working on the map, and it sends nothing until you sign it in again">Sign this PC out</button>' : ''}`;
+}
+$('#mapsign').onclick = async e => {
+  const b = e.target.closest('button[data-sign]');
+  if (b) { b.disabled = true; drawLive(await api('/api/map-pc', { action: b.dataset.sign }).catch(() => V)); }
+};
+
 function drawLive(o) {
   drawWait(o.wait);
+  drawSign(o.map);
   V.running = o.running;
   V.jobs = o.jobs;
   const on = o.running.length > 0;

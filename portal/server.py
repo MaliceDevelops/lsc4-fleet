@@ -684,7 +684,8 @@ def settings_view():
         a['keys'] = [{'name': k, 'set': bool(ks.get(k))} for k in a.get('keys', [])]
     names = {a['name'] for a in s['agents']}
     return {'settings': s, 'presets': config.PRESETS, 'me': me, 'jobs': JOBS, 'running': fleet_running(),
-            'wait': {k: x for k, x in report.waits().items() if k in names or k in ('cpp_repo', 'rust_repo')}}   # the map's asks: OK them here
+            'wait': {k: x for k, x in report.waits().items() if k in names or k in ('cpp_repo', 'rust_repo')},   # the map's asks: OK them here
+            'map': report.map_state()}   # this PC's sign-in to the map (never its token)
 
 
 RUNNING = [0, []]   # when read, what: the settings page polls every 2 s, PowerShell takes about one
@@ -890,6 +891,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                         raise ValueError('%s has keys now: change its address in its card here' % name)
                     save_settings({'agents': [dict(a, base_url=x['base_url']) if a['name'] == name else a for a in s['agents']]})
                 report.waits(w)
+                return self.send_json(settings_view())
+            if path == '/api/map-pc':   # "Sign this PC out" / "Sign this PC in" on this page
+                if body.get('action') not in ('out', 'in'):
+                    raise ValueError('out or in')
+                (report.sign_out if body['action'] == 'out' else report.sign_in)()
                 return self.send_json(settings_view())
             if path == '/api/test-alert':   # what the page's Test alerts plays, raised here: a toast on this PC, then every open page
                 alert('merged', 'cpp', 'Test: this is how a merged PR looks', 0)

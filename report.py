@@ -171,16 +171,16 @@ dest = lambda a: ' '.join(str(a.get(k) or '') for k in ('connect', 'base_url', '
 
 
 def found(k, p):
-    """A path as the board may show it: unset, found, wrong (there, but not what it should be) or missing."""
+    """A path as the board may show it: unset, found (what the field needs: a folder holding bin/win32/cl.exe, or a file
+    the TU8 image's size that starts MZ), or wrong. Never whether anything else is there: the map can ask about any path."""
     if not p:
         return 'unset'
-    if k == 'xdk':
-        return 'found' if os.path.isfile(p.rstrip('/') + '/bin/win32/cl.exe') else 'wrong' if os.path.isdir(p) else 'missing'
     try:
-        with open(p, 'rb') as f:
-            return 'found' if f.read(2) == b'MZ' else 'wrong'
+        if k == 'xdk':
+            return 'found' if os.path.isfile(p.rstrip('/\\') + '/bin/win32/cl.exe') else 'wrong'
+        return 'found' if config.is_image(p) else 'wrong'
     except OSError:
-        return 'missing'
+        return 'wrong'
 
 
 def setup():
@@ -200,21 +200,83 @@ def setup():
 TOKEN = [0.0, '']
 
 
-def call(path, body=None):
-    """The mailbox, with this PC's gh token (read again every 10 minutes, or after the mailbox turns it down)."""
+PAIRED = config.STATE + '/map_pc.json'   # this PC's own mailbox token (from /pair), or why it is signed out of the map
+
+
+def paired(new=None):
+    """{token, login} once paired, {out: why} once signed out, {legacy: when} while the mailbox has no /pair; with new,
+    saves that. The token is this PC's alone: it is never shown, posted or logged."""
+    if new is not None:
+        return config.write(PAIRED, new)
+    try:
+        p = json.load(open(PAIRED, encoding='utf-8'))
+        return p if isinstance(p, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def gh_token():
+    """gh's token, read again every 10 minutes (or after the mailbox turned it down): only for /pair, and LEGACY."""
     if time.time() - TOKEN[0] > 600 or not TOKEN[1]:
         TOKEN[:] = [time.time(), subprocess.run(['gh', 'auth', 'token'], capture_output=True, text=True, creationflags=config.NOWIN).stdout.strip()]
     if not TOKEN[1]:
         raise RuntimeError('gh is not signed in: run  gh auth login')
+    return TOKEN[1]
+
+
+def send(path, body, tok):
     req = urllib.request.Request(URL + path, data=None if body is None else body.encode(), method='GET' if body is None else 'POST',
-                                 headers={'Authorization': 'Bearer ' + TOKEN[1], 'Content-Type': 'application/json', 'User-Agent': 'lsc4-fleet'})
+                                 headers={'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json', 'User-Agent': 'lsc4-fleet'})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def call(path, body=None):
+    """The mailbox, with this PC's own token. The first call swaps the gh token for it (/pair): the one time the gh token
+    goes to the mailbox. LEGACY: a mailbox without /pair (404) still takes the gh token, and /pair is tried again daily."""
+    p = paired()
+    if p.get('out'):
+        raise RuntimeError('this PC is signed out of the map (%s): sign it in again on its settings page' % p['out'])
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.load(r)
+        if not p.get('token') and time.time() - p.get('legacy', 0) > 86400:
+            try:
+                r = send('/pair', '{}', gh_token())
+                p = {'token': r['token'], 'login': r['login'], 'at': int(time.time())}
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                p = {'legacy': int(time.time())}
+            paired(p)
+        return send(path, body, p.get('token') or gh_token())
     except urllib.error.HTTPError as e:
+        said = e.read()[:300].decode(errors='replace')
+        if e.code == 401 and p.get('token') and '"out":true' in said.replace(' ', ''):   # "Sign out all my PCs" on the board
+            paired({'out': 'signed out from the map', 'at': int(time.time())})
         if e.code in (401, 403):
             TOKEN[0] = 0
-        raise RuntimeError('the mailbox said %s: %s' % (e.code, e.read()[:200].decode(errors='replace'))) from None
+        raise RuntimeError('the mailbox said %s: %s' % (e.code, said[:200])) from None
+
+
+def sign_out():
+    """"Sign this PC out" on its settings page: its token stops working, and it sends nothing until signed in again."""
+    p = paired()
+    if p.get('token'):
+        try:
+            send('/unpair', '{}', p['token'])
+        except (OSError, ValueError):
+            pass   # the mark below keeps it out either way; "Sign out all my PCs" on the board ends the token too
+    paired({'out': 'signed out on this PC', 'at': int(time.time())})
+
+
+def sign_in():
+    """"Sign this PC in" on its settings page: the next ask pairs it again."""
+    paired({})
+
+
+def map_state():
+    """What the settings page shows of this PC's map sign-in (never the token)."""
+    p = paired()
+    return {'login': p.get('login'), 'paired': bool(p.get('token')), 'out': p.get('out'), 'legacy': bool(p.get('legacy'))}
 
 
 def post(body):
@@ -245,7 +307,7 @@ NEED = {'restart': {'agent'}, 'set': {'agent'}, 'add': {'preset'}, 'remove': {'a
         'dropkey': {'agent', 'key'}, 'job': {'kind'}, 'path': {'kid', 'ct'}, 'browse': {'field', 'pub'}}
 LABEL = {'xdk': 'XDK folder', 'image': 'Game image'}
 JOB = {'check': 'Check setup', 'setup': 'Set up repos', 'test': 'Test', 'dryrun': 'Dry-run claim'}
-SAID = {'found': 'found', 'missing': 'not found', 'wrong': 'there, but not right (see Setup check)', 'unset': 'not set'}
+SAID = {'found': 'found', 'wrong': 'not the right thing (see Setup check)', 'unset': 'not set'}
 USED = {}   # the locked keys and paths already opened here, by digest: each is taken once
 WAIT = config.STATE + '/map_wait.json'   # web addresses and repos the map asked for, waiting for an OK on this PC's settings page
 HOME = re.compile(r'https?://(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?(/[\w.~/-]*)?')   # this PC itself: no @, ? or #
@@ -462,6 +524,8 @@ def tick():
     as often as the board's state says (LAST['next']), and runs what it is handed."""
     if not config.load().get('report_to_map'):
         return 'off'
+    if paired().get('out'):
+        return 'signed out of the map: sign this PC in again on its settings page'
     t, nx = time.time(), LAST['next']
     if t - LAST['ask'] < nx - 1:
         return 'waiting'
@@ -552,7 +616,71 @@ def selftest():
         except ValueError:
             pass
     selftest_wait()
+    selftest_found()
+    selftest_pair()
     print('report selftest ok')
+
+
+def selftest_found():
+    """The board learns only whether a path is what its field needs: never whether anything else exists."""
+    import tempfile
+    d = tempfile.mkdtemp()
+    os.makedirs(d + '/xdk/bin/win32')
+    open(d + '/xdk/bin/win32/cl.exe', 'wb').close()
+    with open(d + '/image.bin', 'wb') as f:
+        f.write(b'MZ'); f.truncate(config.IMAGE_SIZE)
+    with open(d + '/short.bin', 'wb') as f:
+        f.write(b'MZ' + b'0' * 100)
+    assert found('xdk', d + '/xdk') == found('xdk', d + '/xdk/') == found('image', d + '/image.bin') == 'found'
+    assert found('xdk', '') == found('image', '') == 'unset'
+    for k, q in (('xdk', d), ('xdk', d + '/none'), ('xdk', d + '/image.bin'), ('image', d + '/short.bin'), ('image', d + '/none'),
+                 ('image', d), ('image', d + '/xdk/bin/win32/cl.exe')):
+        assert found(k, q) == 'wrong', (k, q)   # there or not: the same answer
+
+
+def selftest_pair():
+    """The gh token goes to the mailbox once (/pair); after that only this PC's own token; signed out, nothing."""
+    global send, PAIRED, gh_token
+    import tempfile, io
+    keep, sent = (send, PAIRED, gh_token), []
+    PAIRED, gh_token = tempfile.mkdtemp() + '/pc.json', lambda: 'gh_secret'
+    def fake(path, body, tok):
+        sent.append((path, tok))
+        if path == '/pair':
+            return {'token': 'lsc4pc_' + 'a' * 43, 'login': 'alice'}
+        if tok == 'lsc4pc_dead':
+            raise urllib.error.HTTPError(URL + path, 401, 'out', {}, io.BytesIO(b'{"error":"signed out","out":true}'))
+        return {'login': 'alice', 'cmds': [], 'next': 30}
+    send = fake
+    try:
+        call('/pending'); call('/pending'); call('/report', '{}')
+        assert [t for _, t in sent] == ['gh_secret'] + ['lsc4pc_' + 'a' * 43] * 3 and sent[0][0] == '/pair', sent
+        assert map_state() == {'login': 'alice', 'paired': True, 'out': None, 'legacy': False}
+        paired({'token': 'lsc4pc_dead', 'login': 'alice'})   # "Sign out all my PCs" on the board
+        try:
+            call('/pending'); assert False
+        except RuntimeError:
+            pass
+        assert paired()['out'] == 'signed out from the map' and not paired().get('token')
+        n = len(sent)
+        try:
+            call('/pending'); assert False
+        except RuntimeError as e:
+            assert 'signed out' in str(e) and len(sent) == n   # signed out: nothing is sent at all
+        sign_in(); call('/pending')
+        assert sent[n][0] == '/pair' and paired()['token']
+        sign_out()
+        assert sent[-1] == ('/unpair', 'lsc4pc_' + 'a' * 43) and paired()['out'] == 'signed out on this PC'
+        def old(path, body, tok):   # LEGACY: a mailbox with no /pair still takes the gh token, and is asked again daily
+            sent.append((path, tok))
+            if path == '/pair':
+                raise urllib.error.HTTPError(URL + path, 404, 'nf', {}, io.BytesIO(b'{}'))
+            return {'login': 'alice'}
+        send = old
+        sign_in(); call('/pending'); call('/pending')
+        assert sent[-3:] == [('/pair', 'gh_secret'), ('/pending', 'gh_secret'), ('/pending', 'gh_secret')] and paired()['legacy']
+    finally:
+        send, PAIRED, gh_token = keep
 
 
 def selftest_wait():
