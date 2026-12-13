@@ -43,6 +43,10 @@ def payload(state, setup=None):
     for R in (s.get('prs') or {}).values():   # open PRs and the 14 newest others: what the portal itself shows
         done = sorted((p for p in R['prs'] if p['state'] != 'OPEN'), key=lambda p: p.get('mergedAt') or p.get('closedAt') or '', reverse=True)
         R['prs'] = [p for p in R['prs'] if p['state'] == 'OPEN'] + done[:14]
+    for a in s.get('agents') or []:   # 6 Muse keys x 24 jobs came to 88 KB, past MAX: every row stays, with its last 3 compiles
+        for k in ('active', 'recent'):
+            if a.get(k):
+                a[k] = [dict(r, compiles=(r.get('compiles') or [])[-3:]) for r in a[k]]
     return config.scrub(json.dumps(clean(s), separators=(',', ':'), default=str))
 
 
@@ -170,6 +174,9 @@ def selftest():
     got = json.loads(payload(st))
     assert got['near'] == st['near'] and got['mycpp'] == st['mycpp'] and got['alerts'][0]['title'] == 'ran [path]', got
     assert len(got['prs']['cpp']['prs']) == 14 and 'feed' not in got, got
+    row = lambda: {'addr': '82000000', 'compiles': [[i, 0, 9, 'compile', 0] for i in range(16)]}
+    got = json.loads(payload({'agents': [{'name': 'muse', 'active': [row()] * 24, 'recent': [row()] * 10}]}))['agents'][0]
+    assert len(got['active']) == 24 and len(got['recent']) == 10 and [c[0] for c in got['active'][0]['compiles']] == [13, 14, 15], got
     assert check('set', {'agent': 'claude', 'jobs': 3, 'enabled': False, 'model': 'gpt-6-luna'})
     for cmd, args in (('rm', {}), ('start', {'x': 1}), ('set', {'agent': 'Claude', 'jobs': 1}), ('set', {'agent': 'a', 'jobs': 0}),
                       ('set', {'agent': 'a', 'jobs': True}), ('set', {'agent': 'a', 'model': 'x; rm -rf'}), ('restart', {}), ('stop', [])):
