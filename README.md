@@ -31,10 +31,14 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 
 0. Keep this folder under your own profile, for example `C:\Users\<you>\lsc4-fleet`. On another drive's root, or in
    `C:\ProgramData`, other accounts on this PC can usually change it, and with it what the fleet runs and your keys.
-   The settings page says so if they can, with the fix, and Start waits until you fix it or OK it once there.
-1. Double-click `start.cmd`. It installs what Python needs and opens the settings page,
+   The settings page says so if they can (this folder, `state/`, `settings.json`, `keys.json`, the clones' tools and
+   Python itself), with the fix, and Start, Test, Dry-run and Check setup wait until you fix it or OK it once there.
+   The OK is for the list the page showed: a new folder or account that can write here asks again.
+1. Double-click `start.cmd`. It installs what Python needs (each file checked against `requirements.txt`'s hashes) and
+   opens the settings page,
    http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start and
-   answers only calls that carry it, so other programs and other users of this PC can't drive it.
+   answers only calls that carry it, so other programs and other users of this PC can't drive it. If something else
+   holds the port and can't prove it's this app's page, start.cmd stops and opens nothing.
    With **Show my board on the LSC4 map** on, pair this PC once: sign in on the map's Fleet tab, press **Pair a PC**,
    and type the code it shows on this page. After that start.cmd opens the map's Fleet tab, and every step below works
    the same from the map. The local page stays as the fallback.
@@ -51,7 +55,8 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 - **Your own** XDK compiler (cl 14.00.6251): the C++ repo's `SETUP.md`.
 - **Your own** TU8 `image.bin`, built from your own disc: the Rust repo's `JOIN.md`, "Build the TU8 image".
 - **Your own** API keys or subscriptions, never anyone else's: every claim and PR is made as you.
-- uv, only for Claude API keys or Bedrock (`winget install astral-sh.uv`).
+- uv, only for Claude API keys or Bedrock (`winget install astral-sh.uv`). Start fleet uses it once to install the one
+  pinned LiteLLM release from `litellm-requirements.txt`, every file checked by its hash.
 
 ## Safe by design
 
@@ -67,24 +72,30 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   token never leaves the PC, and a code from another GitHub account than this PC's is refused. Once a PC of yours is
   paired, another one pairing as you gets nothing until you OK it on this page, which shows that PC's lock to compare
   with its own page; while 3 wait, a 4th is refused rather than one dropped. A key typed on the map is locked to
-  this PC's lock: a browser trusts it only once you type all 20 of its characters there, from this page. A path, a new
-  address, a repo that isn't the project's own, a LiteLLM route (its LiteLLM model, or its model id once it goes
-  through LiteLLM), a command-line agent or removing a key, sent from the map, waits for **OK, use it** on this page; the OK is for what the page showed, and refused if the map changed it
-  since. The PC runs at most 30 of the map's commands in 10 minutes.
+  this PC's lock: a browser trusts it only once you type all 20 of its characters there, from this page, and the map
+  takes the PC's board only with the lock it paired with. A path, a new address, a repo that isn't the project's own,
+  a new portal port, a LiteLLM route (its LiteLLM model, or its model id once it goes through LiteLLM), a command-line
+  agent, a new key, a new model for an agent that has keys, or removing a key, sent from the map, waits for
+  **OK, use it** on this page, which shows the agent and model; the OK is for what the page showed, and refused if the
+  map changed it since. The PC runs at most 30 of the map's commands in 10 minutes.
 - **The team's tools wait for your OK.** The fleet runs both repos' `tools/` on your PC and tells the AI what
   `HOW-TO-MATCH.md` says. It records them the first time you set up or start; when either changes on main, it claims
   and compiles nothing (and Dry-run and Check setup's test compile refuse) until you press **OK, run the new tools** on
   this page, which lists the new commits. The map can't OK it. A `matches.csv` row whose compiler flags aren't
   `/O1`, `/O2` or `/O2 /GR` waits for the same OK, even the first time: `match.py` puts a row's flags on `cl`'s command
-  line, where they could write files anywhere. A repo source the AI's code includes may include only
-  what the AI's own code may, so no file from outside the repo reaches the compiler's errors, and each try compiles
+  line, where they could write files anywhere. The page shows every such row whole, as the file has it. A row that
+  names a file or reads one (`@`, `/F...`, `/I`, `/FI` and the like), a file whose header isn't exactly
+  `address,symbol,flags`, or a row with extra fields can't be OK'd at all: the team has to fix it. A repo source the
+  AI's code includes may include only what the AI's own code may, and neither may use `#pragma`, `__pragma`, `_Pragma`
+  or `##`, even split across lines, so no file from outside the repo reaches the compiler's errors; each try compiles
   alone in a fresh, empty folder that's deleted afterwards.
 - **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
   holds only its sign-in (and not at all if its code-mode host is on), OpenCode with an empty config folder. A
   committed source keeps only its first comment line, and a PR's "what changed" lines can't open links or mentions. A model name is passed as `--model=NAME`, never as a switch, and
   what a model or the map chose shows up in PRs and claims without @mentions, #numbers or links.
 - **The LiteLLM proxy gets a new random admin key each time it starts** (it was the fixed `sk-local` before), and runs
-  one pinned LiteLLM release.
+  one pinned LiteLLM release from its own folder, installed only from files whose hashes match
+  `litellm-requirements.txt`.
 - **It follows the project's rules.**
   - Commits use your GitHub noreply address, never your email.
   - The fleet never pushes to main, merges, or force-pushes.

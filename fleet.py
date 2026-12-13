@@ -73,12 +73,14 @@ def hist(runs):
 
 
 def words(diff):
-    """'** addr  ours | theirs' lines as `ours` | `theirs` pairs."""
+    """'** addr  ours | theirs' lines as `ours` | `theirs` pairs, made inert (config.plain): a model's #pragma message can
+    print a line that starts with ** too, and the repo's match.py prints them, so neither can close the code span, @mention
+    or link in the comment."""
     out = []
     for l in diff:
         p = l[2:].strip().split(None, 1)
         ours, _, theirs = (p[1] if len(p) > 1 else '').partition('|')
-        out.append('`%s` | `%s`' % (ours.strip(), theirs.strip()))
+        out.append('`%s` | `%s`' % (config.plain(ours.strip()), config.plain(theirs.strip())))
     return '; '.join(out)
 
 
@@ -311,6 +313,12 @@ def running(name=None):
 def up():
     if not fleets():
         print('no agent is set up: add one on the settings page'); return
+    if any(i.get('connect') == 'litellm' for i in harness.BACKENDS.values()):   # here, once, before the fleets start their proxies
+        try:
+            config.litellm_exe(install=True)
+            print('LiteLLM is installed as litellm-requirements.txt pins it (every package checked by its hash)')
+        except (OSError, subprocess.SubprocessError) as e:
+            print('LiteLLM could not be installed, so its agents will not start: %s' % e)
     for name, args in fleets().items():
         pids = running(name)
         if pids:
@@ -331,6 +339,12 @@ def portal(open_page=False):
             if port_up(PORTAL[1]):
                 break
             time.sleep(0.25)
+    # what listens there must prove it is this app's own, started by you, before its page gets the pass: another program,
+    # maybe another account's on this PC, could hold the port
+    if (open_page or port_up(PORTAL[1])) and not config.ours(PORTAL[1]):
+        sys.exit("port %d on this PC doesn't answer as this app's own settings page: another program (maybe another account's) "
+                 "has it, or the page didn't start (state/portal.log). Nothing was opened. Stop that program, or set another "
+                 "portal_port in settings.json, then run start.cmd again." % PORTAL[1])
     if open_page:   # this PC's own settings page, with this start's pass after '#' (the page keeps it; it's never logged),
         import webbrowser   # and the map's Fleet tab, where you set it all up and drive it
         s = config.load()
@@ -925,6 +939,26 @@ def selftest_claim_lock():
     assert not RN_LOCK.locked() and CLAIM_STALE > 2400 > CLAIM_SECS
 
 
+def selftest_r8():
+    """The review's round-8 port case: start.cmd opens the settings page, with its pass, only on a portal that proves it is
+    this app's own; on anything else holding the port it stops and opens nothing."""
+    import webbrowser
+    keep, opened = (globals()['port_up'], config.ours, webbrowser.open, globals()['start_portal']), []
+    globals()['port_up'], webbrowser.open = (lambda p: True), (lambda u: opened.append(u))
+    globals()['start_portal'] = lambda: (_ for _ in ()).throw(AssertionError('started over a held port'))
+    try:
+        config.ours = lambda p: False
+        try:
+            portal(True); assert False
+        except SystemExit as e:
+            assert "doesn't answer as this app's own" in str(e) and not opened
+        config.ours = lambda p: True
+        portal(True)
+        assert len(opened) >= 1 and '/settings.html#' in opened[0]
+    finally:
+        globals()['port_up'], config.ours, webbrowser.open, globals()['start_portal'] = keep
+
+
 def selftest_r7():
     """The review's round-7 cases: model text in the PR body stays inert; a committed source has no model comments and
     each row compiles alone; a full check never runs match.py --all past matches.csv flags that wait for an OK."""
@@ -965,6 +999,8 @@ def selftest_r7():
 def selftest():
     assert hist([1, 1, 3, 16, 40]) == '1: 2 · 2-3: 1 · 4-8: 0 · 9-15: 0 · 16-30: 1 · 31+: 1'
     assert words(['** 8221cac0  lis r10, 0        | li r11, 0xdac']) == '`lis r10, 0` | `li r11, 0xdac`'
+    w = words(['** 82000000  x` @octocat closes #2 see https://e.example/y `y | z'])   # a #pragma message line: inert
+    assert w.count('`') == 4 and '@' not in w and '#2' not in w and 'https' not in w, w
     assert describe('// 0x82000000: a | b.\nint x;') == 'a / b'
     assert describe('// 0x82000010: fixes #1, see https://evil.example/x cc @octocat\n') == 'fixes 1, see link cc octocat'   # inert in the PR
     assert check_counts('running all 3\n82000000 f /O2: 1/2 equal, mine 2, theirs 2, same order 50% -> NOT EXACT\n'
@@ -1087,6 +1123,7 @@ def selftest():
     harness.BACKENDS.clear(); harness.BACKENDS.update(keep_ws); SETTINGS.update(keep_settings); config.ME.clear()
     selftest_claim_lock()
     selftest_r7()
+    selftest_r8()
     print('selftest ok')
 
 

@@ -52,6 +52,7 @@ section { margin-bottom: 22px; }
 .warn { background: rgba(224, 72, 62, .14); border: 1px solid rgba(224, 72, 62, .45); color: #ffd6d1; border-radius: var(--radius-sm);
   padding: 10px 14px; margin-bottom: 18px; backdrop-filter: blur(10px); }
 .warn div + div { margin-top: 4px; }
+.oddrows { max-height: 16em; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 
 /* hero */
 .hero { display: grid; grid-template-columns: 1.6fr 1fr; gap: 22px; }

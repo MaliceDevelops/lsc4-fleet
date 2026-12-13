@@ -41,7 +41,7 @@ URL = os.environ.get('LSC4_SIGNIN') or 'https://lsc4-signin.billy-60b.workers.de
 KEEP = ('me', 'at', 'err', 'now', 'agents', 'fleet', 'usage', 'prs', 'alerts', 'near', 'mycpp', 'setup')
 MAX = 65536   # the mailbox's cap
 DROP = {'cwd'}   # a Codex thread's working folder
-PATH = re.compile(r'(?<![\w/.:])(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|mnt|tmp|[A-Za-z])/)[^"\'<>|\r\n]*')   # to the end: a path may hold spaces
+PATH = re.compile(r'(?:(?<![\w/.])(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|mnt|tmp|[A-Za-z])/)|(?i:\bfile:/))[^"\'<>|\r\n]*')   # to the end: a path may hold spaces
 PORT = None   # the port this portal runs on (server.py sets it); else settings.json's
 
 
@@ -67,8 +67,10 @@ def payload(state, setup=None):
 
 
 def portal(path, body=None):
-    """This PC's portal API, as its own pages call it."""
+    """This PC's portal API, as its own pages call it: only once it proved it is this app's own (config.ours)."""
     port = PORT or int(config.load()['portal_port'])
+    if not config.ours(port):
+        raise RuntimeError("what answers on port %d isn't this app's own settings page (or nothing does): nothing sent" % port)
     req = urllib.request.Request('http://127.0.0.1:%d%s' % (port, path), headers={'X-Portal': '1', 'X-Portal-Token': config.portal_token(port),
                                  'Content-Type': 'application/json'}, data=None if body is None else json.dumps(body).encode())
     try:
@@ -181,6 +183,7 @@ def unseal(k, ct):
 CONNECTS = ('direct', 'litellm', 'claude-cli', 'codex-cli', 'opencode-cli')
 FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'max_tokens', 'jobs', 'batch', 'enabled', 'helps')
 route = lambda a: str(a.get('litellm_model') or a.get('api_model') or '') if a.get('connect') == 'litellm' else ''   # as config.litellm_config
+model = lambda a: route(a) or str(a.get('api_model') or '')   # the model a key is used with
 dest = lambda a: ' '.join(str(x or '') for x in (a.get('connect'), a.get('base_url'), route(a) or a.get('litellm_model')))   # where its keys go
 
 
@@ -208,9 +211,12 @@ def setup():
             'files': {k: found(k, s.get(k)) for k in ('xdk', 'image')},
             'repos': {k: s.get(k) for k in ('cpp_repo', 'rust_repo', 'portal_port', 'max_prs')},
             'jobs': v.get('jobs') or {}, 'running': v.get('running') or [], 'draining': os.path.exists(config.STATE + '/fleet.stop'),
-            'pub': public(), 'browse': os.name == 'nt', 'tools': tools_change(s),
+            'pub': public(), 'browse': os.name == 'nt',   # the board gets how many matches.csv rows, not the rows
+            'tools': {w: dict({k: x[k] for k in x if k not in ('odd', 'never')}, odd_n=len(x['odd']), never_n=len(x['never']))
+                      for w, x in tools_change(s).items()},
             # the map's asks waiting for an OK here; a path only as "waiting", never the path
-            'wait': {k: '' if k.startswith('path_') else x.get('base_url') or x.get('value') or x.get('connect') or x.get('label') or ''
+            'wait': {k: '' if k.startswith('path_') else x.get('base_url') or x.get('value') or x.get('connect') or x.get('label')
+                     or x.get('api_model') or x.get('agent') or ''   # (a key from the map: only which agent's)
                      for k, x in (v.get('wait') or {}).items()}}
 
 
@@ -240,10 +246,12 @@ def tools_change(s):
             except (KeyError, OSError, RuntimeError):
                 new = []
             TOOLS[key] = [l.split('\t', 2) for l in new if l.count('\t') == 2]
-        odd = config.ODD_AT.get((d, 'origin/main')) or [] if ' odd-' in t and not was.get('tree', '').endswith(t[t.index(' odd-'):]) else []
+        rows, oid = config.ODD_AT.get((d, 'origin/main')) or {'odd': [], 'never': []}, [x for x in t.split() if x.startswith('odd-')]
         out[w] = {'repo': s.get(k), 'tree': t, 'since': was.get('at', 0), 'commits': TOOLS[key],
-                  'odd': [config.plain(o)[:80] for o in odd[:10]], 'odd_n': len(odd),   # matches.csv rows with other flags
-                  'flags_only': bool(was) and t.split(' odd-')[0] == was.get('tree', '').split(' odd-')[0]}   # tools/ and guide as OK'd
+                  # matches.csv rows with other flags, all of them as they are (the OK is for exactly these), unless OK'd
+                  # already; and rows no OK can pass
+                  'odd': rows['odd'] if oid and oid[0] not in was.get('tree', '').split() else [], 'never': rows['never'],
+                  'flags_only': bool(was) and t.split()[:2] == was.get('tree', '').split()[:2]}   # tools/ and guide as OK'd
     return out
 
 
@@ -446,6 +454,11 @@ def waits(new=None):
 PICKING = threading.Lock()   # one picker on screen at a time
 
 
+def shown(x):
+    """An ask as the settings page gets it: a key's locked text stays here."""
+    return {k: v for k, v in x.items() if k != 'ct'}
+
+
 def fresh(o, ct):
     """A locked message is taken once, and only within 15 minutes of being locked."""
     h = hashlib.sha256(''.join(ct).encode()).hexdigest()
@@ -554,16 +567,17 @@ def run(cmd, a):
         # the fleet runs the C++ repo's tools (tools/match.py) and the Rust repo's on this PC: from the map, only the
         # project's own repos go through; any other waits for an OK on this PC's settings page
         s, held = v['settings'], {}
-        for k in ('cpp_repo', 'rust_repo'):
-            if k in a and a[k] not in (s.get(k), config.DEFAULTS[k]):
+        for k in ('cpp_repo', 'rust_repo', 'portal_port'):   # the port: start.cmd opens this PC's page, with its pass, there
+            if k in a and a[k] not in (s.get(k), config.DEFAULTS[k] if k != 'portal_port' else s.get(k)):
                 held[k] = a.pop(k)
         w = waits()
-        waits(dict({k: x for k, x in w.items() if k not in ('cpp_repo', 'rust_repo') or k not in a}, **{k: {'value': x, 'at': int(time.time())} for k, x in held.items()}))
+        waits(dict({k: x for k, x in w.items() if k not in ('cpp_repo', 'rust_repo', 'portal_port') or k not in a},
+                   **{k: {'value': x, 'at': int(time.time())} for k, x in held.items()}))
         if a:
             s = portal('/api/settings', a)['settings']
         return ('saved. ' + '; '.join('%s: %s' % (k, s.get(k)) for k in a) + '.' if a else '') + \
             ''.join(' %s %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (k, x, PORT or 8787) for k, x in held.items()) + \
-            (' The new port takes effect when the portal restarts (start.cmd).' if 'portal_port' in a else '')
+            (' The new port takes effect when the portal restarts (start.cmd).' if 'portal_port' in held else '')
     if cmd == 'path':
         o = unseal(a['kid'], a['ct'])
         if not isinstance(o, dict) or o.get('f') not in LABEL or not isinstance(o.get('p'), str) or not LOCAL.match(o['p'].strip().strip('"')):
@@ -593,15 +607,17 @@ def run(cmd, a):
             raise ValueError("a key from the map can't be env:NAME: paste the key itself (env:NAME works on this PC's own page)")
         if o.get('to') != dest(ag):
             raise ValueError("%s's address changed since you typed the key: type it again" % ag['name'])
-        fresh(o, a['ct'])
-        portal('/api/key', {'agent': ag['name'], 'value': o['key']})
-        return 'saved a key for %s (key %d). It stays in keys.json on this PC and is never shown again.' % (ag['name'], len(ag.get('keys', [])) + 1)
+        fresh(o, a['ct'])   # still locked: this PC's settings page opens and saves it on your OK, for this agent, model and address
+        waits(dict(waits(), **{'addkey_' + hashlib.sha256(''.join(a['ct']).encode()).hexdigest()[:12]: {
+            'agent': ag['name'], 'model': model(ag), 'to': o['to'], 'kid': a['kid'], 'ct': a['ct'], 'at': int(time.time())}}))
+        return ('a new key for %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks. Once OK\'d it stays in '
+                'keys.json on this PC and is never shown again.' % (ag['name'], PORT or 8787))
     if cmd == 'dropkey':   # a key removed is gone for good: done only once you OK it on this PC
         if a['key'] not in [k['name'] for k in ag.get('keys', [])]:
             raise ValueError('%s has no key %s' % (ag['name'], a['key']))
         waits(dict(waits(), **{'drop_' + a['key']: {'agent': ag['name'], 'key': a['key'], 'at': int(time.time())}}))
         return "removing %s from %s waits for OK on this PC's own settings page" % (a['key'], ag['name'])
-    new, held_cli, held_lm = [dict(x) for x in ags], None, None   # add, remove, set: the agents, saved as the settings page saves them
+    new, held_cli, held_lm, held_model = [dict(x) for x in ags], None, None, None   # add, remove, set: the agents, saved as the settings page saves them
     if cmd == 'add':
         p = v['presets'].get(a['preset'])
         if not p:
@@ -627,12 +643,16 @@ def run(cmd, a):
         lm = ch.get('connect', ag.get('connect')) == 'litellm'
         held_lm = {k: ch.pop(k) for k in ('connect', 'litellm_model', 'api_model') if k in ch and not ag.get('keys') and
                    (k == 'litellm_model' or lm and (k == 'api_model' or ag.get('connect') != 'litellm'))} or None
+        # an agent with keys: a new model spends them on another model, so it waits for an OK here too (one that would
+        # send them elsewhere stays in ch: guard refuses it)
+        held_model = ch.pop('api_model') if ag.get('keys') and 'api_model' in ch and dest(dict(ag, api_model=ch['api_model'])) == dest(ag) else None
         b = next(x for x in new if x['name'] == ag['name'])
         b.update(ch)
         lm_to = held_lm and route(dict(b, **held_lm))
         out = 'saved %s: %s. It takes effect when %s restarts.' % (ag['name'], ', '.join('%s %s -> %s' % (k, ag.get(k, '') if ag.get(k, '') != '' else '(empty)',
-              x if x != '' else '(empty)') for k, x in ch.items()) or ('nothing else changed' if held or held_cli or held_lm else 'nothing changed'), b['name'])
-        for what, x in (('address', held), ('connection', held_cli), ('LiteLLM route', held_lm and (lm_to or '(none)'))):
+              x if x != '' else '(empty)') for k, x in ch.items()) or ('nothing else changed' if held or held_cli or held_lm or held_model is not None
+                                                                       else 'nothing changed'), b['name'])
+        for what, x in (('address', held), ('connection', held_cli), ('LiteLLM route', held_lm and (lm_to or '(none)')), ('model', held_model)):
             if x is not None:
                 out += ' Its new %s %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (what, x, PORT or 8787)
     guard(ags, new)
@@ -645,12 +665,15 @@ def run(cmd, a):
             w.pop('cli_' + ag['name'], None)
         if {'litellm_model', 'api_model', 'connect', 'name'} & set(a):
             w.pop('lm_' + ag['name'], None)
+            w.pop('model_' + ag['name'], None)
         if held:
             w[b['name']] = {'base_url': held, 'at': int(time.time())}
         if held_cli:
             w['cli_' + b['name']] = {'connect': held_cli, 'at': int(time.time())}
         if held_lm:   # with the route it gives, which the OK must still give
             w['lm_' + b['name']] = dict(held_lm, route=lm_to, at=int(time.time()))
+        if held_model is not None:
+            w['model_' + b['name']] = {'api_model': held_model, 'was': ag.get('api_model', ''), 'at': int(time.time())}
         waits(w)
     return out
 
@@ -728,6 +751,10 @@ def selftest():
                                        'C:\\Users\\b\\z', 'at \\\\pc\\share\\q', '12:30 / 3:00', 'http://127.0.0.1:11434/v1']})
     assert clean('cl at C:/Users/Jane Doe/xdk/cl.exe') == 'cl at [path]' and clean('image D:\\My Games\\GTA IV\\a.bin') == 'image [path]'
     assert got == {'a': ['ran [path]', 'https://github.com/a/b/pull/1', '[path]', '[path]', 'at [path]', '12:30 / 3:00', 'http://127.0.0.1:11434/v1']}, got
+    # the review's cases: a path right after a colon, and file: links
+    assert [clean(s) for s in ('error:C:/Users/Jane/x.cpp', 'at ab:/home/jane/k', 'open file:///C:/Users/Jane/k.json', 'FILE://pc/share/k',
+                               'see file:/tmp/x', 'https://a.b/file:/x', 'ok: 3/4 equal')] == \
+        ['error:[path]', 'at ab:[path]', 'open [path]', '[path]', 'see [path]', 'https://a.b/[path]', 'ok: 3/4 equal']
     st = {'me': 'x', 'alerts': [{'id': 1, 'kind': 'merged', 'title': 'ran C:\\a\\b'}], 'near': [['82000000', .9, '9/10', 'w', '3']],
           'mycpp': {'fns': 1, 'bytes': 2}, 'prs': {'cpp': {'prs': [{'state': 'MERGED', 'mergedAt': str(i)} for i in range(30)]}}, 'at': {'x': 1}, 'now': 5}
     body, dg = payload(json.loads(json.dumps(st)))
@@ -858,7 +885,15 @@ def selftest_tools():
         assert config.tools_held() == [] and config.flags_held(d) == '' and tools_change({}) == {}
         commit(d, 'matches.csv', 'address,symbol,flags\r\n82000000,a,/O2\r\n82000010,b,/O2 /FA /Fa..\\..\\start.cmd\r\n', 'odd row')
         t = tools_change({})
-        assert config.tools_held() == ['cpp'] and t['cpp']['odd'] == ['82000010 /O2 /FA /Fa..\\..\\start.cmd'] and t['cpp']['odd_n'] == 1, t
+        assert config.tools_held() == ['cpp'] and t['cpp']['odd'] == [] and t['cpp']['never'][0][:2] == ['82000010', '/O2 /FA /Fa..\\..\\start.cmd'], t
+        try:
+            config.tools_record({'cpp': t['cpp']['tree']}); assert False   # no OK passes a row that names files
+        except ValueError as e:
+            assert 'no OK can pass' in str(e)
+        assert 'no OK can pass' in config.flags_held(d)
+        commit(d, 'matches.csv', 'address,symbol,flags\r\n82000000,a,/O2\r\n82000010,b,/O2 /Od /Oy-\r\n', 'odd row')
+        t = tools_change({})
+        assert config.tools_held() == ['cpp'] and t['cpp']['odd'] == [['82000010', '/O2 /Od /Oy-']] and t['cpp']['never'] == [], t
         assert t['cpp']['flags_only']   # the page and board say matches.csv, not tools/
         assert "aren't /O1" in config.flags_held(d)   # the clone's own file, as match.py reads it
         os.remove(config.TOOLS_SEEN); config.tools_record()   # a first Set up or Start never OKs them
@@ -867,6 +902,10 @@ def selftest_tools():
         assert config.tools_held() == [] and config.flags_held(d) == '' and tools_change({}) == {}
         open(d + '/matches.csv', 'a').write('82000020,c,/O1 /FIx.h\n')   # one more in the clone's file: held again
         assert config.flags_held(d)
+        long = '/O2' + ' /Oy' * 30   # the review's page case: every odd row, whole, as the file has it
+        commit(d, 'matches.csv', 'address,symbol,flags\n' + ''.join('820000%02X,s,%s\n' % (i * 16, long) for i in range(12)), 'many odd rows')
+        t = tools_change({})
+        assert len(t['cpp']['odd']) == 12 and t['cpp']['odd'][11] == ['820000B0', long] and t['cpp']['never'] == [], t
     finally:
         config.WT, config.RN, config.TOOLS_SEEN = old
         TOOLS.clear()
@@ -989,6 +1028,11 @@ def selftest_wait():
         run('files', {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp'})   # back to the project's own: no ask, and the old ask goes
         assert saved[-1] == {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp'}
         assert 'cpp_repo' not in waits(), waits()
+        cfg['portal_port'] = 8787   # the review's port case: start.cmd opens this PC's page with its pass there, so a new one waits
+        out = run('files', {'portal_port': 8799, 'max_prs': 3})
+        assert saved[-1] == {'max_prs': 3} and waits()['portal_port']['value'] == 8799 and 'waits for OK' in out, out
+        run('files', {'portal_port': 8787})   # back to the one it has: no ask, and the old ask goes
+        assert 'portal_port' not in waits(), waits()
         # an AI app on this PC: adding one, or switching an agent to one, waits; the rest of that save goes through
         n = len(saved)
         out = run('add', {'preset': 'opencode-free'})
@@ -1021,8 +1065,11 @@ def selftest_wait():
             except ValueError as e:
                 assert 'has keys' in str(e)
         ags[0]['litellm_model'] = 'openrouter/x'
-        run('set', {'agent': 'b', 'api_model': 'y'})   # keys and a route of its own: api_model is only a name, saved
-        assert 'lm_b' not in waits() and saved[-1]['agents'][0]['api_model'] == 'y' and dest(saved[-1]['agents'][0]) == dest(ags[0])
+        out = run('set', {'agent': 'b', 'api_model': 'y'})   # keys and a route of its own: the keys' model, which waits
+        assert 'lm_b' not in waits() and saved[-1]['agents'][0]['api_model'] == 'openrouter/x' and 'model y waits for OK' in out, out
+        assert waits()['model_b'] == {'api_model': 'y', 'was': 'openrouter/x', 'at': waits()['model_b']['at']}
+        run('set', {'agent': 'b', 'api_model': 'openrouter/x'})   # set back: the ask goes
+        assert 'model_b' not in waits()
         del ags[0]['litellm_model']
         ags[0]['keys'] = []   # on LiteLLM with no keys: a new model id is a new route, and waits
         run('set', {'agent': 'b', 'api_model': 'bedrock/converse/y'})
@@ -1043,8 +1090,9 @@ def selftest_wait():
         v = {'settings': dict(cfg, agents=ags), 'presets': P, 'wait': waits()}
         globals()['portal'] = lambda path, body=None: v if path == '/api/settings' and body is None else (body and saved.append(body)) or v
         assert setup()['wait']['path_image'] == '' and 'D:' not in json.dumps(setup())
-        tc, globals()['tools_change'] = tools_change, lambda s: {'cpp': {'commits': [['abc1234', '2026-12-13', 'match.py: x']]}}
-        assert setup()['tools']['cpp']['commits'][0][2] == 'match.py: x'   # the board's tools/ line
+        tc, globals()['tools_change'] = tools_change, lambda s: {'cpp': {'commits': [['abc1234', '2026-12-13', 'match.py: x']],
+                                                                         'odd': [['82000000', '/Od']] * 3, 'never': [['', '', 'x']]}}
+        assert setup()['tools']['cpp'] == {'commits': [['abc1234', '2026-12-13', 'match.py: x']], 'odd_n': 3, 'never_n': 1}   # counts only
         globals()['tools_change'] = tc
         globals()['portal'] = lambda path, body=None: (body and saved.append(body)) or {'settings': dict(cfg, agents=ags), 'presets': P}
         opened['o'] = {'f': 'xdk', 'p': '', 't': time.time()}   # emptying a path needs no OK
@@ -1062,6 +1110,19 @@ def selftest_wait():
             run('key', {'agent': 'b', 'kid': '0' * 16, 'ct': ['E' * 512]}); assert False
         except ValueError:
             pass
+        # the review's key case: a key from the map is saved only once this PC's page OKs it, for the agent, model and address shown
+        n, ags[0]['api_model'] = len(saved), 'gpt-5'
+        opened['o'] = {'agent': 'b', 'to': dest(ags[0]), 'key': 'sk-test-0123456789', 't': time.time()}
+        out = run('key', {'agent': 'b', 'kid': '0' * 16, 'ct': ['F' * 512]})
+        k = [x for x in waits() if x.startswith('addkey_')]
+        assert 'waits for OK' in out and len(saved) == n and len(k) == 1 and 'sk-test' not in json.dumps(waits()), out
+        assert waits()[k[0]] == {'agent': 'b', 'model': 'gpt-5', 'to': dest(ags[0]), 'kid': '0' * 16, 'ct': ['F' * 512], 'at': waits()[k[0]]['at']}
+        assert shown(waits()[k[0]]) == {x: y for x, y in waits()[k[0]].items() if x != 'ct'}
+        p, globals()['portal'] = portal, lambda path, body=None: {'settings': dict(cfg, agents=ags), 'presets': P,
+                                                                  'wait': dict(waits(), model_b={'api_model': 'y', 'at': 1}, portal_port={'value': 8790, 'at': 1})}
+        assert {x: y for x, y in setup()['wait'].items() if x in (k[0], 'model_b', 'portal_port')} == {k[0]: 'b', 'model_b': 'y', 'portal_port': 8790}
+        globals()['portal'] = p
+        w = waits(); w.pop(k[0]); waits(w)
         # Browse: once a minute at most; the path stays on this PC
         PICKED[0] = 0
         assert callable(run('browse', {'field': 'xdk'}))

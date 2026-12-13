@@ -96,7 +96,7 @@ Check each one. Install only what's missing, and only once they say OK.
 | Git | `git --version` | `winget install Git.Git` |
 | GitHub CLI, signed in | `gh auth status` | `winget install GitHub.cli`, then **them**: `gh auth login` in a browser |
 | Access to both repos | `gh repo view SuperSloppers/large-steal-car-4-cpp` and `gh repo view SuperSloppers/large-steal-car-4` | **Them**: ask in the group's channel for an invite |
-| uv (Claude API key or Bedrock only) | `uvx --version` | `winget install astral-sh.uv` |
+| uv (Claude API key or Bedrock only) | `uv --version` | `winget install astral-sh.uv` |
 | AWS CLI, signed in (Bedrock only) | `aws sts get-caller-identity` | `winget install Amazon.AWSCLI`, then **them**: `aws login` |
 | `claude` CLI (Claude subscription only) | `claude --version` | Claude Code, signed in |
 | `codex` CLI (ChatGPT subscription only) | `codex --version` | Codex, then `codex login` |

@@ -119,10 +119,17 @@ const ASKS = {
     OK it only if you chose that on the map yourself.`,
   drop: (n, x) => `<b>The LSC4 map asks to remove ${esc(x.agent)}'s key ${esc(x.key)}.</b> It is gone for good from this PC once removed.
     OK it only if you pressed that on the map yourself.`,
+  port: (n, x) => `<b>The LSC4 map asks to move this settings page to port <span class="mono">${esc(x.value)}</span>.</b> start.cmd opens it there, with its pass.
+    OK it only if you set that port on the map yourself.`,
+  addkey: (n, x) => `<b>The LSC4 map sent a new API key for ${esc(x.agent)}, to be used with the model <span class="mono">${esc(x.model || '(none)')}</span>
+    at <span class="mono">${esc(x.to)}</span>.</b> It stays locked until you OK it. A copy of your sign-in could add a key of its own, so that ${esc(x.agent)}'s work
+    goes on its account: OK it only if you typed that key on the map yourself.`,
+  model: (n, x) => `<b>The LSC4 map asks to switch ${esc(n.slice(6))}, which has keys, from the model <span class="mono">${esc(x.was || '(none)')}</span>
+    to <span class="mono">${esc(x.api_model || '(none)')}</span>.</b> Its keys are spent on that model. OK it only if you chose it on the map yourself.`,
   url: (n, x) => `<b>The LSC4 map asks to send ${esc(n)}'s work to <span class="mono">${esc(x.base_url)}</span>.</b> Everything ${esc(n)} is asked goes there.
     OK it only if you typed that address on the map yourself.`,
 };
-const askKind = n => /^(cpp|rust)_repo$/.test(n) ? 'repo' : n.startsWith('path_') ? 'path' : n.startsWith('add_') ? 'add' : n.startsWith('pair_') ? 'pair' : n.startsWith('lm_') ? 'lm' : n.startsWith('cli_') ? 'cli' : n.startsWith('drop_') ? 'drop' : 'url';
+const askKind = n => /^(cpp|rust)_repo$/.test(n) ? 'repo' : n === 'portal_port' ? 'port' : n.startsWith('addkey_') ? 'addkey' : n.startsWith('model_') ? 'model' : n.startsWith('path_') ? 'path' : n.startsWith('add_') ? 'add' : n.startsWith('pair_') ? 'pair' : n.startsWith('lm_') ? 'lm' : n.startsWith('cli_') ? 'cli' : n.startsWith('drop_') ? 'drop' : 'url';
 function drawWait(w) {
   const k = JSON.stringify(w || {});
   if (k === waitWas) return;
@@ -144,11 +151,13 @@ function drawTools(t) {
     `The ${w === 'cpp' ? 'C++' : 'Rust'} repo's ${x.flags_only ? 'matches.csv' : 'tools/ folder or HOW-TO-MATCH.md'} ${x.since ? `changed since you OK'd ${x.flags_only ? 'it' : 'them'}` : 'is not OK\'d on this PC yet'}${x.commits.length ? ':' : '.'}
     ${x.commits.length ? `<ul>${x.commits.map(c => `<li><a href="https://github.com/${esc(x.repo || '')}/commit/${esc(c[0])}" target="_blank" rel="noopener"><span class="mono">${esc(c[0])}</span></a>
       ${esc(c[1])} ${esc(c[2])}</li>`).join('')}${x.commits.length >= 5 ? '<li>and maybe more</li>' : ''}</ul>` : ''}
-    ${x.odd_n ? `<p>${x.flags_only ? 'It' : 'Its matches.csv also'} has ${x.odd_n} row${x.odd_n > 1 ? 's' : ''} whose compiler flags aren't /O1, /O2 or /O2 /GR.
-      match.py puts a row's flags on cl's command line on this PC, where they can write or read files anywhere:</p>
-      <ul>${x.odd.map(o => `<li class="mono">${esc(o)}</li>`).join('')}${x.odd_n > x.odd.length ? `<li>and ${x.odd_n - x.odd.length} more</li>` : ''}</ul>` : ''}`).join(' ')}
+    ${x.odd.length ? `<p>${x.flags_only ? 'It' : 'Its matches.csv also'} has ${x.odd.length} row${x.odd.length > 1 ? 's' : ''} whose compiler flags aren't /O1, /O2 or /O2 /GR.
+      match.py puts a row's flags on cl's command line on this PC. Every one, exactly as the file has it (the OK is for these):</p>
+      <ul class="oddrows">${x.odd.map(([a, f]) => `<li class="mono">${esc(a)} ${esc(JSON.stringify(f))}</li>`).join('')}</ul>` : ''}
+    ${x.never.length ? `<p><b>Its matches.csv has ${x.never.length} row${x.never.length > 1 ? 's' : ''} no OK can pass</b> (the team has to fix ${x.never.length > 1 ? 'them' : 'it'}):</p>
+      <ul class="oddrows">${x.never.map(([a, f, why]) => `<li><span class="mono">${esc(a)} ${esc(JSON.stringify(f))}</span>: ${esc(why)}</li>`).join('')}</ul>` : ''}`).join(' ')}
     The fleet runs those tools on this PC and tells the AI what HOW-TO-MATCH.md says: look at the changes on GitHub, and OK them only if they're the team's own work.
-    <span class="btns"><button class="primary" data-tools="${esc(JSON.stringify(Object.fromEntries(held.map(([w, x]) => [w, x.tree]))))}">${held.every(([, x]) => x.flags_only) ? 'OK, use these flags' : 'OK, run the new tools'}</button></span></div>` : '';
+    ${held.some(([, x]) => x.never.length) ? '' : `<span class="btns"><button class="primary" data-tools="${esc(JSON.stringify(Object.fromEntries(held.map(([w, x]) => [w, x.tree]))))}">${held.every(([, x]) => x.flags_only) ? 'OK, use these flags' : 'OK, run the new tools'}</button></span>`}</div>` : '';
 }
 let aclWas = '';
 function drawAcl(a) {   // this app's folder, code or keys that other accounts on this PC can change (read only: you fix it)
@@ -157,10 +166,10 @@ function drawAcl(a) {   // this app's folder, code or keys that other accounts o
   aclWas = k;
   const o = a?.open || [], who = [...new Set(o.flatMap(x => x[1]))];
   $('#aclwarn').hidden = !o.length;
-  $('#aclwarn').innerHTML = o.length ? `<div class="warn mapwait"><b>Other accounts on this PC can change this app${a.ok ? '' : ': the fleet won\'t start until that\'s fixed or you OK it'}.</b>
+  $('#aclwarn').innerHTML = o.length ? `<div class="warn mapwait"><b>Other accounts on this PC can change this app${a.ok ? '' : ': the fleet won\'t start or run checks until that\'s fixed or you OK it'}.</b>
     ${esc(who.join(', '))} may change <span class="mono">${esc(o[0][0])}</span>${o.length > 1 ? ` and ${o.length - 1} more of its files and folders
     (${esc(o.slice(1, 4).map(x => x[0].split('/').pop()).join(', '))}${o.length > 4 ? ', ...' : ''})` : ''}. Anyone who signs in to this PC could then change
-    what the fleet runs, or your keys.
+    what the fleet runs, read your keys, or change what it goes by (settings, state/, the Python it runs on).
     <b>Fix:</b> move the folder under your own profile, for example <span class="mono">${esc(a.home + '\\lsc4-fleet')}</span>, and run start.cmd from
     there; or, in the folder's Properties &gt; Security, take Modify and Write away from ${esc(who.join(' and '))}. This page checks again by itself.
     ${a.ok ? '<span class="muted">You OK\'d starting anyway.</span>' : '<span class="btns"><button data-acl>OK, start anyway (asks once)</button></span>'}</div>` : '';

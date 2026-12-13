@@ -16,8 +16,29 @@ import config
 
 TOOLS, PY, HERE = config.STATE, config.PY, config.HERE
 BACKENDS = config.workers()   # worker -> its agent's settings, one worker per API key (settings.json, keys.json)
-# __pragma and _Pragma are #pragma inside a macro: they could carry include_alias past the #include check below
-BANNED = re.compile(r'__asm|__declspec\s*\(\s*naked|__emit\s*\(|__gregister_(get|set)|#\s*pragma\s+optimize|__pragma|_Pragma')
+# __pragma and _Pragma are #pragma inside a macro: they could carry include_alias past the #include check below. ## too:
+# cl 14 runs a __pragma that J(__pra,gma) pastes together (tried: it read a file named in J(include,_alias) into the errors)
+BANNED = re.compile(r'__asm|__declspec\s*\(\s*naked|__emit\s*\(|__gregister_(get|set)|#\s*pragma\s+optimize|__pragma|_Pragma|##')
+TRI = dict(zip('=/\'()!<>-', '#\\^[]|{}~'))   # ??= is #, ??/ is a backslash, ...: cl 14 undoes them before anything else
+CMT = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)   # a string, character or comment
+
+
+def spliced(src):
+    """src as cl reads it before anything else: CR LF as LF, trigraphs undone, then each backslash-newline joined. Every
+    check of a source runs on this, so a word split by a line splice (__pra\\<newline>gma) is still that word."""
+    s = re.sub(r"\?\?([=/'()!<>-])", lambda m: TRI[m.group(1)], src.replace('\r\n', '\n'))
+    return re.sub(r'\\[ \t]*\n', '', s)
+
+
+def uncomment(s):
+    """s with every comment gone (a block comment as a space, as cl reads it); strings and characters stay as they are."""
+    return CMT.sub(lambda m: m.group(0) if m.group(0)[0] in '"\'' else ' ' * m.group(0).startswith('/*'), s)
+
+
+def banned(src):
+    """A BANNED word in src as cl reads it, with its comments (__pragma anywhere) or without them (__declspec/**/(naked))."""
+    s = spliced(src).replace('%:', '#')
+    return bool(BANNED.search(s) or BANNED.search(uncomment(s)))
 # The AI apps run with no tools that reach this PC, and none of the user's own instructions, hooks, plugins or MCP servers:
 # each run gets throwaway config folders (cli_cmd). Codex with these features off; OpenCode with these permissions denied
 # and read allowed only inside its own empty work folder (OpenCode 1.19 hangs if read is denied outright).
@@ -96,8 +117,7 @@ INCLUDE = re.compile(r'[ \t]*#[ \t]*include[ \t]*(?:<([A-Za-z_]\w*(?:\.h)?)>|"(c
 
 
 def includes_ok(src):
-    s = src.replace('\r\n', '\n').replace('??/', '\\').replace('??=', '#').replace('%:', '#')
-    s = re.sub(r'\\[ \t]*\n', '', s)
+    s = spliced(src).replace('%:', '#')
     if '\r' in s or re.search(r'\binclude_alias\b', s):   # (a lone CR: a line end some compilers see and some don't)
         return False
     for line in s.split('\n'):
@@ -122,8 +142,8 @@ Rules:
 - Declare everything it uses (structs, externs, called functions) in the file. Calls and global addresses are
   relocated, so their names don't matter, only the instruction shapes. Name unknown things neutrally (Sub_<address>,
   g_<address>, field_<offset>). Game strings are `extern const char name[];`.
-- Pure C++ only: never write __asm, __declspec(naked), __emit(...), __gregister_get/__gregister_set or
-  #pragma optimize. Other named XDK intrinsics from <ppcintrinsics.h> (__mftb, __fsel, __lwsync and the like) are fine.
+- Pure C++ only: never write __asm, __declspec(naked), __emit(...), __gregister_get/__gregister_set,
+  #pragma optimize, __pragma or ## (token pasting). Other named XDK intrinsics from <ppcintrinsics.h> (__mftb, __fsel, __lwsync and the like) are fine.
 - No #pragma and no volatile unless the guide below names that idiom.
 - Core library code near the end of the image (0x82A0xxxx and up) is often built /O1: where /O2 gives `cmplwi cr6`
   and the game has a record form on cr0 (clrlwi., rlwinm., rotlwi.), use flags: /O1.
@@ -270,11 +290,11 @@ def ask_cli(b, messages, usage):
 def repo_reach(wt, src, name='this file', seen=None):
     """The first of src and the C++ repo's own files it includes (and they in turn) that could read a file from outside
     the repo and the XDK into the compiler's output, which goes back to the AI; '' when none. They're held to a model's
-    own rule (includes_ok: names only, no include_alias), and no __pragma or _Pragma, which can carry include_alias."""
+    own rule (includes_ok: names only, no include_alias), and no __pragma, _Pragma or ##, which can carry include_alias."""
     seen = set() if seen is None else seen
-    if not includes_ok(src) or re.search(r'__pragma|_Pragma', src):
+    s = spliced(src).replace('%:', '#')
+    if not includes_ok(src) or re.search(r'__pragma|_Pragma|##', s):   # ##: a macro of the repo's could paste __pragma together
         return name
-    s = re.sub(r'\\[ \t]*\n', '', src.replace('\r\n', '\n').replace('??/', '\\').replace('??=', '#').replace('%:', '#'))
     for line in s.split('\n'):
         m = INCLUDE.fullmatch(line)
         name = m and (m.group(1) or m.group(2))
@@ -348,7 +368,7 @@ def work_row(args, guide, matched, row):
     done = '%s/%s.exact.json' % (d, addr)
     if os.path.exists(done):  # matched by an earlier run that was stopped before it committed
         r = json.load(open(done, encoding='utf-8'))
-        if not BANNED.search(r['src']) and includes_ok(r['src']):
+        if not banned(r['src']) and includes_ok(r['src']):
             return r
     usage, t0, limit = [0, 0], time.time(), cap(size)
     best = seed(args, addr) if args.seed else (-1.0, None, None, None, '')
@@ -388,7 +408,7 @@ def seed(args, addr):
     cands = glob.glob('%s/nearmiss/%s-*best.cpp' % (TOOLS, addr)) + glob.glob('%s/*/harness/%s.cpp' % (TOOLS, addr))
     for p in cands:
         src = open(p, encoding='utf-8', errors='replace').read()
-        if BANNED.search(src) or not includes_ok(src):
+        if banned(src) or not includes_ok(src):
             continue
         for flags in ('/O2', '/O1'):
             out = compile_text(args.wt, src, addr, 'Sub_' + addr, flags)
@@ -417,8 +437,8 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
         note, what = 'Your reply was empty: you ran out of tokens while thinking. Think less and send the file.', 'empty'
     elif not src or not sym:
         note, what = 'I need one ```cpp block and a `symbol:` line.', 'format'
-    elif BANNED.search(src):
-        note, what = ('Inline asm, naked functions, __emit, __gregister_get/set, #pragma optimize, __pragma and _Pragma are not allowed. '
+    elif banned(src):
+        note, what = ('Inline asm, naked functions, __emit, __gregister_get/set, #pragma optimize, __pragma, _Pragma and ## are not allowed. '
                       'Write it in plain C++ only.'), 'banned'
     elif not includes_ok(src):
         note, what = ('Only plain #include <name.h> or #include "name.h" lines, for the XDK headers and the files under src/: '
@@ -446,10 +466,14 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
 def strip_comments(src):
     """The source with every comment gone but its first line (// 0x<address>: ...), so a model can't leave notes, or
     anything it read, in a committed file. Strings and character literals stay as they are."""
-    first, _, rest = src.partition('\n')
-    head = first + '\n' if re.match(r'\s*//\s*0x[0-9A-Fa-f]+:', first) else ''
-    rest = re.sub(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/',
-                  lambda m: m.group(0) if m.group(0)[0] in '"\'' else ' ' * m.group(0).startswith('/*'), rest if head else src, flags=re.S)
+    first, _, rest = src.partition('\n')   # (a first line that a splice joins to the next isn't kept: the next is comment too)
+    head = first + '\n' if re.match(r'\s*//\s*0x[0-9A-Fa-f]+:', first) and not re.search(r'\\|\?\?/', first) else ''
+    body = rest if head else src
+    rest = uncomment(body)
+    if spliced(rest) != uncomment(spliced(body)):   # a line splice or trigraph moves where a comment starts or ends:
+        rest = uncomment(spliced(body))             # cut them as cl reads them (the lines join)
+    while any(m.group(0)[0] == '/' for m in CMT.finditer(spliced(rest))):
+        rest = uncomment(spliced(rest))
     return head + re.sub(r'[ \t]+$', '', rest, flags=re.M)
 
 
@@ -510,7 +534,14 @@ def selftest():
     assert BANNED.search('x = __gregister_get(2);') and BANNED.search('#pragma optimize("", off)')
     assert not BANNED.search('#pragma intrinsic(__mftb)')
     for bad in ('#define J(a,b) a##b\n__pragma(J(include,_alias)("x.h", "C:/Users/me/keys.json"))\n#include <x.h>', '_Pragma("include_alias(\\"a\\", \\"k\\")")'):
-        assert BANNED.search(bad), bad   # #pragma in a macro: refused before the include check
+        assert BANNED.search(bad) and banned(bad), bad   # #pragma in a macro: refused before the include check
+    # the review's splice case, and pasting: what cl reads is checked, not the raw text
+    for bad in ('__pra\\\ngma(once)\n', '__pra??/\ngma(once)\n', '_Prag\\\nma("x")', '#define J(a,b) a##b\nJ(__pra,gma)(J(include,_alias)("common.h", "C:/k"))\n',
+                '#define J(a,b) a#\\\n#b\n', '#define J(a,b) a??=??=b\n', '#define J(a,b) a%:%:b\n', '__declspec/**/(naked) void f();',
+                '#/**/pragma optimize("", off)', '__as\\\nm { }', '__emit/* x */(1);', '__declspec( /*"*/ naked) void f();', '"x/*"; __pragma(once) /*"*/'):
+        assert banned(bad), bad
+    for ok in ('int f() { return a /* __pragma */ + 1; }', 'const char *s = "#pragma"; // __emit(', '__pra/**/gma(once)', '__declspec(noinline) int f();'):
+        assert not BANNED.search(uncomment(spliced(ok))), ok   # (still refused when the word is in a comment: banned() checks both)
     assert includes_ok('#include <ppcintrinsics.h>\n #  include "common.h" // ok\n#include <new>\n#include "8221CA08.cpp"\nint f() { return 1; }\n')
     assert includes_ok('int important;') and not includes_ok('#include "gx/types.h"') and not includes_ok('#include <sys/x.h>')
     assert includes_ok('// grows the box to include a room\n// the import table\nint x; /* include */')
@@ -533,6 +564,24 @@ def selftest():
     put('lib.h', '#include "8221CA08.cpp"\n'); put('common.h', '#include <lib.h>\n')
     assert repo_reach(wt, me) == ''   # includes in a ring end
     put('common.h', 'int g;\n'); put('lib.h', 'int k;\n')
+    for bad in ('__pra\\\ngma(warning(disable: 4100))\n', '__pra??/\ngma(once)\n', '#define J(a,b) a##b\n'):   # a repo header as cl reads it
+        put('common.h', bad)
+        assert repo_reach(wt, me) == 'src/common.h', bad
+    put('common.h', 'int g;\n')
+    # the review's splice case where a model's reply is checked: a round, a seed and a stopped run's result
+    g, calls = globals(), []
+    keep = {k: g[k] for k in ('ask', 'log_event', 'compile_text', 'TOOLS')}
+    g['ask'], g['log_event'] = (lambda w, m, u: '```cpp\n__pra\\\ngma(once)\nint f();\n```\nsymbol: f\nflags: /O2\n'), (lambda *a, **k: None)
+    g['compile_text'], g['TOOLS'] = (lambda *a: calls.append(a) or ''), wt
+    try:
+        A = type('A', (), {'worker': 'w', 'wt': wt})
+        msgs = []
+        assert one_round(A, wt, '82000000', msgs, [0, 0], (-1.0, None, None, None, ''), 1, 5)[2] == 0 and not calls and 'not allowed' in msgs[-1]['content']
+        os.makedirs(wt + '/nearmiss')
+        open(wt + '/nearmiss/82000000-xbest.cpp', 'w').write('__pra\\\ngma(once)\nint f();\n')
+        assert seed(A, '82000000')[1] is None and not calls
+    finally:
+        g.update(keep)
     # the review's flags case: a matches.csv row's flags go on cl's command line, so odd ones wait for this PC's OK
     open(wt + '/matches.csv', 'w').write('address,symbol,flags\n8221CA08,Sub_8221CA08,/O2 /FA /Fa..\\..\\start.cmd\n')
     ran, kr, kt, R = [], subprocess.run, config.tools_seen, type('R', (), {'stdout': 'x', 'stderr': ''})
@@ -559,7 +608,7 @@ def selftest():
     if os.path.isdir(src):
         fs = glob.glob(src + '/*.cpp')
         read = lambda f: open(f, encoding='utf-8', errors='replace').read()
-        stuck = [f for f in fs if not includes_ok(read(f)) or re.search(r'__pragma|_Pragma', read(f))]   # nor the new BANNED words
+        stuck = [f for f in fs if not includes_ok(read(f)) or re.search(r'__pragma|_Pragma', spliced(read(f)))]   # nor the new BANNED words
         assert not stuck, stuck[:5]
         print('include check: all %d sources in %s pass (and none uses __pragma or _Pragma)' % (len(fs), src))
     else:
@@ -633,6 +682,13 @@ def selftest_lockdown():
     assert strip_comments('// 0x82000000: adds\n/* AGENTS.md says */int f() { return 1; } // sk\nconst char *s = "a//b", c = \'/\';\n') == \
         '// 0x82000000: adds\n int f() { return 1; }\nconst char *s = "a//b", c = \'/\';\n'
     assert strip_comments('int g(); // x\n') == 'int g();\n'
+    # the review's splice cases: a comment or a first line that a line splice or trigraph joins to the next is still cut
+    assert strip_comments('// 0x82000000: f\nint f() { return 1; } /\\\n/ NOTE FROM MODEL\n') == '// 0x82000000: f\nint f() { return 1; }\n'
+    assert strip_comments('// 0x82000000: f\nint f(); /??/\n* NOTE */ int g();\n') == '// 0x82000000: f\nint f();   int g();\n'
+    assert strip_comments('// 0x82000000: f \\\nNOTE FROM MODEL\nint f();\n') == '\nint f();\n'
+    assert strip_comments('// 0x82000000: f ??/\nNOTE\nint f();\n') == '\nint f();\n'
+    assert strip_comments('int f(); // x \\\nNOTE\nint g();\r\n') == 'int f();\nint g();\n'
+    assert strip_comments('#define M(a) \\\n  (a + 1)\nint f(); // x\n') == '#define M(a) \\\n  (a + 1)\nint f();\n'   # no comment hid: lines kept
     assert keyish('int f(); // sk-proj-abcdefghijklmnopqrstuvwx') and keyish('// ghp_' + 'a' * 36) and not keyish('int f() { return 0x82000000; }')
     keep = config.load
     config.load = lambda: {'image': 'C:/Windows/notepad.exe'}

@@ -7,7 +7,7 @@ state/ holds the fleet's own clones (state/cpp, state/rust), each worker's harne
 
   python -I config.py --selftest
 """
-import csv, hashlib, io, json, os, re, secrets, shutil, subprocess, sys, time
+import csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/')
 STATE = HERE + '/state'
@@ -88,6 +88,31 @@ def portal_token(port):
             return f.read().strip()
     except OSError:
         return ''
+
+
+def hello(t, n):
+    """The portal's answer to /api/hello?n=: proof that it holds pass t, which tells nothing of t."""
+    return hmac.new(t.encode(), b'lsc4-portal-hello:' + n.encode(), 'sha256').hexdigest()
+
+
+def ours(port):
+    """True when what answers on 127.0.0.1:port is this app's portal as this user started it: it proves it holds that
+    start's pass (in token_file, which only this user can read) and nobody sends the pass for it. Another program, maybe
+    another account's, could hold the port, and the pass, a page with it or your keys must never go there."""
+    import http.client
+    t, n = portal_token(port), secrets.token_hex(16)
+    if not t:
+        return False
+    c = http.client.HTTPConnection('127.0.0.1', int(port), timeout=5)   # (no proxy from the environment, as urllib would)
+    try:
+        c.request('GET', '/api/hello?n=' + n)
+        r = c.getresponse()
+        got = json.loads(r.read(4096)).get('proof') if r.status == 200 else None
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        return False
+    finally:
+        c.close()
+    return isinstance(got, str) and hmac.compare_digest(got, hello(t, n))
 
 
 def write(path, obj):
@@ -195,6 +220,7 @@ def plain(s):
     """Text a model or the map chose, made inert in what's posted on GitHub as you: no @mention, no #N or GH-N (a PR
     body's "closes #2" would close issue 2), no link."""
     s = re.sub(r'(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)\S*', 'link', str(s))
+    s = re.sub(r'[/\\]{2,}[\w-]+(?:\.[\w-]+)+\S*', 'link', s)   # //example.com, a link a page opens as https: too
     return re.sub(r'(?i)(?:#|\bGH-)(?=\d)', '', s).replace('@', '').replace('`', "'")
 
 
@@ -214,7 +240,31 @@ def litellm_config(a):
             'litellm_settings': {'drop_params': True}}
 
 
-LITELLM = 'litellm[proxy]==1.112.2'   # pinned: a new LiteLLM release runs here only once this line names it
+LITELLM = 'litellm[proxy]==1.112.2'   # pinned: a new LiteLLM release runs here only once this line and the file below name it
+LITELLM_REQ = HERE + '/litellm-requirements.txt'   # it and every package it pulls in (botocore[crt] too), each by hash
+LITELLM_VENV = STATE + '/litellm'
+
+
+def litellm_exe(install=False):
+    """LiteLLM as LITELLM_REQ pins it, in its own venv. With install (Start fleet, one process for all the fleets): made
+    again when that file changed, with uv pip install --require-hashes, so a package that isn't the one pinned stops it."""
+    exe, mark = LITELLM_VENV + '/Scripts/litellm.exe', LITELLM_VENV + '/pinned.sha256'
+    h = hashlib.sha256(open(LITELLM_REQ, 'rb').read()).hexdigest()
+    try:
+        if os.path.exists(exe) and open(mark, encoding='ascii').read() == h:
+            return exe
+    except OSError:
+        pass
+    if not install:
+        raise OSError("LiteLLM isn't installed as litellm-requirements.txt pins it: press Start fleet")
+    shutil.rmtree(LITELLM_VENV, ignore_errors=True)
+    for a in (['venv', '-q', LITELLM_VENV], ['pip', 'install', '-q', '--require-hashes', '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/Scripts/python.exe']):
+        r = subprocess.run(['uv', *a], capture_output=True, text=True, errors='replace', timeout=900, creationflags=NOWIN)
+        if r.returncode:
+            raise OSError('uv %s: %s' % (a[0], (r.stdout + r.stderr).strip()[-300:]))
+    with open(mark, 'w', encoding='ascii') as f:
+        f.write(h)
+    return exe
 
 
 def proxy_argv(w, info):
@@ -223,10 +273,7 @@ def proxy_argv(w, info):
     d = '%s/%s' % (STATE, w)
     os.makedirs(d, exist_ok=True)
     write(d + '/litellm.yaml', dict(info['litellm'], general_settings={'master_key': 'sk-' + secrets.token_urlsafe(32)}))
-    model = info['litellm']['model_list'][0]['litellm_params']['model']
-    extra = ['--with', 'botocore[crt]'] if model.startswith('bedrock/') else []
-    return (['uvx', '--from', LITELLM, *extra, 'litellm', '--config', d + '/litellm.yaml', '--host', '127.0.0.1',
-             '--port', str(info['port'])], d, dict(os.environ, LSC4_KEY=info['key'], PYTHONUTF8='1', PYTHONIOENCODING='utf-8'))
+    return ([litellm_exe(), '--config', d + '/litellm.yaml', '--host', '127.0.0.1', '--port', str(info['port'])], d, dict(os.environ, LSC4_KEY=info['key'], PYTHONUTF8='1', PYTHONIOENCODING='utf-8'))
 
 
 def proxy_key(w):
@@ -305,27 +352,59 @@ STEER = ('tools', 'HOW-TO-MATCH.md')   # what of a repo runs here (tools/) or st
 
 
 FLAGS = re.compile(r'/O[12](?: /GR)?')   # the compiler flags a matches.csv row may have here (and a model's reply)
-ODD = {}   # a matches.csv's git blob id -> its rows with other flags
-ODD_AT = {}   # (clone, rev) -> those rows, as tools_tree last saw them (for the settings page)
+HEADER = ['address', 'symbol', 'flags']   # matches.csv's first line, exactly
+ADDR = re.compile(r'[0-9A-F]{8}', re.I)
+SWITCH = re.compile(r'[/-][A-Za-z0-9_+=-]+')   # one cl switch: no file name, path, @file or quote can be in it
+NEVER = re.compile(r'[/-](?:F|I|AI|B|T|Y|P|doc|link|d\d)', re.I)   # switches that name files to write or read, or other compiler parts
+ODD = {}   # a matches.csv's git blob id -> its rows with other flags, and those no OK can pass
+ODD_AT = {}   # (clone, rev) -> those, as tools_tree last saw them (for the settings page)
+
+
+def csv_rows(raw):
+    """matches.csv (bytes) as match.py reads it (universal newlines; delimiters are ASCII in any encoding), as dicts.
+    ValueError unless its header is exactly HEADER: a quoted field could hide rows in it otherwise."""
+    r = csv.DictReader(io.StringIO(raw.decode('utf-8', 'replace').replace('\r\n', '\n').replace('\r', '\n')))
+    try:
+        if r.fieldnames != HEADER:
+            raise ValueError('its header is not exactly address,symbol,flags')
+        return list(r)
+    except csv.Error as e:
+        raise ValueError('it does not read as CSV: %s' % e)
+
+
+def never(r):
+    """Why no OK can pass this matches.csv row, or ''."""
+    if None in r or None in r.values():
+        return 'it has more or fewer than 3 fields'
+    if not ADDR.fullmatch(r['address']):
+        return 'its address is not 8 hex digits'
+    bad = [f for f in r['flags'].split() if not SWITCH.fullmatch(f) or NEVER.match(f)]
+    return 'cl switches that name files, @files or other compiler parts: %s' % ' '.join(bad) if bad else ''
 
 
 def odd_rows(raw, blob=None):
-    """The rows of matches.csv (bytes) whose flags aren't FLAGS, as 'ADDRESS flags'. match.py puts a row's flags on cl's
-    command line, where /Fa or /FI could write or read any file, so those wait for an OK like tools/. Read as match.py
-    reads it (universal newlines; delimiters are ASCII in any encoding)."""
+    """matches.csv (bytes) as {'odd': [[address, flags]] of rows whose flags aren't FLAGS, 'never': [[address, flags,
+    why]] of rows no OK can pass}. match.py puts a row's flags on cl's command line, where /Fa or /FI could write or read
+    any file: odd ones wait for an OK like tools/, those in never() (and a file not read as match.py reads it) never run."""
     blob = blob or hashlib.sha1(b'blob %d\0' % len(raw) + raw).hexdigest()
     if blob not in ODD:
-        text = raw.decode('utf-8', 'replace').replace('\r\n', '\n').replace('\r', '\n')
+        out = {'odd': [], 'never': []}
         try:
-            ODD[blob] = ['%s %s' % (r.get('address'), r.get('flags')) for r in csv.DictReader(io.StringIO(text))
-                         if not isinstance(r.get('flags'), str) or not FLAGS.fullmatch(r['flags'])]
-        except csv.Error as e:
-            ODD[blob] = ['(matches.csv does not read as CSV: %s)' % e]
+            for r in csv_rows(raw):
+                if why := never(r):
+                    out['never'].append([str(r.get('address')), str(r.get('flags')), why])
+                elif not FLAGS.fullmatch(r['flags']):
+                    out['odd'].append([r['address'], r['flags']])
+        except ValueError as e:
+            out = {'odd': [], 'never': [['', '', 'matches.csv: %s' % e]]}
+        ODD[blob] = out
     return ODD[blob]
 
 
-def odd_id(odd):
-    return ' odd-' + hashlib.sha256('\n'.join(odd).encode('utf-8')).hexdigest()[:16] if odd else ''
+def odd_id(rows):
+    """What tools_tree adds for odd or never-OK rows: the hash of the odd rows exactly as the page lists them."""
+    return (' odd-' + hashlib.sha256(json.dumps(rows['odd']).encode('utf-8')).hexdigest()[:16] if rows['odd'] else '') + \
+        (' never' if rows['never'] else '')
 
 
 def tools_tree(d, rev='origin/main'):
@@ -335,10 +414,10 @@ def tools_tree(d, rev='origin/main'):
     ids = {p: l.split()[2] for l in r.stdout.splitlines() if '\t' in l for p in [l.split('\t', 1)[1]]} if r.returncode == 0 else {}
     if 'tools' not in ids:
         return ''
-    odd = []
+    odd = {'odd': [], 'never': []}
     if 'matches.csv' in ids:
         b = subprocess.run(['git', '-C', d, 'cat-file', 'blob', ids['matches.csv']], capture_output=True, creationflags=NOWIN)
-        odd = odd_rows(b.stdout, ids['matches.csv']) if b.returncode == 0 else ['(matches.csv could not be read)']
+        odd = odd_rows(b.stdout, ids['matches.csv']) if b.returncode == 0 else {'odd': [], 'never': [['', '', 'matches.csv could not be read']]}
     ODD_AT[d, rev] = odd
     return ' '.join(ids.get(p, '-') for p in STEER) + odd_id(odd)
 
@@ -347,13 +426,16 @@ def flags_held(wt):
     """'' when every row of the matches.csv match.py reads in wt has FLAGS, or its odd ones are as OK'd on this PC's
     settings page; else why not. Checked before any compile, since match.py uses a listed row's flags."""
     try:
-        odd = odd_rows(open(wt + '/matches.csv', 'rb').read())
+        rows = odd_rows(open(wt + '/matches.csv', 'rb').read())
     except FileNotFoundError:
         return ''
-    if not odd or (tools_seen().get('cpp') or {}).get('tree', '').endswith(odd_id(odd)):
+    if rows['never']:
+        a, f, why = rows['never'][0]
+        return 'matches.csv has %d row(s) no OK can pass (%s: %s): the team has to fix it' % (len(rows['never']), a or 'the file', why)
+    if not rows['odd'] or (tools_seen().get('cpp') or {}).get('tree', '').endswith(odd_id(rows)):
         return ''
     return ("matches.csv has %d row(s) whose compiler flags aren't /O1, /O2 or /O2 /GR (%s), and they go on cl's command "
-            "line here: OK them at the top of this PC's settings page first" % (len(odd), odd[0][:60]))
+            "line here: OK them at the top of this PC's settings page first" % (len(rows['odd']), ' '.join(rows['odd'][0])[:60]))
 
 
 def tools_held():
@@ -374,27 +456,79 @@ def tools_record(trees=None):
             continue
         if trees is not None and trees[w] != t:
             raise ValueError("the %s repo's tools/ changed again since this page showed it: look again" % ('C++' if w == 'cpp' else 'Rust'))
+        if trees is not None and t.endswith(' never'):
+            raise ValueError("the C++ repo's matches.csv has rows no OK can pass: the team has to fix them first")
         if trees is None:   # odd matches.csv flags are never OK'd for you, even the first time
             t = t.split(' odd-')[0]
         s[w] = {'commit': git('rev-parse', 'origin/main', cwd=d).strip(), 'tree': t, 'at': int(time.time())}
     write(TOOLS_SEEN, s)
 
 
-WIDE = {'S-1-1-0': 'Everyone', 'S-1-5-32-545': 'Users', 'S-1-5-11': 'Authenticated Users'}   # by SID: any language
+WIDE = {'S-1-1-0': 'Everyone', 'S-1-5-32-545': 'Users', 'S-1-5-11': 'Authenticated Users', 'S-1-5-4': 'INTERACTIVE',
+        'S-1-2-0': 'LOCAL'}   # by SID: any language
+TRUST = {'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0'}   # SYSTEM, Administrators, CREATOR OWNER (whoever made the file: you, here)
 CHANGE = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000   # write, add, delete, ACL, owner, generic
 ACL_OK = STATE + '/acl_ok.json'   # you OK'd running the fleet from a folder others can change (once)
 
 
 def guarded():
-    """What the fleet runs or keeps secret here: the app's folder, its code, keys.json and the map's lock (map_key.json)."""
-    import glob
-    return [HERE, HERE + '/portal', KEYS_FILE, STATE + '/map_key.json'] + sorted(
-        p.replace('\\', '/') for g in ('*.py', '*.cmd', 'requirements.txt', 'portal/*') for p in glob.glob(HERE + '/' + g))
+    """What the fleet runs, keeps secret or goes by here: the app's folder and code, keys.json, settings.json, state/ (the
+    map's lock and sign-in, the OKs, the clones whose tools/ run here, each LiteLLM config) and the Python it runs on."""
+    import glob, sysconfig
+    py = [sys.prefix, sys.prefix + '/pyvenv.cfg', os.path.dirname(PY), PY, sysconfig.get_paths()['purelib'], sys.base_prefix]
+    return [HERE, HERE + '/portal', KEYS_FILE, SETTINGS_FILE, STATE] + [STATE + '/' + f for f in (
+        'map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json', 'acl_ok.json')] + [
+        d + s for d in (WT, RN) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')] + sorted(
+        p.replace('\\', '/') for g in ('*.py', '*.cmd', 'requirements.txt', 'portal/*', 'state/*/litellm.yaml') for p in glob.glob(HERE + '/' + g)) + [
+        p.replace('\\', '/') for p in dict.fromkeys(py)]
+
+
+def other(sid, me, owner):
+    """An account or group that isn't you, the path's owner, SYSTEM, Administrators or a Windows service (NT SERVICE\\...)."""
+    return sid not in TRUST and sid not in (me, owner) and not sid.startswith('S-1-5-80-')
+
+
+def my_sid():
+    """This user's SID (the token's TokenUser), as a string."""
+    import ctypes
+    from ctypes import wintypes as W
+    adv, k32 = ctypes.WinDLL('advapi32'), ctypes.WinDLL('kernel32')
+    k32.GetCurrentProcess.restype, h, n = W.HANDLE, W.HANDLE(), W.DWORD()
+    adv.OpenProcessToken.argtypes = [W.HANDLE, W.DWORD, ctypes.POINTER(W.HANDLE)]
+    adv.GetTokenInformation.argtypes = [W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD)]
+    adv.ConvertSidToStringSidW.argtypes, k32.LocalFree.argtypes = [ctypes.c_void_p, ctypes.POINTER(W.LPWSTR)], [ctypes.c_void_p]
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x8, ctypes.byref(h)):   # TOKEN_QUERY
+        return ''
+    try:
+        adv.GetTokenInformation(h, 1, None, 0, ctypes.byref(n))   # TokenUser: first ask how big
+        buf = ctypes.create_string_buffer(n.value)
+        s = W.LPWSTR()
+        if not adv.GetTokenInformation(h, 1, buf, n, ctypes.byref(n)) or not adv.ConvertSidToStringSidW(ctypes.c_void_p.from_buffer(buf).value, ctypes.byref(s)):
+            return ''
+        out = s.value
+        k32.LocalFree(s)
+        return out
+    finally:
+        k32.CloseHandle(h)
+
+
+def sid_name(adv, psid, sid):
+    """DOMAIN\\name for a SID, else the SID."""
+    import ctypes
+    from ctypes import wintypes as W
+    if sid in WIDE:
+        return WIDE[sid]
+    name, dom, nn, nd, use = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256), W.DWORD(256), W.DWORD(256), W.DWORD()
+    adv.LookupAccountSidW.argtypes = [W.LPCWSTR, ctypes.c_void_p, W.LPWSTR, ctypes.POINTER(W.DWORD), W.LPWSTR, ctypes.POINTER(W.DWORD), ctypes.POINTER(W.DWORD)]
+    if adv.LookupAccountSidW(None, psid, name, ctypes.byref(nn), dom, ctypes.byref(nd), ctypes.byref(use)):
+        return '%s\\%s' % (dom.value, name.value) if dom.value else name.value
+    return sid
 
 
 def acl_open(paths=None):
-    """[(path, [who])]: those of guarded() that Everyone, Users or Authenticated Users may change, so anyone who signs in to
-    this PC could change what the fleet runs, or your keys. It only reads the permissions: changing them is yours to do."""
+    """[(path, [who])]: those of guarded() that someone besides you may change (Everyone, Users, Authenticated Users,
+    INTERACTIVE, LOCAL or any other account: other()), so they could change what the fleet runs, or read your keys. It
+    only reads the permissions: changing them is yours to do."""
     if os.name != 'nt':
         return []
     import ctypes
@@ -404,11 +538,14 @@ def acl_open(paths=None):
     adv.GetNamedSecurityInfoW.argtypes = [W.LPCWSTR, ctypes.c_int, W.DWORD, P, P, P, P, P]
     adv.GetAce.argtypes, adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, W.DWORD, P], [ctypes.c_void_p, ctypes.POINTER(W.LPWSTR)]
     k32.LocalFree.argtypes = [ctypes.c_void_p]
-    out = []
+    out, me = [], my_sid()
     for p in paths or guarded():
-        dacl, sd, who = ctypes.c_void_p(), ctypes.c_void_p(), []
-        if not os.path.exists(p) or adv.GetNamedSecurityInfoW(p, 1, 4, None, None, ctypes.byref(dacl), None, ctypes.byref(sd)):   # SE_FILE_OBJECT, DACL
+        dacl, sd, own, who, o = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), [], W.LPWSTR()
+        if not os.path.exists(p) or adv.GetNamedSecurityInfoW(p, 1, 1 | 4, ctypes.byref(own), None, ctypes.byref(dacl), None, ctypes.byref(sd)):   # SE_FILE_OBJECT: owner, DACL
             continue
+        owner = o.value if own.value and adv.ConvertSidToStringSidW(own.value, ctypes.byref(o)) else ''
+        if owner:
+            k32.LocalFree(o)
         try:
             if not dacl.value:   # no list at all: anyone may do anything
                 who = ['Everyone']
@@ -417,12 +554,12 @@ def acl_open(paths=None):
                 if not adv.GetAce(dacl, i, ctypes.byref(ace)):
                     continue
                 kind, flags = ctypes.c_ubyte.from_address(ace.value).value, ctypes.c_ubyte.from_address(ace.value + 1).value
-                if kind != 0 or flags & 0x8 or not ctypes.c_uint32.from_address(ace.value + 4).value & CHANGE:   # an allow that applies here
+                if kind not in (0, 9) or flags & 0x8 or not ctypes.c_uint32.from_address(ace.value + 4).value & CHANGE:   # an allow that applies here
                     continue
                 if adv.ConvertSidToStringSidW(ace.value + 8, ctypes.byref(s)):
                     sid = s.value; k32.LocalFree(s)
-                    if sid in WIDE and WIDE[sid] not in who:
-                        who.append(WIDE[sid])
+                    if other(sid, me, owner) and (n := sid_name(adv, ace.value + 8, sid)) not in who:
+                        who.append(n)
         finally:
             k32.LocalFree(sd)
         if who:
@@ -430,8 +567,13 @@ def acl_open(paths=None):
     return out
 
 
-def acl_ok():
-    return os.path.exists(ACL_OK)
+def acl_ok(cur=None):
+    """You OK'd running with these open (cur, else acl_open()): an OK covers only what it showed, not what opens later."""
+    try:
+        was = json.load(open(ACL_OK, encoding='utf-8')).get('open') or []
+    except (OSError, ValueError, AttributeError):
+        return False
+    return all(x in was for x in json.loads(json.dumps(acl_open() if cur is None else cur)))
 
 
 IMAGE_SIZE = 19922944   # the TU8 image.bin as the Rust repo's JOIN.md builds it (xeximage): 0x1300000 bytes, starting MZ
@@ -481,7 +623,7 @@ def check():
             add('Key for %s' % w, False, '', 'add an API key for %s' % i['agent'])
     conns = {i['connect'] for i in ws.values()}
     if 'litellm' in conns:
-        add('uv (runs LiteLLM)', shutil.which('uvx'), '', 'install uv: winget install astral-sh.uv')
+        add('uv (installs LiteLLM)', shutil.which('uv'), '', 'install uv: winget install astral-sh.uv')
     if 'claude-cli' in conns:
         add('claude CLI', shutil.which('claude'), '', 'install Claude Code and sign in')
     if 'codex-cli' in conns:
@@ -506,12 +648,19 @@ def test_compile(s, ready):
 
 
 def smoke(s):
-    """match.py on the first matched row: proves compiler, image and clone agree."""
-    row = open(WT + '/matches.csv', encoding='utf-8').read().splitlines()[1].split(',')
-    r = subprocess.run([PY, 'tools/match.py', 'src/%s.cpp' % row[0], row[1], *row[2].split()], cwd=WT, env=compile_env(s),
+    """match.py on the first matched row whose flags are FLAGS: proves compiler, image and clone agree. It passes only the
+    file, so match.py takes symbol and flags from that row, picked as match.py picks it (the last with that address)."""
+    try:
+        rows = {r['address'].upper(): r for r in csv_rows(open(WT + '/matches.csv', 'rb').read())}
+    except (OSError, ValueError) as e:
+        return False, 'matches.csv: %s' % e
+    a = next((a for a, r in rows.items() if not never(r) and FLAGS.fullmatch(r['flags'])), None)
+    if not a:
+        return False, 'matches.csv has no row with /O1, /O2 or /O2 /GR to test with'
+    r = subprocess.run([PY, 'tools/match.py', 'src/%s.cpp' % a], cwd=WT, env=compile_env(s),
                        capture_output=True, text=True, errors='replace', timeout=300, creationflags=NOWIN)
     ok = '-> EXACT' in r.stdout
-    return ok, '%s EXACT' % row[0] if ok else (r.stdout + r.stderr).strip()[-300:]
+    return ok, '%s EXACT' % a if ok else (r.stdout + r.stderr).strip()[-300:]
 
 
 def selftest():
@@ -534,15 +683,68 @@ def selftest():
         assert acl_open([os.path.expanduser('~')]) == [], acl_open([os.path.expanduser('~')])
         pd = os.environ.get('ProgramData', 'C:/ProgramData')
         assert acl_open([pd]) == [(pd, ['Users'])] and acl_open([pd + '/no-such-file']) == []
+        ko = globals()['other']   # every allow entry goes through other(): with none trusted, your own home is open to all in it
+        globals()['other'] = lambda *a: True
+        try:
+            assert len(acl_open([os.path.expanduser('~')])[0][1]) >= 2
+        finally:
+            globals()['other'] = ko
         assert HERE in guarded() and KEYS_FILE in guarded() and HERE + '/config.py' in guarded() and STATE + '/map_key.json' in guarded()
+        g = guarded()   # the review's ACL case: state/, settings.json and the Python it runs on too
+        assert all(p in g for p in (SETTINGS_FILE, STATE, STATE + '/tools_seen.json', STATE + '/map_pc.json', WT + '/tools', RN + '/.git/hooks', PY))
+        me = my_sid()
+        assert me.startswith('S-1-5-21-')
+        assert [other(s, me, 'S-1-5-21-9') for s in (me, 'S-1-5-21-9', 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-1')] == [False] * 6
+        assert all(other(s, me, 'S-1-5-21-9') for s in ('S-1-5-4', 'S-1-2-0', 'S-1-1-0', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-21-1-2-3-1001', 'S-1-5-19'))
+        keep = ACL_OK, globals()['acl_open']
+        globals()['ACL_OK'] = tempfile.mkdtemp() + '/acl_ok.json'
+        try:   # an OK covers what it showed only
+            assert not acl_ok([('C:/a', ['Users'])])
+            write(ACL_OK, {'at': 1, 'open': [('C:/a', ['Users'])]})
+            assert acl_ok([('C:/a', ['Users'])]) and acl_ok([]) and not acl_ok([('C:/a', ['Users', 'INTERACTIVE'])]) and not acl_ok([('C:/b', ['Users'])])
+        finally:
+            globals()['ACL_OK'], globals()['acl_open'] = keep
     # matches.csv flags match.py would put on cl's command line: only /O1, /O2 and /O2 /GR pass, read as match.py reads it
-    assert odd_rows(b'address,symbol,flags\r\n1,a,/O2\r\n2,b,/O1\n3,c,/O2 /GR\n4,d,/O2,extra\n') == []
-    assert odd_rows(b'address,symbol,flags\n1,a,"/O2\r\n/FIx.h"\n2,b\n3,c, /O2\n4,d,/O2 /Fa..\\start.cmd\n5,e,/O2 /gr\n') == \
-        ['1 /O2\n/FIx.h', '2 None', '3  /O2', '4 /O2 /Fa..\\start.cmd', '5 /O2 /gr']
-    assert odd_rows(b'address,symbol\n1,a\n') == ['1 None'] and odd_id([]) == '' and odd_id(['1 /Fa']).startswith(' odd-')
+    A, B, C = '82000000', '82000010', '82000020'
+    rows = lambda *r: odd_rows(('address,symbol,flags\n' + '\n'.join(r) + '\n').encode())
+    assert rows(A + ',a,/O2', B + ',b,/O1', C + ',c,/O2 /GR') == {'odd': [], 'never': []}
+    assert odd_rows(('address,symbol,flags\r\n%s,a,/O2\r\n%s,b,/O2 /Od\r%s,c,-Oy-\n' % (A, B, C)).encode()) == \
+        {'odd': [[B, '/O2 /Od'], [C, '-Oy-']], 'never': []}   # \r\n, \r and \n all end a row, as match.py reads it
+    assert rows(A + ',a, /O2', B + ',b,/O2 /gr', C + ',c,') == {'odd': [[A, ' /O2'], [B, '/O2 /gr'], [C, '']], 'never': []}
+    for bad in ('/O2 /Fa..\\start.cmd', '/O2 /FAs', '-FIx.h', '/O2 /Ic', '/O2 @C:/x/opts.rsp', '/O2 /Dx=@y', '/O2 /AIc', '/O2 /Tpx',
+                '/O2 /Yux', '/O2 /P', '/O2 /link', '/O2 /B1c1x', '/O2 /d2x', '/O2 x.cpp', '/O2 /D"a"', '/O2 /Dx\u00e9', '/O2 /fi', '"/O2\n/FIx.h"'):
+        assert rows(A + ',a,' + bad)['never'], bad
+    assert [n[2][:12] for n in (rows('8200000,a,/O2')['never'] + rows(A + ',a')['never'] + rows(A + ',a,/O2,x')['never'])] == \
+        ['its address ', 'it has more ', 'it has more ']
+    for raw in (b'address,symbol,flags,note\n82000000,a,/O2,"x\n82000010,b,/X /O2"\n', b'address,symbol,flags,"n\n82000010,b,/X /O2"\n',
+                b'\xef\xbb\xbfaddress,symbol,flags\n82000000,a,/O2\n', b'address,symbol\n82000000,a\n', b'', b'address,flags,symbol\n1,/O2,a\n'):
+        assert odd_rows(raw) == {'odd': [], 'never': [['', '', 'matches.csv: its header is not exactly address,symbol,flags']]}, raw
+    assert odd_id({'odd': [], 'never': []}) == '' and odd_id(rows(A + ',a,/Od')).startswith(' odd-') and odd_id(rows(A + ',a,/Fa')) == ' never'
+    two = rows(A + ',a,/O2 /Od', B + ',b,/Oy')   # the same text split into rows another way hashes apart
+    assert odd_id(two) != odd_id(rows(A + ',a,/O2', B + ',b,/Od /Oy')) and two['odd'] == [[A, '/O2 /Od'], [B, '/Oy']]
+    assert odd_id({'odd': [[A, '/Od\n' + B + ' /Oy']], 'never': []}) != odd_id({'odd': [[A, '/Od'], [B, '/Oy']], 'never': []})   # rows, not text
+    # the review's smoke case: match.py gets only the file, for a row picked as match.py picks it (the last with that
+    # address), and a matches.csv whose header isn't exactly address,symbol,flags isn't run at all
+    kw, wt = WT, tempfile.mkdtemp()
+    globals()['WT'] = wt
+    try:
+        os.makedirs(wt + '/tools')
+        open(wt + '/tools/match.py', 'w').write('import sys, json\nopen("argv.json", "w").write(json.dumps(sys.argv[1:]))\nprint("-> EXACT")\n')
+        open(wt + '/matches.csv', 'w').write('address,symbol,flags\n82000000,a,/O2\n82000010,b,/O1\n82000000,a,/Od\n')   # 82000000's last row is /Od
+        s0 = {'xdk': 'C:/none', 'image': ''}
+        assert smoke(s0) == (True, '82000010 EXACT') and json.load(open(wt + '/argv.json')) == ['src/82000010.cpp']
+        os.remove(wt + '/argv.json')
+        open(wt + '/matches.csv', 'wb').write(b'address,symbol,flags,"n\n82000010,b,/X_UNCHECKED /O2"\n82000000,a,/O2\n')
+        assert smoke(s0) == (False, 'matches.csv: its header is not exactly address,symbol,flags') and not os.path.exists(wt + '/argv.json')
+        open(wt + '/matches.csv', 'w').write('address,symbol,flags\n82000000,a,/Od\n')
+        assert smoke(s0)[0] is False and not os.path.exists(wt + '/argv.json')
+    finally:
+        globals()['WT'] = kw
     # the review's mention case: what a model or the map chose goes into GitHub text inert
     assert plain('fixes #1 and closes #2, see https://evil.example/x cc @octocat') == 'fixes 1 and closes 2, see link cc octocat'
     assert plain('GH-5 www.evil.example owner/r#3 `x` ftp://a') == "5 link owner/r3 'x' link"
+    assert plain('adds [docs](//example.com/x) and <a href=//example.com>y</a>, \\\\evil.example\\x') == 'adds [docs](link and <a href=link link'
+    assert plain('int f(); // two.three words') == 'int f(); // two.three words'   # a comment is no link
     assert [plain(m) for m in ('qwen3:14b', 'openrouter/nvidia/x-1:free', 'muse-ember-1.1')] == ['qwen3:14b', 'openrouter/nvidia/x-1:free', 'muse-ember-1.1']
     ME[:] = ['tester']
     assert line('w', {'agent': 'muse', 'model': '@octocat'}) == 'tester/muse (octocat)'
@@ -578,9 +780,39 @@ def selftest():
             '401: bad key [hidden] / [hidden] / [hidden]'
         assert scrub('int Sub_8211(Task* task) { return task->field_1c; }') == 'int Sub_8211(Task* task) { return task->field_1c; }'
         keep_state, STATE = STATE, d   # each proxy start makes its own admin key: never the old fixed sk-local
-        argv = proxy_argv('ergo', ws['ergo'])[0]; k1 = proxy_key('ergo')
-        assert argv[1:3] == ['--from', LITELLM] and re.fullmatch(r'litellm\[proxy\]==\d+(\.\d+)+', LITELLM)   # one LiteLLM release, never the newest
-        proxy_argv('ergo', ws['ergo']); k2 = proxy_key('ergo')
+        kv, globals()['LITELLM_VENV'] = LITELLM_VENV, d + '/litellm'
+        try:   # the review's pin case: LiteLLM runs only from its venv, made from the hashed file; never uvx's newest
+            try:
+                proxy_argv('ergo', ws['ergo']); assert False
+            except OSError as e:
+                assert 'press Start fleet' in str(e)
+            os.makedirs(LITELLM_VENV + '/Scripts'); open(LITELLM_VENV + '/Scripts/litellm.exe', 'w').close()
+            write(LITELLM_VENV + '/pinned.sha256', 'old')   # (write: JSON, so never equal)
+            try:
+                litellm_exe(); assert False   # the file changed since it was installed: not run
+            except OSError:
+                pass
+            open(LITELLM_VENV + '/pinned.sha256', 'w').write(hashlib.sha256(open(LITELLM_REQ, 'rb').read()).hexdigest())
+            argv = proxy_argv('ergo', ws['ergo'])[0]; k1 = proxy_key('ergo')
+            assert argv[0] == LITELLM_VENV + '/Scripts/litellm.exe' and 'uvx' not in argv and argv[1] == '--config'
+            proxy_argv('ergo', ws['ergo']); k2 = proxy_key('ergo')
+        finally:
+            globals()['LITELLM_VENV'] = kv
+        req = open(LITELLM_REQ, encoding='utf-8').read()   # every package in it has its hash, LiteLLM and botocore[crt] among them
+        pk = re.findall(r'(?m)^([A-Za-z0-9_.\[\]-]+)==(\S+)', req)
+        assert ('litellm', '1.112.2') in pk and LITELLM == 'litellm[proxy]==1.112.2' and any(p == 'awscrt' for p, _ in pk) and any(p == 'botocore' for p, _ in pk)
+        assert all(re.search(r'(?m)^%s==%s(?: ;[^\n]*)? \\\n    --hash=sha256:[0-9a-f]{64}' % (re.escape(p), re.escape(v)), req) for p, v in pk), 'a package without its hash'
+        assert re.search(r'(?m)^capstone==[\d.]+ \\\n    --hash=sha256:[0-9a-f]{64}', open(HERE + '/requirements.txt').read())
+        assert '--require-hashes -r requirements.txt' in open(HERE + '/start.cmd').read()
+        ran, kr, kv = [], subprocess.run, LITELLM_VENV   # Start fleet installs it with every hash checked
+        globals()['LITELLM_VENV'] = d + '/lv'
+        subprocess.run = lambda a, **k: ran.append(a) or (os.makedirs(LITELLM_VENV + '/Scripts', exist_ok=True), open(LITELLM_VENV + '/Scripts/litellm.exe', 'w').close(),
+                                                         type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''}))[2]
+        try:
+            assert litellm_exe(install=True) == LITELLM_VENV + '/Scripts/litellm.exe' and litellm_exe() == LITELLM_VENV + '/Scripts/litellm.exe'
+            assert ran[1][:5] == ['uv', 'pip', 'install', '-q', '--require-hashes'] and ran[1][5:7] == ['-r', LITELLM_REQ] and len(ran) == 2
+        finally:
+            subprocess.run, globals()['LITELLM_VENV'] = kr, kv
         assert k1 != k2 and k1.startswith('sk-') and len(k1) > 40 and 'sk-local' not in json.dumps(ws['ergo']['litellm'])
         STATE = keep_state
     finally:
