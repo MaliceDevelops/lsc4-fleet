@@ -72,6 +72,7 @@ function addTile(o) {
 function readForm() {
   const s = { ...V.settings };
   for (const k of ['xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs']) s[k] = $('#' + k).value;
+  s.report_to_map = $('#report_to_map').checked;
   s.agents = [...document.querySelectorAll('.agent-form')].map(el => {
     const a = { ...V.settings.agents[+el.dataset.i] };
     for (const inp of el.querySelectorAll('[data-k]')) a[inp.dataset.k] = inp.type === 'checkbox' ? inp.checked : inp.value.trim();
@@ -86,6 +87,7 @@ function draw(o) {
   const s = o.settings;
   $('#me').innerHTML = o.me ? `<span class="dot on"></span> ${esc(o.me)}` : '<span class="bad">not signed in: run <span class="mono">gh auth login</span></span>';
   for (const k of ['xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs']) $('#' + k).value = s[k] ?? '';
+  $('#report_to_map').checked = !!s.report_to_map;
   $('#agents').innerHTML = s.agents.map(agentForm).join('') + addTile(o);
   drawLive(o);
 }

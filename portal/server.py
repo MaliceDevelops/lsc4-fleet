@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))   # config.py and harness.py live one folder up
 import config  # noqa: E402
+import report  # noqa: E402
 
 HOME = os.path.expanduser('~').replace('\\', '/')
 TOOLS = config.STATE   # every worker's harness logs and the fleet's state files
@@ -731,6 +732,7 @@ def every(name, secs, fn):
 # ---- settings ------------------------------------------------------------------------------------------------
 
 NAME = re.compile(r'^[a-z][a-z0-9]{0,15}$')   # agent names go into worker names, folder names and branch names
+STOP = config.STATE + '/fleet.stop'   # fleet.py's: finish the batches in hand and claim no more
 JOBS = {}   # long settings-page jobs (setup, check, dry run): name -> {'running', 'log', 'result'}
 
 
@@ -777,6 +779,8 @@ def save_settings(new):
     for k in ('portal_port', 'max_prs'):
         if str(new.get(k, '')).strip():
             s[k] = int(new[k])
+    if 'report_to_map' in new:   # report.py reads it every 10 s: no restart
+        s['report_to_map'] = new['report_to_map'] is True
     if 'agents' in new:
         agents, seen = [], set()
         for a in new['agents']:
@@ -928,11 +932,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 run_job('%s:%s' % (kind, agent) if agent else kind, fn)
                 return self.send_json(settings_view())
             if path == '/api/fleet':
-                act, agent = body.get('action'), body.get('agent')
-                if act not in ('up', 'stop', 'restart') or (agent and not NAME.match(agent)):
+                act, agent, out = body.get('action'), body.get('agent'), ''
+                if act not in ('up', 'stop', 'restart', 'drain') or (agent and not NAME.match(agent)):
                     raise ValueError('unknown action')
-                out = fleet_cmd('--' + act, *([agent] if agent else []))
+                if act == 'drain':   # state/fleet.stop: each fleet finishes the batches in hand, claims no more, then stops
+                    open(STOP, 'w').close()
+                    return self.send_json(dict(settings_view(), output='state/fleet.stop is there: each fleet finishes the batches in hand, claims no more and stops. Start fleet takes it away.'))
+                if act == 'up' and os.path.exists(STOP):   # Start means claim again
+                    os.remove(STOP)
+                    out = 'took away state/fleet.stop\n'
+                out += fleet_cmd('--' + act, *([agent] if agent else []))
                 return self.send_json(dict(settings_view(), output=out))
+            if path == '/api/test-alert':   # what the page's Test alerts plays, raised here: a toast on this PC, then every open page
+                alert('merged', 'cpp', 'Test: this is how a merged PR looks', 0)
+                alert('closed', 'rust', 'Test: this is how a PR closed without merging looks', 0)
+                return self.send_json({'output': 'raised a test merged and a test closed alert: a toast on this PC, the animations on its open portal page, a notification on the map board if Notifications is on there'})
             return self.send_error(404)
         except (ValueError, KeyError, StopIteration) as e:
             return self.send_json({'error': str(e) or type(e).__name__}, 400)
@@ -1069,6 +1083,11 @@ def selftest():
         config.save(st)
         save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}]})
         assert config.load()['agents'][0]['stop_at'] == 123   # the page never sends it; saving keeps it
+        assert st['report_to_map'] is True   # a new install starts with it on
+        save_settings({'report_to_map': 'yes'}); assert config.load()['report_to_map'] is False
+        save_settings({'report_to_map': True}); assert config.load()['report_to_map'] is True
+        f = config.SETTINGS_FILE; config.SETTINGS_FILE = d + '/old.json'; config.write(config.SETTINGS_FILE, {'xdk': ''})
+        assert config.load()['report_to_map'] is False; config.SETTINGS_FILE = f   # an older settings.json without it: stays off
         config.ME[:] = ['tester']
         assert 'sk-secret' not in json.dumps(settings_view()) and settings_view()['settings']['agents'][0]['keys'] == [{'name': 'muse_1', 'set': True}]
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
@@ -1115,7 +1134,7 @@ def main():
         threading.Timer(args.test_alert, alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('feed', 60, feed), ('prs', 60, prs), ('usage', 60, usage),
                            ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses),
-                           ('sizes', 300, sizes)):
+                           ('sizes', 300, sizes), ('report', 10, report.tick)):
         every(name, secs, fn)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     print('Agent portal on http://127.0.0.1:%d  (Ctrl+C stops it)' % args.port, flush=True)

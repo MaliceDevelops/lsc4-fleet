@@ -19,7 +19,8 @@ LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker aft
 
 DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
-            'agents': []}
+            'agents': [], 'report_to_map': False}   # report_to_map: report.py sends your board to the map's sign-in mailbox
+# (on for a new install, see load(); an older settings.json without it keeps it off)
 
 # What the settings page offers. connect: direct (OpenAI-format chat completions, key sent to base_url), litellm (a local
 # LiteLLM proxy translates; for providers that don't speak that format), claude-cli / codex-cli (your subscription),
@@ -56,6 +57,8 @@ def load():
     s = dict(DEFAULTS)
     if os.path.exists(SETTINGS_FILE):
         s.update(json.load(open(SETTINGS_FILE, encoding='utf-8')))
+    else:
+        s['report_to_map'] = True   # a new install shows its board on the LSC4 website; existing ones keep what they had
     return s
 
 
