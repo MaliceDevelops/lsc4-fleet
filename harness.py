@@ -302,11 +302,12 @@ def ask_cli(b, messages, usage):
             shutil.rmtree(home, ignore_errors=True)
 
 
-def repo_reach(wt, src, name='this file', seen=None):
+def repo_reach(wt, src, name='this file', seen=None, files=None):
     """The first of src and the C++ repo's own files it includes (and they in turn) that could read a file from outside
     the repo and the XDK into the compiler's output, which goes back to the AI; '' when none. They're held to a model's
-    own rule (includes_ok: names only, no include_alias), and no __pragma, _Pragma or ##, which can carry include_alias."""
-    seen = set() if seen is None else seen
+    own rule (includes_ok: names only, no include_alias), and no __pragma, _Pragma or ##, which can carry include_alias.
+    files gets each src/ file it checked, name -> its bytes as read: all of the repo a compile may see (compile_bytes)."""
+    seen, files = set() if seen is None else seen, {} if files is None else files
     root = os.path.normcase(os.path.realpath(wt))
     s = spliced(src).replace('%:', '#')
     if not includes_ok(src) or re.search(r'__pragma|_Pragma|##', s):   # ##: a macro of the repo's could paste __pragma together
@@ -322,8 +323,10 @@ def repo_reach(wt, src, name='this file', seen=None):
             continue
         if os.path.islink(p) or not inside(root, p):   # a link git made, or src/ itself leading out of the clone
             return 'src/' + name
-        if os.path.isfile(p) and (bad := repo_reach(wt, open(p, encoding='utf-8', errors='replace').read(), 'src/' + name, seen)):
-            return bad
+        if os.path.isfile(p):
+            files[name] = open(p, 'rb').read()
+            if bad := repo_reach(wt, files[name].decode('utf-8', 'replace'), 'src/' + name, seen, files):
+                return bad
     return ''
 
 
@@ -336,40 +339,64 @@ def inside(root, p):
 
 
 def compile_check(wt, path, sym, flags):
-    if os.path.islink(path if os.path.isabs(path) else wt + '/' + path):
+    """The file at path (in the clone, or anywhere), compiled by compile_bytes."""
+    full = path if os.path.isabs(path) else wt + '/' + path
+    if os.path.islink(full):
         return 'error: %s is a link: not compiled\n' % os.path.basename(path)
-    bad = repo_reach(wt, open(path if os.path.isabs(path) else wt + '/' + path, encoding='utf-8', errors='replace').read())
+    return compile_bytes(wt, os.path.basename(full), open(full, 'rb').read(), sym, flags)
+
+
+def compile_text(wt, src, addr, sym, flags):
+    return compile_bytes(wt, addr + '.cpp', src.encode('utf-8'), sym, flags)   # match.py takes the address from the file's name
+
+
+def compile_bytes(wt, name, raw, sym, flags):
+    """raw compiled by match.py as the file name, alone in a fresh folder that's deleted afterwards, beside only the repo
+    files it includes, as checked (repo_reach): cl looks in the file's own folder first, and the XDK's headers ask for some
+    it doesn't ship (xbcrash.h for <xboxdbg.h>, d3dx9.h for "ObjBase.h"), so with src/ in reach an unchecked file of the
+    repo's could put any file into the errors. INCLUDE is the XDK's headers only, and cl runs in that folder."""
+    files = {}
+    bad = repo_reach(wt, raw.decode('utf-8', 'replace'), files=files)
     if bad:   # not compiled: its errors could quote a file from outside the repo
         return 'error: %s has an #include the fleet doesn\'t allow (a path, #import or include_alias): not compiled\n' % bad
     if why := config.flags_held(wt):   # match.py compiles a listed address with its matches.csv row's flags
         return 'error: not compiled: %s\n' % why
-    env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + wt + '/src')
-    r = subprocess.run([PY, 'tools/match.py', path, sym, *flags.split()], cwd=wt, env=env, capture_output=True, text=True,
-                       creationflags=config.NOWIN)
-    out = Run(r.stdout + r.stderr)
-    out.verdict = verdict(os.path.splitext(os.path.basename(path))[0], r.returncode, r.stdout)
+    if why := config.compiler_changed():
+        return 'error: not compiled: %s\n' % why
+    d = tempfile.mkdtemp(prefix='lsc4-try-')
+    try:
+        for n, b in files.items():   # (the file itself, if it includes its own name, is what cl finds there)
+            if os.path.normcase(n) != os.path.normcase(name):
+                open(os.path.join(d, n), 'wb').write(b)
+        open(os.path.join(d, name), 'wb').write(raw)
+        r = config.run_tree([PY, wt + '/tools/match.py', os.path.join(d, name), sym, *flags.split()], config.COMPILE_SECS,
+                            cwd=d, env=config.compile_env())
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    out = Run(unroot(unroot(r.stdout + r.stderr, d, ''), config.xdk(), 'XDK/'))   # (feedback blanks any other path)
+    out.verdict = verdict(os.path.splitext(name)[0], r.returncode, r.stdout)
     return out
 
 
-def compile_text(wt, src, addr, sym, flags):
-    """src compiled alone in a fresh, empty folder that's deleted afterwards: cl looks in the file's own folder first,
-    so an #include "x.cpp" there could reach an earlier try (one the include check refused) or another row's file."""
-    d = tempfile.mkdtemp(prefix='lsc4-try-')
-    try:
-        p = os.path.join(d, addr + '.cpp')   # match.py takes the address from the file's name
-        open(p, 'w', encoding='utf-8', newline='\n').write(src)
-        return compile_check(wt, p, sym, flags)
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+def unroot(text, root, short):
+    """text with the folder root (either slash, any case) and the slash after it as short: cl names each file by its full
+    path, and the model needs only "82000010.cpp(4) : error C2065" or "XDK/include/xbox/xtl.h(9)"."""
+    if not root:
+        return text
+    return re.sub('(?i)' + r'[\\/]+'.join(map(re.escape, re.split(r'[\\/]+', root.rstrip('\\/')))) + r'[\\/]*', lambda m: short, text)
 
 
 def feedback(out):
+    """What the model is told of a compile (the only way a compile's output reaches it), with every path on this PC and
+    anything shaped like a key blanked: cl quotes file names, and a model can make it print more."""
     if not score(out)[1]:  # compile error: cl's own messages
-        return 'It did not compile:\n' + '\n'.join(out.strip().splitlines()[-25:])
-    diff = [l for l in out.splitlines() if l.startswith('**')]
-    summ = [l for l in out.splitlines() if SUMMARY.search(l)]
-    more = '\n(%d more differing words not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
-    return summ[-1] + '\n' + '\n'.join(diff[:40]) + more
+        text = 'It did not compile:\n' + '\n'.join(out.strip().splitlines()[-25:])
+    else:
+        diff = [l for l in out.splitlines() if l.startswith('**')]
+        summ = [l for l in out.splitlines() if SUMMARY.search(l)]
+        more = '\n(%d more differing words not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
+        text = summ[-1] + '\n' + '\n'.join(diff[:40]) + more
+    return config.scrub(config.paths(text))
 
 
 def packet(wt, n, addr, size, hint, matched):
@@ -519,6 +546,17 @@ def readme_insert(text, addr, src, flags):
     return '\n'.join(rows)
 
 
+def commit_text(src, line=''):
+    """src as it's committed: every comment cut but the first line (strip_comments), and a path in that line blanked (a
+    comment: that changes no code); None when what's left, or the matches.csv line, names a place on this PC, as
+    blanking a string would change the code."""
+    src = strip_comments(src)
+    first, nl, rest = src.partition('\n')
+    if re.match(r'\s*//', first):
+        src = config.paths(first) + nl + rest
+    return None if config.local(src) or config.local(line) else src
+
+
 def keyish(src):
     """A saved key, or anything shaped like a key or token, in a model's source (config.scrub would blank it)."""
     return config.scrub(src) != src
@@ -532,16 +570,19 @@ def image_ok():
 
 def commit(args, results):
     wt, agent = args.wt, config.line(args.worker, BACKENDS[args.worker])
-    git = lambda *a: subprocess.run(['git', '-C', wt, *a], capture_output=True, text=True)
+    git = lambda *a: subprocess.run([config.exe('git'), '-C', wt, *a], capture_output=True, text=True)
     assert 'noreply.github.com' in git('config', 'user.email').stdout, 'set your GitHub noreply address first (Set up repos does it)'
     assert not git('status', '--porcelain').stdout.strip(), 'worktree is not clean'
     for r in sorted((r for r in results if r['exact']), key=lambda r: int(r['addr'], 16)):
         if keyish(r['src']):   # a model that read a key on this PC could hide it in a comment: never committed
             print('row %s (%s): its source holds a saved key or something shaped like one: not committed' % (r['n'], r['addr'])); continue
-        r['src'] = strip_comments(r['src'])   # (the README row's text is its first line; the compile below checks what's left)
+        line = '%s,%s,%s' % (r['addr'], r['sym'], r['flags'])
+        if (src := commit_text(r['src'], line)) is None:   # (the README row's text is its first line; the compile below checks the rest)
+            print('row %s (%s): its source names a place on this PC (your home or user name, this app, the XDK or the image): '
+                  'not committed' % (r['n'], r['addr'])); continue
+        r['src'] = src
         open('%s/src/%s.cpp' % (wt, r['addr']), 'w', encoding='utf-8', newline='\n').write(r['src'])
         rows = open(wt + '/matches.csv', newline='').read().splitlines()
-        line = '%s,%s,%s' % (r['addr'], r['sym'], r['flags'])
         k = next((j for j in range(1, len(rows)) if int(rows[j][:8], 16) > int(r['addr'], 16)), len(rows))
         rows.insert(k, line)
         open(wt + '/matches.csv', 'w', newline='').write('\n'.join(rows) + '\n')
@@ -557,6 +598,7 @@ def commit(args, results):
 
 
 def selftest():
+    config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
     s, y, f = parse_reply('x\n```cpp\nint f() { return 1; }\n```\nsymbol: `Sub_82000000`\nflags: /O1\n')
     assert s == 'int f() { return 1; }\n' and y == 'Sub_82000000' and f == '/O1'
     assert parse_reply('no code') == (None, None, '/O2')
@@ -654,8 +696,9 @@ def selftest():
         g.update(keep)
     # the review's flags case: a matches.csv row's flags go on cl's command line, so odd ones wait for this PC's OK
     open(wt + '/matches.csv', 'w').write('address,symbol,flags\n8221CA08,Sub_8221CA08,/O2 /FA /Fa..\\..\\start.cmd\n')
-    ran, kr, kt, R = [], subprocess.run, config.tools_seen, type('R', (), {'stdout': 'x', 'stderr': '', 'returncode': 0})
-    subprocess.run, config.tools_seen = (lambda *a, **k: ran.append(a) or R), lambda: {}
+    ran, kr, kt, R = [], config.run_tree, config.tools_seen, type('R', (), {'stdout': 'x', 'stderr': '', 'returncode': 0})
+    config.run_tree, config.tools_seen = (lambda *a, **k: ran.append(a) or R), lambda: {}
+    kp, kx, config.PINS = config.PINS, config.xdk, tempfile.mkdtemp() + '/pins.json'
     try:
         assert compile_check(wt, wt + '/src/8221CA08.cpp', 'Sub_8221CA08', '/O2').startswith('error: not compiled: matches.csv has 1 row') and not ran
         open(wt + '/matches.csv', 'w').write('address,symbol,flags\n8221CA08,Sub_8221CA08,/O2\n')
@@ -666,13 +709,52 @@ def selftest():
         assert score(compile_check(wt, 'src/8221CA08.cpp', 'Sub_8221CA08', '/O2')) == (5, 5, False)
         R.stdout, R.returncode = 'x', 0
         # the review's try case: each try compiles alone in a fresh folder, deleted afterwards (cl looks there first)
-        seen = []
-        subprocess.run = lambda a, **k: seen.append((a[2], sorted(os.listdir(os.path.dirname(a[2]))))) or R
+        seen, copy = [], lambda d, n: open(os.path.join(d, n), 'rb').read() if os.path.exists(os.path.join(d, n)) else None
+        config.run_tree = lambda a, secs, **k: seen.append((a[2], sorted(os.listdir(os.path.dirname(a[2]))), k, secs,
+                                                            copy(os.path.dirname(a[2]), '8221CA08.cpp'))) or R
         compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2'); compile_text(wt, 'int g();', '82000020', 'Sub_82000020', '/O1')
         assert [s[1] for s in seen] == [['82000010.cpp'], ['82000020.cpp']] and len({os.path.dirname(s[0]) for s in seen}) == 2
         assert not any(os.path.exists(os.path.dirname(s[0])) for s in seen)
+        # the review's XDK case: xbcrash.h asks for <xboxdbg.h>, which the XDK doesn't ship. cl finds only what the folder
+        # holds (this file and the repo files it includes, each checked), never src/ or the clone: INCLUDE is the XDK's
+        # headers, and cl runs in that folder. Each compile is limited to COMPILE_SECS.
+        x = tempfile.mkdtemp().replace('\\', '/')
+        os.makedirs(x + '/include/xbox'); open(x + '/include/xbox/xbcrash.h', 'w').write('#include <xboxdbg.h>\n')
+        config.xdk = lambda s=None: x
+        put('xboxdbg.h', '#pragma include_alias("a.h", "C:/Users/me/keys.json")\n#include "a.h"\n'); put('lib.h', 'int k;\n')
+        seen.clear()
+        compile_text(wt, '#include <xbcrash.h>\nint f();', '82000010', 'Sub_82000010', '/O2')
+        compile_text(wt, '#include "8221CA08.cpp"\nint f();', '82000010', 'Sub_82000010', '/O2')
+        assert [s[1] for s in seen] == [['82000010.cpp'], ['82000010.cpp', '8221CA08.cpp', 'common.h']], [s[1] for s in seen]
+        assert all(s[2]['env']['INCLUDE'] == x + '/include/xbox' and s[2]['cwd'] == os.path.dirname(s[0]) and s[3] == config.COMPILE_SECS for s in seen)
+        assert seen[1][4] == open(wt + '/src/8221CA08.cpp', 'rb').read()   # the bytes the check read, as they are
+        # the compiler's files are hashed at first use and before every compile: a changed one stops it
+        os.makedirs(x + '/bin/win32'); open(x + '/bin/win32/cl.exe', 'w').write('cl'); open(x + '/bin/win32/c2.dll', 'w').write('c2')
+        assert compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2') == 'x' and len(seen) == 3
+        open(x + '/bin/win32/c2.dll', 'w').write('c2, changed')
+        assert "XDK compiler's c2.dll changed" in compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2') and len(seen) == 3
+        shutil.rmtree(x)
     finally:
-        subprocess.run, config.tools_seen = kr, kt
+        config.run_tree, config.tools_seen, config.xdk = kr, kt, kx
+        shutil.rmtree(os.path.dirname(config.PINS)); config.PINS = kp
+    # what the model is told of a compile has this PC's paths and anything shaped like a key blanked
+    o = Run('82000010.cpp\nC:\\Users\\jane\\AppData\\Local\\Temp\\lsc4-try-1\\82000010.cpp(1) : error C2065: \'xC:\\Users\\jane\\a\' : '
+            'undeclared identifier\nC:/Users/jane/keys.json(1) : error C2143: sk-proj-abcdefghijklmnopqrstuvwxyz\n')
+    f = feedback(o)
+    assert 'jane' not in f and 'sk-proj' not in f and f.count('[path]') == 3, f
+    # cl names files by their full path: the try folder goes, the XDK's becomes XDK/, so the model still sees each error
+    x, kx, kr, kp = tempfile.mkdtemp().replace('\\', '/'), config.xdk, config.run_tree, config.PINS
+    config.xdk, config.PINS = (lambda s=None: x), x + '/pins.json'
+    config.run_tree = lambda a, secs, **k: type('R', (), {'returncode': 2, 'stdout': '82000010.cpp\n%s(1) : error C2065: \'q\' : undeclared identifier\n'
+                                                          '%s/include\\xbox/xtl.h(9) : error C2143: syntax error : missing \';\'\n' % (a[2], x.upper()), 'stderr': ''})
+    try:
+        f = feedback(compile_text(tempfile.gettempdir(), 'int f();', '82000010', 'Sub_82000010', '/O2'))
+    finally:
+        config.xdk, config.run_tree, config.PINS = kx, kr, kp; shutil.rmtree(x)
+    assert f == ("It did not compile:\n82000010.cpp\n82000010.cpp(1) : error C2065: 'q' : undeclared identifier\n"
+                 "XDK/include\\xbox/xtl.h(9) : error C2143: syntax error : missing ';'"), f
+    o = Run('** 82000010 C:\\Users\\jane | x\n82000010 x /O2: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT'); o.verdict = (3, 8, False)
+    assert feedback(o) == '82000010 x /O2: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT\n** 82000010 [path]| x', feedback(o)
     shutil.rmtree(wt, ignore_errors=True)
     for bad in ('#include "C:/x/keys.json"', '#include "../../keys.json"', '#include </etc/passwd>', '#include "a\\..\\b"',
                 '#define K "k.json"\n#include K', '#/**/include "a.h"', '#\\\ninclude "C:/k"', '??=include "C:/k"', '%:include "C:/k"',
@@ -765,6 +847,30 @@ def selftest_lockdown():
     assert strip_comments('int f(); // x \\\nNOTE\nint g();\r\n') == 'int f();\nint g();\n'
     assert strip_comments('#define M(a) \\\n  (a + 1)\nint f(); // x\n') == '#define M(a) \\\n  (a + 1)\nint f();\n'   # no comment hid: lines kept
     assert keyish('int f(); // sk-proj-abcdefghijklmnopqrstuvwx') and keyish('// ghp_' + 'a' * 36) and not keyish('int f() { return 0x82000000; }')
+    # the review's committed-text case: a path in the first comment (the README row's text) is blanked; a place on this
+    # PC in what's left (code: a string) means the row isn't committed, as blanking it would change the code
+    wt = tempfile.mkdtemp().replace('\\', '/')
+    g = lambda *a: subprocess.run([config.exe('git'), '-C', wt, *a], capture_output=True, text=True, check=True).stdout
+    g('init', '-q'); g('config', 'user.email', 'x@users.noreply.github.com'); g('config', 'user.name', 'x')
+    os.makedirs(wt + '/src'); open(wt + '/matches.csv', 'w', newline='').write('address,symbol,flags\n')
+    open(wt + '/README.md', 'w', newline='').write('| Address | Function | Flags |\n|---|---|---|\n| 82000000 | a | /O2 |\n')
+    g('add', '-A'); g('commit', '-q', '-m', 'x')
+    home = os.path.expanduser('~').replace('\\', '\\\\')   # as C writes it in a string: doubled backslashes
+    rows = [dict(n=1, addr='82000010', exact=True, sym='f', flags='/O2', src='// 0x82000010: reads xC:/Users/jane/a.cpp\nint f() { return 1; }\n'),
+            dict(n=2, addr='82000020', exact=True, sym='g', flags='/O2', src='// 0x82000020: g\nconst char *s = "%s\\\\keys.json";\n' % home),
+            dict(n=3, addr='82000030', exact=True, sym='h', flags='/O2', src='// 0x82000030: h\nconst char *s = "X:\\\\rage\\\\gta\\\\a.cpp";\n')]
+    ok = Run(''); ok.verdict = (1, 1, True)
+    kc, kl, BACKENDS['w'] = globals()['compile_check'], config.line, {}
+    globals()['compile_check'], config.line = (lambda *a: ok), (lambda w, i: 'x/w (m)')
+    try:
+        commit(types.SimpleNamespace(wt=wt, worker='w', issue='#1'), rows)
+    finally:
+        globals()['compile_check'], config.line = kc, kl; del BACKENDS['w']
+    assert g('log', '--format=%s').split('\n')[:2] == ['#1: match row 3 (82000030)', '#1: match row 1 (82000010)'], g('log', '--format=%s')
+    assert open(wt + '/src/82000010.cpp').read().startswith('// 0x82000010: reads x[path]\n') and not os.path.exists(wt + '/src/82000020.cpp')
+    assert '| 82000010 | reads x[path] | /O2 |' in open(wt + '/README.md').read() and '82000020' not in open(wt + '/matches.csv').read()
+    assert commit_text('// 0x1: f\nint a; // from %s\n' % home) == '// 0x1: f\nint a;\n'   # a comment naming one is cut, not refused
+    shutil.rmtree(wt, ignore_errors=True)
     keep = config.load
     config.load = lambda: {'image': 'C:/Windows/notepad.exe'}
     try:

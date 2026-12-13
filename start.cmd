@@ -1,6 +1,8 @@
 @echo off
 rem One double-click: makes .venv (once), installs what it needs, signs gh in (once), starts the portal and opens the map's Fleet tab.
 cd /d "%~dp0"
+rem never run a program named without a folder (gh, git) from the working folder: only from PATH
+set NoDefaultCurrentDirectoryInExePath=1
 if not exist .venv\Scripts\python.exe (
   echo Making .venv ...
   py -3 -m venv .venv 2>nul || python -m venv .venv || (echo Install Python 3.12 or newer from python.org, then run this again. & pause & exit /b 1)

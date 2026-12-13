@@ -45,7 +45,7 @@ def log(*a):
 
 
 def sh(cmd, cwd=None, inp=None, env=None):
-    r = subprocess.run(cmd, cwd=cwd, input=inp, capture_output=True, env=env, timeout=600)   # a stalled git or gh raises
+    r = subprocess.run(config.argv(cmd), cwd=cwd, input=inp, capture_output=True, env=env, timeout=600)   # a stalled git or gh raises
     out = r.stdout.decode('utf-8', 'replace')
     if r.returncode:
         raise RuntimeError('%s failed: %s' % (' '.join(cmd[:5]), (r.stderr.decode('utf-8', 'replace') or out)[-500:]))
@@ -303,7 +303,7 @@ def ag_note(name):
 
 def running(name=None):
     """PIDs of fleet.py runs, of one fleet when name is given (the venv launcher and its python both count)."""
-    out = subprocess.run(['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+    out = subprocess.run([config.exe('powershell'), '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
                           "? { $_.CommandLine -like '*%s/fleet.py*' -and $_.CommandLine -match '--fleet' } | "
                           "ForEach-Object { '' + $_.ProcessId + ' ' + $_.CommandLine }" % config.HERE.replace("'", "''")],
                          capture_output=True, text=True, creationflags=config.NOWIN).stdout.splitlines()
@@ -364,7 +364,7 @@ def stop(name=None):
     the locks it held. Its running rows go back in its queue when it starts again."""
     pids = running(name)
     for pid in pids:
-        subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True)
+        subprocess.run([config.exe('taskkill'), '/PID', str(pid), '/T', '/F'], capture_output=True)
     for f in glob.glob(T + '/*.lock'):
         try:
             if int((open(f).read().split() or ['0'])[0]) in pids:
@@ -492,6 +492,16 @@ def check_counts(out):
 HELD_SHAS = set()   # mains whose full check waits for an OK of their tools/ (logged once each)
 
 
+def full_secs(csv_path):
+    """match.py --all's time limit: as if every row took a compile's whole limit, one per CPU as --all runs them (it times
+    no row itself), and an hour at least: so it stops only a run that never ends, never a slow PC's real one."""
+    try:
+        rows = sum(1 for _ in open(csv_path)) - 1
+    except OSError:
+        rows = 0
+    return max(3600, config.COMPILE_SECS * (-(-rows // (os.cpu_count() or 4)) + 1))
+
+
 def full_check(sha):
     """match.py --all in the worktree at sha; remembered only when every row is EXACT."""
     with CHECK_LOCK, flock('fleet-check', 2400):   # both fleets check out in the one worktree: never at once
@@ -507,12 +517,14 @@ def full_check(sha):
         git('checkout', '-q', '--detach', sha)
         if why := config.flags_held(WT):   # what --all reads: each row's flags go on cl's command line
             HELD_SHAS.add(sha); log('full check of main %s not run: %s' % (sha[:8], why)); return
-        env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + WT + '/src')
+        if why := config.compiler_changed():
+            HELD_SHAS.add(sha); log('full check of main %s not run: %s' % (sha[:8], why)); return
         log('full check of main %s started' % sha[:8])
         for ag in AGENTS:
             if ACTIVITY.get(ag.name, [''])[0].startswith('batch'):
                 ACTIVITY[ag.name][0] += '; waiting for the full check of main %s (about 10 min)' % sha[:8]
-        r = subprocess.run([PY, 'tools/match.py', '--all'], cwd=WT, env=env, capture_output=True, text=True, errors='replace')
+        # (run from this app's folder, not the clone: see config's top; a row that never ends stops the whole check)
+        r = config.run_tree([PY, WT + '/tools/match.py', '--all'], full_secs(WT + '/matches.csv'), cwd=config.HERE, env=config.compile_env())
         n, tot = check_counts(r.stdout)
         log('full check of main %s: %d of %d EXACT, exit %d' % (sha[:8], n, tot, r.returncode))
         if r.returncode == 0 and tot and n == tot:
@@ -572,7 +584,9 @@ def build(ag, parent, rows):
                 log('%s: dropped %d of %d volatile it did not need' % (a, n0 - r['src'].count('volatile'), n0))
         if config.scrub(r['src']) != r['src']:
             log('%s: its source holds something shaped like a key; left out' % a); continue
-        r['src'] = harness.strip_comments(r['src'])   # as harness.commit: no notes from the model in a committed file
+        if (src := harness.commit_text(r['src'], '%s,%s,%s' % (a, r['sym'], r['flags']))) is None:   # as harness.commit: no notes
+            log('%s: its source names a place on this PC (your home or user name, this app, the XDK or the image); left out' % a); continue
+        r['src'] = src   # from the model in a committed file, and no path of this PC's
         if not exact(r['src']):
             log('%s does not verify from its own text; left out' % a); continue
         lines = csvt.splitlines()
@@ -810,8 +824,8 @@ def claim_rows(ag):
             tool = 'tools/.nextbatch-fleet.py'
             open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src.replace(
                 slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:'))
-        p = subprocess.run([PY, '-I', tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,
-                            '--model=' + ag.model], cwd=RN, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS)
+        p = subprocess.run([PY, '-I', RN + '/' + tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,   # (from this app's folder)
+                            '--model=' + ag.model], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS)
     out = p.stdout + p.stderr
     m, iss = re.search(r'^claim: \S+ \(\S+\) (.+)$', out, re.M), re.search(r'from #(\d+)', out)
     held = re.search(r'still holds \d+ claimed row\(s\) on C\+\+ #(\d+) .*?\(([0-9A-F]{8})', out)
@@ -916,12 +930,13 @@ def selftest_claim_lock():
     """Two agents of one PC never read the claims at once: the claim lock is held until nextbatch has posted its claim."""
     import tempfile, types
     global T, RN, sh, doing
-    keep, seen = (T, RN, sh, doing, subprocess.run), []
+    keep, seen, where = (T, RN, sh, doing, subprocess.run), [], []
     T, RN, sh, doing = tempfile.mkdtemp(), tempfile.mkdtemp(), lambda *a, **k: '', lambda ag, text: None
     os.makedirs(RN + '/tools')
     open(RN + '/tools/nextbatch.py', 'w').close()
     def nextbatch(argv, **k):   # what nextbatch sees while it reads the claims and posts its own
         seen.append((RN_LOCK.locked(), os.path.exists(T + '/fleet-rn.lock'), k.get('timeout')))
+        where.append((argv[2], k.get('cwd')))   # the review's case: run from this app's folder, never the clone (its git.exe)
         return types.SimpleNamespace(stdout='nothing to claim', stderr='')
     subprocess.run = nextbatch
     kh, said = config.tools_held, []
@@ -936,6 +951,7 @@ def selftest_claim_lock():
         T, RN, sh, doing, subprocess.run = keep
         config.tools_held = kh; HELD[0] = 0
     assert seen == [(True, True, CLAIM_SECS)], seen   # held through the whole nextbatch run, in this process and the other
+    assert [w[1] for w in where] == [config.HERE] and where[0][0].endswith('/tools/nextbatch.py') and os.path.isabs(where[0][0]), where
     assert not RN_LOCK.locked() and CLAIM_STALE > 2400 > CLAIM_SECS
 
 
@@ -964,7 +980,7 @@ def selftest_r7():
     each row compiles alone; a full check never runs match.py --all past matches.csv flags that wait for an OK."""
     global T, WT
     g = globals()
-    keep = T, WT, g['git'], harness.compile_text, config.flags_held, config.tools_tree, config.tools_seen, subprocess.run
+    keep = T, WT, g['git'], harness.compile_text, config.flags_held, config.tools_tree, config.tools_seen, subprocess.run, config.run_tree, config.compiler_changed
     T, WT = tempfile.mkdtemp(), tempfile.mkdtemp().replace('\\', '/')
     try:
         os.makedirs(T + '/muse/harness')
@@ -989,15 +1005,46 @@ def selftest_r7():
         ran = []   # the full check: its tools/ are OK'd, but the checked-out matches.csv has rows that wait
         config.tools_tree, config.tools_seen = lambda d, rev='origin/main': 'same', lambda: {'cpp': {'tree': 'same'}}
         config.flags_held, g['git'] = (lambda wt: "matches.csv has 1 row(s) whose compiler flags aren't /O1"), (lambda *a: ran.append(a) or '')
-        subprocess.run = lambda *a, **k: (_ for _ in ()).throw(AssertionError('ran match.py --all'))
+        subprocess.run = config.run_tree = lambda *a, **k: (_ for _ in ()).throw(AssertionError('ran match.py --all'))
         full_check('e' * 40)
         assert ran == [('checkout', '-q', '--detach', 'e' * 40)] and 'e' * 40 in HELD_SHAS and 'e' * 40 not in CHECKED
+        config.flags_held, config.compiler_changed = (lambda wt: ''), (lambda s=None: "the XDK compiler's c2.dll changed")
+        full_check('f' * 40)   # the review's case: a compiler file changed since it was OK'd: no compile at all
+        assert 'f' * 40 in HELD_SHAS and 'f' * 40 not in CHECKED
+        config.compiler_changed, runs = (lambda s=None: ''), []
+        config.run_tree = lambda argv, secs, **k: runs.append((argv[1], secs, k['cwd'])) or types.SimpleNamespace(stdout='', returncode=1)
+        full_check('d' * 40)   # and it has a limit (match.py times no row), run from this app's folder
+        assert runs == [(WT + '/tools/match.py', full_secs(WT + '/matches.csv'), config.HERE)], runs
+        kc, d = os.cpu_count, tempfile.mkdtemp()   # 1000 rows on 4 CPUs: 250 rows each, each up to a compile's limit
+        open(d + '/m.csv', 'w').write('address,symbol,flags\n' + '82000000,x,/O2\n' * 1000)
+        os.cpu_count = lambda: 4
+        try:
+            assert full_secs(d + '/m.csv') == config.COMPILE_SECS * 251 and full_secs(d + '/none.csv') == 3600
+        finally:
+            os.cpu_count = kc; [os.remove(d + "/m.csv"), os.rmdir(d)]
+        # the review's committed-text case: the PR's commits get the same rule as harness --commit
+        g['git'], subprocess.run = keep[2], keep[7]
+        home = os.path.expanduser('~').replace('\\', '\\\\')
+        harness.compile_text = lambda wt, text, a, sym, fl: ok
+        tip2, kept2 = build(types.SimpleNamespace(name='muse', line='tester/muse (m)'), tip,
+                            [dict(addr='82000020', sym='Sub_82000020', flags='/O2', src='// 0x82000020: reads xC:/Users/jane/a\nint Sub_82000020();\n', issue='105'),
+                             dict(addr='82000030', sym='Sub_82000030', flags='/O2', src='// 0x82000030: k\nconst char *s = "%s\\\\k";\n' % home, issue='105')])
+        assert [r['addr'] for r in kept2] == ['82000020'] and '| 82000020 | reads x[path] | /O2 |' in gw('show', tip2 + ':README.md')
     finally:
-        T, WT, g['git'], harness.compile_text, config.flags_held, config.tools_tree, config.tools_seen, subprocess.run = keep
-        HELD_SHAS.discard('e' * 40)
+        T, WT, g['git'], harness.compile_text, config.flags_held, config.tools_tree, config.tools_seen, subprocess.run, config.run_tree, config.compiler_changed = keep
+        HELD_SHAS.difference_update({'e' * 40, 'f' * 40})
 
 
 def selftest():
+    config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
+    kx = config.exe   # the review's case: git and gh run only by their checked full path; a changed one isn't run
+    config.exe = lambda n: (_ for _ in ()).throw(RuntimeError('%s changed' % n))
+    try:
+        globals()['sh'](['git', '--version']); assert False
+    except RuntimeError as e:
+        assert str(e) == 'git changed'
+    finally:
+        config.exe = kx
     assert hist([1, 1, 3, 16, 40]) == '1: 2 · 2-3: 1 · 4-8: 0 · 9-15: 0 · 16-30: 1 · 31+: 1'
     assert words(['** 8221cac0  lis r10, 0        | li r11, 0xdac']) == '`lis r10, 0` | `li r11, 0xdac`'
     # the review's path case: a line from cl's messages names the try's folder under your Windows user; nor does gh_body post one

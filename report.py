@@ -224,7 +224,7 @@ TOOLS = {}   # (repo, its tools/ id, the OK'd commit) -> tools/ commits since, w
 
 
 def git_out(*a, d=None):
-    r = subprocess.run(['git', '-C', d or config.WT, *a], capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=config.NOWIN)
+    r = subprocess.run([config.exe('git'), '-C', d or config.WT, *a], capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=config.NOWIN)
     if r.returncode:
         raise RuntimeError(r.stderr.strip()[-200:])
     return r.stdout.strip()
@@ -748,14 +748,16 @@ def answer(cid, fn):
 
 
 def selftest():
+    config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
     got = clean({'cwd': 'C:\\x', 'a': ['ran F:/Users/billy/x.py ok', 'https://github.com/a/b/pull/1', '/c/Users/b/y',
                                        'C:\\Users\\b\\z', 'at \\\\pc\\share\\q', '12:30 / 3:00', 'http://127.0.0.1:11434/v1']})
     assert clean('cl at C:/Users/Jane Doe/xdk/cl.exe') == 'cl at [path]' and clean('image D:\\My Games\\GTA IV\\a.bin') == 'image [path]'
     assert got == {'a': ['ran [path]', 'https://github.com/a/b/pull/1', '[path]', '[path]', 'at [path]', '12:30 / 3:00', 'http://127.0.0.1:11434/v1']}, got
     # the review's cases: a path right after a colon, and file: links
+    assert clean('code 2:/home/jane/k') == 'code 2:[path]'   # (after a colon)
     assert [clean(s) for s in ('error:C:/Users/Jane/x.cpp', 'at ab:/home/jane/k', 'open file:///C:/Users/Jane/k.json', 'FILE://pc/share/k',
                                'see file:/tmp/x', 'https://a.b/file:/x', 'ok: 3/4 equal')] == \
-        ['error:[path]', 'at ab:[path]', 'open [path]', '[path]', 'see [path]', 'https://a.b/[path]', 'ok: 3/4 equal']
+        ['error:[path]', 'at a[path]', 'open [path]', '[path]', 'see [path]', 'https://a.b/[path]', 'ok: 3/4 equal']
     st = {'me': 'x', 'alerts': [{'id': 1, 'kind': 'merged', 'title': 'ran C:\\a\\b'}], 'near': [['82000000', .9, '9/10', 'w', '3']],
           'mycpp': {'fns': 1, 'bytes': 2}, 'prs': {'cpp': {'prs': [{'state': 'MERGED', 'mergedAt': str(i)} for i in range(30)]}}, 'at': {'x': 1}, 'now': 5}
     body, dg = payload(json.loads(json.dumps(st)))

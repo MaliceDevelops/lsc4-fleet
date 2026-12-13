@@ -39,7 +39,7 @@ LOCK = threading.Lock()
 
 
 def run(cmd, timeout=60):
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
+    r = subprocess.run(config.argv(cmd), capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
                        creationflags=NOWIN)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1][:300] if (r.stderr or r.stdout).strip()
@@ -180,7 +180,7 @@ $x.Item(1).AppendChild($t.CreateTextNode($env:PORTAL_T2)) > $null
 
 
 def toast(title, text):  # the text goes through the environment, never into the script
-    subprocess.Popen(['powershell', '-NoProfile', '-NonInteractive', '-Command', TOAST], creationflags=NOWIN,
+    subprocess.Popen([config.exe('powershell'), '-NoProfile', '-NonInteractive', '-Command', TOAST], creationflags=NOWIN,
                      env=dict(os.environ, PORTAL_T1=title, PORTAL_T2=text))
 
 
@@ -680,6 +680,10 @@ def settings_view():
         me = config.me()
     except Exception as e:
         me = None
+    try:   # git changed since you OK'd it (config.exe): the page still shows, with that OK at its top
+        tools = report.tools_change(s)
+    except RuntimeError:
+        tools = {}
     ks = config.keys()
     for a in s['agents']:
         a['keys'] = [{'name': k, 'set': bool(ks.get(k))} for k in a.get('keys', [])]
@@ -690,7 +694,7 @@ def settings_view():
                      or k[3:] in names and k.startswith('lm_') or k[6:] in names and k.startswith('model_')
                      or k.startswith(('add_', 'pair_')) or k.startswith('addkey_') and x.get('agent') in names
                      or k[5:] in kn and k.startswith('drop_') or k in ('cpp_repo', 'rust_repo', 'portal_port', 'path_xdk', 'path_image')},
-            'tools': report.tools_change(s),   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
+            'tools': tools,   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
             # this app's folder, code or keys that other accounts on this PC can change: said plainly, with the fix
             'acl': {'open': (o := config.acl_open()), 'ok': config.acl_ok(o), 'home': os.path.expanduser('~')},
             'map': report.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
@@ -863,8 +867,8 @@ def dry_run(name, say):
                 {'cpp': "C++ repo's", 'rust': "Rust repo's"}[w] for w in held))
             return False
         config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)
-        r = subprocess.run([config.PY, '-I', 'tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model=' + i['model'],
-                            '--dry-run'], cwd=config.RN, capture_output=True, text=True, encoding='utf-8', errors='replace',
+        r = subprocess.run([config.PY, '-I', config.RN + '/tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model=' + i['model'],
+                            '--dry-run'], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace',
                            timeout=1200, creationflags=NOWIN)
     for l in (r.stdout + r.stderr).strip().splitlines()[-40:]:
         say(l)
@@ -979,6 +983,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 map_wait(str(body.get('agent')), body.get('ok') is True, body.get('seen'))
                 return self.send_json(settings_view())
             if path == '/api/acl-ok':   # this page's OK, once, to start from a folder others can change; the map can't send this
+                config.pin()   # (and for each program and compiler file as it is now: their hashes are checked before each run)
                 config.write(config.ACL_OK, {'at': int(time.time()), 'open': config.acl_open()})
                 return self.send_json(settings_view())
             if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this
@@ -1010,6 +1015,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 def selftest():
+    config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
+    kx = config.exe   # the review's case: git, gh and powershell run only by their checked full path
+    config.exe = lambda n: (_ for _ in ()).throw(RuntimeError('%s changed' % n))
+    try:
+        run(['gh', 'api', 'user']); assert False
+    except RuntimeError as e:
+        assert str(e) == 'gh changed'
+    finally:
+        config.exe = kx
     import tempfile
     f = {'generated_at': 'x', 'charts': {'days': [['2026-12-11', 10, 0, 0, 10, 0, 80, 100, 0, 0, 100, 0, 800, 20, 300]],
                                          'lb': [['d', {'Tester': [5, 1], 'tester': [2, 0]}]],
@@ -1096,7 +1110,12 @@ def selftest():
                 assert call('/api/job', ok, json.dumps({'kind': kind, 'agent': 'muse'}).encode()) == 400 and not jobs, kind
             assert call('/api/fleet', ok, b'{"action": "stop"}') == 200 and ran == [('--stop',)]   # stopping is never held
             assert call('/api/acl-ok', post, b'{}') == 403 and not config.acl_ok()   # the pass, as every /api/*
-            assert call('/api/acl-ok', ok, b'{}') == 200 and config.acl_ok()
+            pins, kp = [], config.pin
+            config.pin = lambda *a, **k: pins.append(1)
+            try:   # the OK also takes each program and compiler file as it is now (their hashes are checked before each run)
+                assert call('/api/acl-ok', ok, b'{}') == 200 and config.acl_ok() and pins == [1]
+            finally:
+                config.pin = kp
             assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and ran[-1] == ('--up',)
             assert call('/api/job', ok, b'{"kind": "check"}') == 200 and jobs == ['check']
             config.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state', ['INTERACTIVE'])]
@@ -1304,7 +1323,7 @@ def selftest():
         kw = config.tools_held, config.git, config.workers, subprocess.run   # Dry-run runs the Rust repo's nextbatch: not while its tools/ is held
         said, gits = [], []
         config.tools_held, config.git, config.workers = lambda: ['rust'], lambda *a, **k: gits.append(a) or '', lambda: {'muse': {'agent': 'muse', 'model': 'm'}}
-        subprocess.run = lambda *a, **k: gits.append(a) or types.SimpleNamespace(stdout='', stderr='', returncode=0)
+        subprocess.run = lambda *a, **k: gits.append(a + (k.get('cwd'),)) or types.SimpleNamespace(stdout='', stderr='', returncode=0)
         try:
             assert dry_run('muse', said.append) is False and gits == [('fetch', '-q', 'origin', 'main')] and "OK them at the top" in said[-1], said
             import fleet   # the review's race: Dry run's fetch and checkout wait while a fleet claim holds the Rust clone
@@ -1315,6 +1334,10 @@ def selftest():
                 assert gits == [] and "waiting for the fleet's claim" in said[0], (gits, said)
             th.join(30)
             assert gits[0] == ('fetch', '-q', 'origin', 'main') and not os.path.exists(fleet.T + '/fleet-rn.lock')
+            config.tools_held, gits[:] = (lambda: []), []   # the review's case: nextbatch runs from this app's folder, not the clone
+            dry_run('muse', said.append)
+            nb = [x for x in gits if isinstance(x[0], list)]
+            assert len(nb) == 1 and nb[0][0][2] == config.RN + '/tools/nextbatch.py' and nb[0][1] == config.HERE, nb
         finally:
             config.tools_held, config.git, config.workers, subprocess.run = kw
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},

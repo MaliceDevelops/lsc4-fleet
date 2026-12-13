@@ -35,7 +35,13 @@ checks and installs what's missing (with your OK), and does the setup. It starts
    Python itself, LiteLLM, your XDK's compiler and headers, the game image, and each program it starts from PATH: `uv`,
    `git`, `gh`, `claude`, `codex`, `opencode`, with every PATH folder Windows searches before it), listing each with who
    can change it, and Start, Test, Dry-run and Check setup wait until you fix it or OK it once there. The OK is for the
-   list the page showed: a new folder or account that can write there asks again.
+   list the page showed: a new folder or account that can write there asks again. Each folder above those counts too
+   (whoever may rename one can put a folder of their own in its place), and so does an owner that isn't you, SYSTEM,
+   Administrators or TrustedInstaller.
+   `git`, `gh`, `uv`, `powershell` and `taskkill` run by the full path Windows found the first time (never from the
+   working folder), and they and the XDK compiler's files (`cl.exe`, `c1xx.dll`, `c2.dll` and the DLLs they load) are
+   checked against their hash before every run and every compile: one that changed stops with a message, and the
+   settings page lists it until you OK it (say, after you updated Git).
 1. Double-click `start.cmd`. It installs what Python needs (wheels only, from PyPI, each checked against
    `requirements.txt`'s hashes, with no pip config file or `PIP_` variable read) and opens the settings page,
    http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start and
@@ -91,14 +97,20 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   `address,symbol,flags`, or a row with extra fields can't be OK'd at all: the team has to fix it. A repo source the
   AI's code includes may include only what the AI's own code may, and neither may use `#pragma`, `__pragma`, `_Pragma`
   or `##`, even split across lines, and none may be a link or lead out of the clone, so no file from outside the repo
-  reaches the compiler's errors; each try compiles alone in a fresh, empty folder that's deleted afterwards. A try
-  counts as EXACT only when `match.py` itself says so (its exit code, and its own last line for that address): a file
-  that doesn't compile can make `cl` print any text, a fake verdict too.
+  reaches the compiler's errors. Each compile runs in a fresh folder that's deleted afterwards and holds only that file
+  and the repo files it includes, as checked: `INCLUDE` is the XDK's headers only (as the C++ repo's SETUP.md has it), so
+  a header the XDK asks for but doesn't ship (`xbcrash.h` wants `<xboxdbg.h>`) can't be read from `src/`. What the AI
+  is told of a compile has every path on this PC and anything shaped like a key blanked. A compile that runs past
+  2 minutes is stopped with everything it started (`match.py --all` gets 2 minutes a row, one row per CPU, an hour at least). A try counts as EXACT only when
+  `match.py` itself says so (its exit code, and its own last line for that address): a file that doesn't compile can
+  make `cl` print any text, a fake verdict too. `nextbatch.py` and `match.py` run from this app's folder, not a clone's.
 - **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
   holds only its sign-in (and not at all if its code-mode host is on), OpenCode with an empty config folder. A
   committed source keeps only its first comment line, and a PR's "what changed" lines can't open links or mentions. A model name is passed as `--model=NAME`, never as a switch, and
   what a model or the map chose shows up in PRs and claims without @mentions, #numbers or links. Nothing the fleet
-  posts carries a path on this PC (they name your Windows user).
+  posts carries a path on this PC (they name your Windows user), even one glued to a word. A path in a committed
+  source's first comment (the README row) is blanked; a source whose code names a place on this PC (your home or user
+  name, this app, the XDK, the image) isn't committed, as blanking a string would change the code.
 - **The LiteLLM proxy gets a new random admin key each time it starts** (it was the fixed `sk-local` before), and runs
   one pinned LiteLLM release from its own folder, installed only from files whose hashes match
   `litellm-requirements.txt`. A model or address that names `os.environ/` or `oidc/` (which LiteLLM reads as one of this

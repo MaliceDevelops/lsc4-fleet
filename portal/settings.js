@@ -164,14 +164,17 @@ function drawAcl(a) {   // this app's folder, code or keys that other accounts o
   const k = JSON.stringify(a || {});
   if (k === aclWas) return;
   aclWas = k;
-  const o = a?.open || [], who = [...new Set(o.flatMap(x => x[1]))];
+  const o = a?.open || [], who = [...new Set(o.flatMap(x => x[1]).filter(w => !w.startsWith('(')).map(w => w.replace(/ \(owner\)$/, '')))];
+  const changed = o.some(x => x[1].some(w => w.startsWith('(')));   // a program or compiler file whose hash changed
   $('#aclwarn').hidden = !o.length;
-  $('#aclwarn').innerHTML = o.length ? `<div class="warn mapwait"><b>Other accounts on this PC can change this app${a.ok ? '' : ': the fleet won\'t start or run checks until that\'s fixed or you OK it'}.</b>
+  $('#aclwarn').innerHTML = o.length ? `<div class="warn mapwait"><b>${who.length ? 'Other accounts on this PC can change this app' : 'A program the fleet runs changed'}${a.ok ? '' : who.length ? ': the fleet won\'t start or run checks until that\'s fixed or you OK it' : ': the fleet won\'t run it, or compile, until you OK it'}.</b>
     Anyone who signs in to this PC could then change what the fleet runs, read your keys, or change what it goes by (settings, state/,
-    the Python it runs on, the XDK's compiler and headers, the game image, the programs it starts from PATH). Every one, and who may change it${a.ok ? '' : ' (the OK is for these)'}:
+    the Python it runs on, the XDK's compiler and headers, the game image, the programs it starts from PATH). A folder above one counts too:
+    whoever may rename it can put a folder of their own, with their own files, in its place. Every one, and who may change it${a.ok ? '' : ' (the OK is for these)'}:
     <ul class="oddrows">${o.map(([p, w]) => `<li><span class="mono">${esc(p)}</span>: ${esc(w.join(', '))}</li>`).join('')}</ul>
-    <b>Fix:</b> move this app's folder under your own profile, for example <span class="mono">${esc(a.home + '\\lsc4-fleet')}</span>, and run start.cmd from
-    there; for the rest, in each folder's Properties &gt; Security, take Modify and Write away from ${esc(who.join(' and '))}. This page checks again by itself.
+    ${who.length ? `<b>Fix:</b> move this app's folder under your own profile, for example <span class="mono">${esc(a.home + '\\lsc4-fleet')}</span>, and run start.cmd from
+    there; for the rest, in each folder's Properties &gt; Security, take Modify and Write away from ${esc(who.join(' and '))}, and make yourself the owner where an owner is listed.` : ''}
+    ${changed ? 'A program or compiler file marked changed: if you updated it yourself, OK it, and the fleet runs it as it is now.' : ''} This page checks again by itself.
     ${a.ok ? '<span class="muted">You OK\'d starting anyway.</span>' : '<span class="btns"><button data-acl>OK, start anyway (asks once)</button></span>'}</div>` : '';
 }
 $('#aclwarn').onclick = async e => {

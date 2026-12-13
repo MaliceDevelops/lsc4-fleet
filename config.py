@@ -7,7 +7,12 @@ state/ holds the fleet's own clones (state/cpp, state/rust), each worker's harne
 
   python -I config.py --selftest
 """
-import csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, time
+import csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+
+# Windows runs a program named without a folder (git, gh, ...) from the working folder first, before PATH, unless this is
+# set; nextbatch.py and match.py are run with a clone as theirs, so a git.exe the team merged there would run. Their
+# children (and ours) inherit it.
+os.environ['NoDefaultCurrentDirectoryInExePath'] = '1'
 
 HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/')
 STATE = HERE + '/state'
@@ -144,12 +149,24 @@ TOKEN = re.compile(r'\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|A[KS]
                    # an AWS secret access key: 40 of A-Z a-z 0-9 / +, with upper, lower and a digit (so never a git commit id)
                    r'|(?<![A-Za-z0-9/+])(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])')
 # A path on this PC (C:\..., \\server\..., /Users/..., file:/...), to the end of the text around it: a path may hold spaces
-PATH = re.compile(r'(?:(?<![\w/.])(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|mnt|tmp|[A-Za-z])/)|(?i:\bfile:/))[^"\'<>|\r\n]*')
+# (a drive path even right after a letter, as "x" __FILE__ makes it; X:// is a link's scheme, not a path)
+PATH = re.compile(r'(?:[A-Za-z]:(?:\\|/(?!/))|(?<![\w/.])(?:\\\\|/(?:Users|home|mnt|tmp|[A-Za-z])/)|(?i:\bfile:/))[^"\'<>|\r\n]*')
 
 
 def paths(text):
     """text with every path on this PC blanked: they name your Windows user, and the places the fleet keeps things."""
     return PATH.sub('[path]', str(text))
+
+
+def local(text):
+    """Whether text names a place on this PC: your home folder or \\Users\\<you> on any drive, the temp folder, this app's
+    folder, the XDK or the game image's folder (in either slash, any case, and with C's doubled backslashes)."""
+    norm = lambda t: re.sub(r'\\+', r'\\', str(t).replace('/', '\\')).lower().rstrip('\\')
+    t, home = norm(text), os.path.expanduser('~')
+    s = load()
+    roots = [home, tempfile.gettempdir(), HERE, xdk(s), os.path.dirname(s.get('image') or '')]
+    pats = [re.escape(norm(r)) for r in roots if len(norm(r)) > 3] + [r'\\(?:users|home)\\' + re.escape(os.path.basename(home).lower())]
+    return bool(re.search(r'(?:%s)(?![\w.-])' % '|'.join(pats), t))
 
 
 def scrub(text):
@@ -190,7 +207,7 @@ ME = []
 def me():
     """Your GitHub login, from gh (cached once found)."""
     if not ME:
-        r = subprocess.run(['gh', 'api', 'user', '-q', '.login'], capture_output=True, text=True, creationflags=NOWIN)
+        r = subprocess.run([exe('gh'), 'api', 'user', '-q', '.login'], capture_output=True, text=True, creationflags=NOWIN)
         if r.returncode or not r.stdout.strip():
             raise RuntimeError('gh is not signed in: run  gh auth login')
         ME.append(r.stdout.strip())
@@ -260,11 +277,11 @@ LITELLM_VENV = STATE + '/litellm'
 def litellm_exe(install=False):
     """LiteLLM as LITELLM_REQ pins it, in its own venv. With install (Start fleet, one process for all the fleets): made
     again when that file changed, with uv pip install --require-hashes, so a package that isn't the one pinned stops it."""
-    exe, mark = LITELLM_VENV + '/Scripts/litellm.exe', LITELLM_VENV + '/pinned.sha256'
+    lx, mark = LITELLM_VENV + '/Scripts/litellm.exe', LITELLM_VENV + '/pinned.sha256'
     h = hashlib.sha256(open(LITELLM_REQ, 'rb').read()).hexdigest()
     try:
-        if os.path.exists(exe) and open(mark, encoding='ascii').read() == h:
-            return exe
+        if os.path.exists(lx) and open(mark, encoding='ascii').read() == h:
+            return lx
     except OSError:
         pass
     if not install:
@@ -276,12 +293,12 @@ def litellm_exe(install=False):
     for a in (['venv', '-q', '--no-config', '--python', getattr(sys, '_base_executable', sys.executable), LITELLM_VENV],
               ['pip', 'install', '-q', '--no-config', '--no-build', '--index-url', 'https://pypi.org/simple', '--require-hashes',
                '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/Scripts/python.exe']):
-        r = subprocess.run(['uv', *a], cwd=HERE, env=env, capture_output=True, text=True, errors='replace', timeout=900, creationflags=NOWIN)
+        r = subprocess.run([exe('uv'), *a], cwd=HERE, env=env, capture_output=True, text=True, errors='replace', timeout=900, creationflags=NOWIN)
         if r.returncode:
             raise OSError('uv %s: %s' % (a[0], (r.stdout + r.stderr).strip()[-300:]))
     with open(mark, 'w', encoding='ascii') as f:
         f.write(h)
-    return exe
+    return lx
 
 
 def proxy_argv(w, info):
@@ -302,6 +319,25 @@ def proxy_key(w):
     return json.load(open('%s/%s/litellm.yaml' % (STATE, w), encoding='utf-8'))['general_settings']['master_key']
 
 
+COMPILE_SECS = 120   # one compile's limit: a template that doubles at each step can run on for hours
+
+
+def run_tree(argv, secs, **kw):
+    """subprocess.run with text output that, past secs, ends argv's whole process tree (cl.exe under match.py too),
+    then returns what it printed, with a line saying so; returncode is then not 0."""
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace', creationflags=NOWIN, **kw) as p:
+        try:
+            out, err = p.communicate(timeout=secs)
+        except subprocess.TimeoutExpired:
+            try:
+                subprocess.run([exe('taskkill'), '/PID', str(p.pid), '/T', '/F'], capture_output=True, timeout=60, creationflags=NOWIN)
+            finally:
+                p.kill()
+            out, err = p.communicate()
+            err += '\nerror: stopped after %d s: it ran too long\n' % secs
+        return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
 def launch(argv, cwd, logpath, env=None):
     """Start a process with no window that outlives this one and the terminal or Claude Code session (breaks away from its job)."""
     with open(logpath, 'ab') as f:   # CREATE_NO_WINDOW (children share its hidden console) | NEW_PROCESS_GROUP | BREAKAWAY_FROM_JOB
@@ -314,9 +350,90 @@ def xdk(s=None):
 
 
 def compile_env(s=None):
+    """match.py's environment. INCLUDE is the XDK's headers only, as the C++ repo's SETUP.md has it: with src/ on it too, an
+    XDK header that asks for one the XDK doesn't ship (xbcrash.h for <xboxdbg.h>) would read a src/ file no check saw."""
     s = s or load()
-    return dict(os.environ, XBOX_CL=xdk(s) + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'),
-                INCLUDE=xdk(s) + '/include/xbox;' + WT + '/src')
+    return dict(os.environ, XBOX_CL=xdk(s) + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'), INCLUDE=xdk(s) + '/include/xbox')
+
+
+# ---- the programs it runs: by full path, each checked against its hash as you OK'd it, before every run ------------
+
+PINS = STATE + '/pins.json'   # {'exe': name -> full path, 'sha': path -> sha256}: as first used, or as you last OK'd them
+EXES = ('git', 'gh', 'uv', 'powershell', 'taskkill')
+CL_FILES = ('cl.exe', 'cl.exe.manifest', 'c1.dll', 'c1xx.dll', 'c2.dll', 'mspdb80.dll', 'mspdbcore.dll', 'msobj80.dll', 'tlbref.dll',
+            '1033/clui.dll', 'Microsoft.VC80.CRT.manifest', 'msvcr80.dll', 'msvcp80.dll')   # (as a compile loads them; the
+# manifests say how Windows starts cl.exe and where it may take its C runtime from: this folder's copy among them)
+
+
+def sha(p):
+    try:
+        with open(p, 'rb') as f:
+            return hashlib.file_digest(f, 'sha256').hexdigest()
+    except OSError:
+        return ''
+
+
+def pins():
+    try:
+        p = json.load(open(PINS, encoding='utf-8'))
+        return {'exe': dict(p['exe']), 'sha': dict(p['sha'])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {'exe': {}, 'sha': {}}
+
+
+def cl_files(s=None):
+    """The XDK compiler's files that a compile loads (cl.exe and its manifest, its front and back ends, their DLLs and messages)."""
+    x = xdk(s)
+    return [x + '/bin/win32/' + f for f in CL_FILES if x and os.path.isfile(x + '/bin/win32/' + f)]
+
+
+def pin(names=EXES, files=None, fresh=True):
+    """Record each named program's full path where Windows finds it now (never in the working folder: see the top), and the
+    hash of it and of the compiler's files: once at first use (fresh False: only what isn't recorded yet), and again on
+    the settings page's OK."""
+    p = {'exe': {}, 'sha': {}} if fresh else pins()
+    for n in names:
+        if fresh or not p['exe'].get(n):
+            p['exe'][n] = (shutil.which(n) or '').replace('\\', '/')
+    for f in [x for x in p['exe'].values() if x] + (cl_files() if files is None else files):
+        if fresh or f not in p['sha']:
+            p['sha'][f] = sha(f)
+    write(PINS, p)
+    return p
+
+
+def exe(name):
+    """name's full path as recorded (pin), once its file still has the hash it had then; else it isn't run."""
+    p = pins()
+    if not p['exe'].get(name) or p['exe'][name] not in p['sha']:
+        p = pin([name], [], fresh=False)
+    path = p['exe'][name]
+    if not path:
+        raise RuntimeError('%s: not found on PATH' % name)
+    if sha(path) != p['sha'][path]:
+        raise RuntimeError("%s (%s) changed since you OK'd it, so the fleet won't run it: if you updated it yourself, press "
+                           "OK at the top of this PC's settings page" % (name, path))
+    return path
+
+
+def argv(cmd):
+    """cmd with a program of EXES named by its checked full path (exe)."""
+    return [exe(cmd[0]), *cmd[1:]] if cmd and cmd[0] in EXES else list(cmd)
+
+
+def compiler_changed(s=None):
+    """'' when each of the XDK compiler's files has the hash it had when first used or OK'd, else why not to compile."""
+    files, p = cl_files(s), pins()
+    if new := [f for f in files if f not in p['sha']]:
+        p = pin([], new, fresh=False)
+    bad = [f for f in files if sha(f) != p['sha'][f]]
+    return ("the XDK compiler's %s changed since you OK'd it: if you changed it yourself, press OK at the top of this PC's "
+            "settings page" % ', '.join(os.path.basename(f) for f in bad)) if bad else ''
+
+
+def changed():
+    """[(path, why)]: each recorded program or compiler file whose hash isn't what you OK'd."""
+    return [(f, ["(changed since you OK'd it)" if os.path.exists(f) else "(gone since you OK'd it)"]) for f, h in pins()['sha'].items() if sha(f) != h]
 
 
 # ---- setup ---------------------------------------------------------------------------------------------------------
@@ -325,7 +442,7 @@ CRED = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-creden
 
 
 def git(*a, cwd=None, timeout=1800):
-    r = subprocess.run(['git', *CRED, *a], cwd=cwd, capture_output=True, text=True, timeout=timeout, creationflags=NOWIN)
+    r = subprocess.run([exe('git'), *CRED, *a], cwd=cwd, capture_output=True, text=True, timeout=timeout, creationflags=NOWIN)
     if r.returncode:
         raise RuntimeError('git %s: %s' % (a[0], (r.stderr or r.stdout).strip()[-400:]))
     return r.stdout
@@ -347,7 +464,7 @@ def setup_repos(say=print):
         git('config', '--replace-all', 'credential.helper', '', cwd=d)
         git('config', '--add', 'credential.helper', '!gh auth git-credential', cwd=d)
     # commits carry your GitHub noreply address, never a private one
-    uid = subprocess.run(['gh', 'api', 'user', '-q', '.id'], capture_output=True, text=True, creationflags=NOWIN).stdout.strip()
+    uid = subprocess.run([exe('gh'), 'api', 'user', '-q', '.id'], capture_output=True, text=True, creationflags=NOWIN).stdout.strip()
     git('config', 'user.name', me(), cwd=WT)
     git('config', 'user.email', '%s+%s@users.noreply.github.com' % (uid, me()), cwd=WT)
     tools_record()   # a new clone's tools/ is the one the fleet may run; a later change waits for an OK on this PC
@@ -355,6 +472,7 @@ def setup_repos(say=print):
         say("the C++ repo's tools/ changed since you OK'd it: OK it on this PC's settings page, then Set up repos again")
     elif os.path.exists(xdk(s) + '/bin/win32/cl.exe'):   # SETUP.md: once per XDK copy, stops a kernel memory leak on Windows 11
         subprocess.run([PY, '-I', WT + '/tools/xdk_asinvoker.py', xdk(s) + '/bin/win32/cl.exe'], capture_output=True, creationflags=NOWIN)
+        p = pins(); p['sha'].update({f: sha(f) for f in cl_files(s)}); write(PINS, p)   # (it may change cl.exe.manifest: as it is now, OK'd)
     say('repos ready')
 
 
@@ -432,13 +550,13 @@ def odd_id(rows):
 def tools_tree(d, rev='origin/main'):
     """The git ids of tools/ and HOW-TO-MATCH.md at rev in the clone d, as one ('' when there's no tools/), and of
     matches.csv's rows with odd flags when it has any: a change to any of them waits for an OK on this PC."""
-    r = subprocess.run(['git', '-C', d, 'ls-tree', rev, '--', *STEER, 'matches.csv'], capture_output=True, text=True, creationflags=NOWIN)
+    r = subprocess.run([exe('git'), '-C', d, 'ls-tree', rev, '--', *STEER, 'matches.csv'], capture_output=True, text=True, creationflags=NOWIN)
     ids = {p: l.split()[2] for l in r.stdout.splitlines() if '\t' in l for p in [l.split('\t', 1)[1]]} if r.returncode == 0 else {}
     if 'tools' not in ids:
         return ''
     odd = {'odd': [], 'never': []}
     if 'matches.csv' in ids:
-        b = subprocess.run(['git', '-C', d, 'cat-file', 'blob', ids['matches.csv']], capture_output=True, creationflags=NOWIN)
+        b = subprocess.run([exe('git'), '-C', d, 'cat-file', 'blob', ids['matches.csv']], capture_output=True, creationflags=NOWIN)
         odd = odd_rows(b.stdout, ids['matches.csv']) if b.returncode == 0 else {'odd': [], 'never': [['', '', 'matches.csv could not be read']]}
     ODD_AT[d, rev] = odd
     return ' '.join(ids.get(p, '-') for p in STEER) + odd_id(odd)
@@ -488,8 +606,12 @@ def tools_record(trees=None):
 
 WIDE = {'S-1-1-0': 'Everyone', 'S-1-5-32-545': 'Users', 'S-1-5-11': 'Authenticated Users', 'S-1-5-4': 'INTERACTIVE',
         'S-1-2-0': 'LOCAL'}   # by SID: any language
-TRUST = {'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0'}   # SYSTEM, Administrators, CREATOR OWNER (whoever made the file: you, here)
+TRUST = {'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4'}   # SYSTEM, Administrators, CREATOR OWNER and OWNER RIGHTS (the
+# owner, who is checked as such: acl_open)
 CHANGE = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000   # write, add, delete, ACL, owner, generic
+# A folder above one of them: who can rename or delete it (or a folder in it), or change its permissions or owner, can put
+# a folder of their own in its place, with their own copy of everything under it. (A drive's root can't be renamed.)
+ABOVE = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
 ACL_OK = STATE + '/acl_ok.json'   # you OK'd running the fleet from a folder others can change (once)
 
 
@@ -498,7 +620,7 @@ def programs():
     folder searched before it: whoever can write one of those can put a program of their own in its place."""
     dirs, out = [d for d in os.environ.get('PATH', '').split(os.pathsep) if d], []
     key = lambda p: os.path.normcase(os.path.abspath(p))
-    for p in [shutil.which(n) for n in ('uv', 'git', 'gh', 'claude', 'codex')] + [opencode_exe()]:
+    for p in [shutil.which(n) for n in ('uv', 'git', 'gh', 'claude', 'codex', 'powershell', 'taskkill')] + [opencode_exe()]:
         if p and os.path.exists(p):
             k = next((i for i, d in enumerate(dirs) if key(d) == key(os.path.dirname(p))), 0)
             out += dirs[:k] + [os.path.dirname(p), p]
@@ -524,9 +646,10 @@ def guarded():
         p.replace('\\', '/') for p in dict.fromkeys(py)]
 
 
-def other(sid, me, owner):
-    """An account or group that isn't you, the path's owner, SYSTEM, Administrators or a Windows service (NT SERVICE\\...)."""
-    return sid not in TRUST and sid not in (me, owner) and not sid.startswith('S-1-5-80-')
+def other(sid, me):
+    """An account or group that isn't you, SYSTEM, Administrators or a Windows service (NT SERVICE\\..., TrustedInstaller
+    too). A path's owner is no exception: an account that owns one may change it, so that's listed as well (acl_open)."""
+    return sid not in TRUST and sid != me and not sid.startswith('S-1-5-80-')
 
 
 def my_sid():
@@ -568,8 +691,10 @@ def sid_name(adv, psid, sid):
 
 def acl_open(paths=None):
     """[(path, [who])]: those of guarded() that someone besides you may change (Everyone, Users, Authenticated Users,
-    INTERACTIVE, LOCAL or any other account: other()), so they could change what the fleet runs, or read your keys. It
-    only reads the permissions: changing them is yours to do."""
+    INTERACTIVE, LOCAL or any other account: other(), and an owner that's one of those), so they could change what the
+    fleet runs, or read your keys; each folder above them that such an account may rename or delete (ABOVE); and each
+    program or compiler file whose hash changed since you OK'd it (changed()). It only reads the permissions: changing
+    them is yours to do."""
     if os.name != 'nt':
         return []
     import ctypes
@@ -579,14 +704,24 @@ def acl_open(paths=None):
     adv.GetNamedSecurityInfoW.argtypes = [W.LPCWSTR, ctypes.c_int, W.DWORD, P, P, P, P, P]
     adv.GetAce.argtypes, adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, W.DWORD, P], [ctypes.c_void_p, ctypes.POINTER(W.LPWSTR)]
     k32.LocalFree.argtypes = [ctypes.c_void_p]
-    out, me = [], my_sid()
-    for p in paths or guarded():
+    out, me, done = [], my_sid(), set()
+    todo = [(p, CHANGE) for p in (paths or guarded())]
+    for p, _ in list(todo):   # then each folder above them, once
+        while (up := os.path.dirname(p.rstrip('\\/'))) and up != p.rstrip('\\/'):
+            todo.append((up, ABOVE if os.path.dirname(up.rstrip('\\/')) != up.rstrip('\\/') else ABOVE & ~0x10000))
+            p = up
+    for p, mask in todo:
+        if os.path.normcase(os.path.abspath(p)) in done:
+            continue
+        done.add(os.path.normcase(os.path.abspath(p)))
         dacl, sd, own, who, o = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), [], W.LPWSTR()
         if not os.path.exists(p) or adv.GetNamedSecurityInfoW(p, 1, 1 | 4, ctypes.byref(own), None, ctypes.byref(dacl), None, ctypes.byref(sd)):   # SE_FILE_OBJECT: owner, DACL
             continue
         owner = o.value if own.value and adv.ConvertSidToStringSidW(own.value, ctypes.byref(o)) else ''
         if owner:
             k32.LocalFree(o)
+            if other(owner, me):   # an owner may always change the permissions
+                who.append(sid_name(adv, own.value, owner) + ' (owner)')
         try:
             if not dacl.value:   # no list at all: anyone may do anything
                 who = ['Everyone']
@@ -595,17 +730,17 @@ def acl_open(paths=None):
                 if not adv.GetAce(dacl, i, ctypes.byref(ace)):
                     continue
                 kind, flags = ctypes.c_ubyte.from_address(ace.value).value, ctypes.c_ubyte.from_address(ace.value + 1).value
-                if kind not in (0, 9) or flags & 0x8 or not ctypes.c_uint32.from_address(ace.value + 4).value & CHANGE:   # an allow that applies here
+                if kind not in (0, 9) or flags & 0x8 or not ctypes.c_uint32.from_address(ace.value + 4).value & mask:   # an allow that applies here
                     continue
                 if adv.ConvertSidToStringSidW(ace.value + 8, ctypes.byref(s)):
                     sid = s.value; k32.LocalFree(s)
-                    if other(sid, me, owner) and (n := sid_name(adv, ace.value + 8, sid)) not in who:
+                    if other(sid, me) and (n := sid_name(adv, ace.value + 8, sid)) not in who:
                         who.append(n)
         finally:
             k32.LocalFree(sd)
         if who:
-            out.append((p, who))
-    return out
+            out.append((p.replace('\\', '/'), who))
+    return out + (changed() if paths is None else [])
 
 
 def acl_ok(cur=None):
@@ -645,9 +780,12 @@ def check():
         add('GitHub sign-in (gh)', True, me())
     except Exception as e:
         add('GitHub sign-in (gh)', False, '', str(e) if shutil.which('gh') else 'install the GitHub CLI, then gh auth login')
-    ok = all(os.path.exists(d + '/.git') and 'gh auth' in subprocess.run(['git', 'config', '--get-all', 'credential.helper'],
-             cwd=d, capture_output=True, text=True, creationflags=NOWIN).stdout for d in (WT, RN))
-    add('Fleet clones (state/cpp, state/rust)', ok, '', 'press "Set up repos"')
+    try:
+        ok, fix = all(os.path.exists(d + '/.git') and 'gh auth' in subprocess.run([exe('git'), 'config', '--get-all', 'credential.helper'],
+                      cwd=d, capture_output=True, text=True, creationflags=NOWIN).stdout for d in (WT, RN)), 'press "Set up repos"'
+    except RuntimeError as e:   # git changed since you OK'd it
+        ok, fix = False, str(e)
+    add('Fleet clones (state/cpp, state/rust)', ok, '', fix)
     cl = xdk(s) + '/bin/win32/cl.exe'
     ok = os.path.exists(cl) and '14.00.6251' in open(cl, 'rb').read().decode('utf-16le', 'ignore')
     add('XDK compiler (cl 14.00.6251)', ok, cl, 'set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')
@@ -698,15 +836,93 @@ def smoke(s):
     a = next((a for a, r in rows.items() if not never(r) and FLAGS.fullmatch(r['flags'])), None)
     if not a:
         return False, 'matches.csv has no row with /O1, /O2 or /O2 /GR to test with'
-    r = subprocess.run([PY, 'tools/match.py', 'src/%s.cpp' % a], cwd=WT, env=compile_env(s),
-                       capture_output=True, text=True, errors='replace', timeout=300, creationflags=NOWIN)
+    if why := compiler_changed(s):
+        return False, why
+    r = run_tree([PY, WT + '/tools/match.py', WT + '/src/%s.cpp' % a], COMPILE_SECS, cwd=HERE, env=compile_env(s))
     ok = '-> EXACT' in r.stdout
     return ok, '%s EXACT' % a if ok else (r.stdout + r.stderr).strip()[-300:]
 
 
+def selftest_r10():
+    """Round 10: programs by checked full path, never from the working folder; a compile's whole process tree ends at its
+    limit; folders above a guarded one and its owner count; a place on this PC is found in any spelling."""
+    import tempfile
+    assert os.environ['NoDefaultCurrentDirectoryInExePath'] == '1'
+    env = {k: v for k, v in os.environ.items() if k.lower() != 'nodefaultcurrentdirectoryinexepath'}   # (Git Bash sets it too)
+    r = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, %r); import config, os; '
+                        'print(os.environ.get("NoDefaultCurrentDirectoryInExePath"))' % HERE],
+                       env=env, cwd=tempfile.gettempdir(), capture_output=True, text=True)
+    assert r.stdout.strip() == '1', r.stderr[-300:]   # importing config sets it, whatever started the app
+    d, cwd, kp = tempfile.mkdtemp(), os.getcwd(), os.environ['PATH']
+    shutil.copyfile(sys.executable, d + '/lsc4probe.exe')
+    os.chdir(d)
+    try:   # the review's case: a program in the working folder, not on PATH, is never found
+        assert shutil.which('lsc4probe') is None
+        try:
+            exe('lsc4probe'); assert False
+        except RuntimeError as e:
+            assert 'not found on PATH' in str(e)
+        os.environ['PATH'] = d + os.pathsep + kp
+        p = exe('lsc4probe')   # found on PATH: recorded with its hash at first use
+        assert os.path.normcase(p) == os.path.normcase(d.replace('\\', '/') + '/lsc4probe.exe') and argv(['lsc4probe', 'x']) == ['lsc4probe', 'x']
+        open(d + '/lsc4probe.exe', 'ab').write(b'changed')   # someone changed it: not run, and the settings page lists it
+        try:
+            exe('lsc4probe'); assert False
+        except RuntimeError as e:
+            assert "changed since you OK'd it" in str(e)
+        assert changed() == [(p, ["(changed since you OK'd it)"])]
+        pin(names=('lsc4probe',), files=[])   # the settings page's OK: as it is now
+        assert exe('lsc4probe') == p and changed() == []
+        open(d + '/lsc4probe.exe', 'ab').write(b'again')
+        assert (p, ["(changed since you OK'd it)"]) in acl_open()   # what the settings page lists, with its OK
+        pin(names=('lsc4probe',), files=[])
+        assert argv(['git', '-C', 'x'])[0] == exe('git') and os.path.isabs(exe('git'))
+    finally:
+        os.chdir(cwd); os.environ['PATH'] = kp; shutil.rmtree(d)
+    # the review's timeout case: past the limit the whole tree goes (cl.exe under match.py), not only the first process
+    d = tempfile.mkdtemp().replace('\\', '/')
+    t = time.time()
+    r = run_tree([sys.executable, '-c', 'import subprocess, sys; subprocess.run([sys.executable, "-c", "import os, time; '
+                  'open(%r, \'w\').write(str(os.getpid())); time.sleep(60)"])' % (d + '/pid')], 3)
+    pid = int(open(d + '/pid').read())
+    import ctypes
+    h = ctypes.WinDLL('kernel32').OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    code = ctypes.c_ulong()
+    alive = h and ctypes.WinDLL('kernel32').GetExitCodeProcess(h, ctypes.byref(code)) and code.value == 259   # STILL_ACTIVE
+    assert time.time() - t < 30 and r.returncode and 'stopped after 3 s' in r.stderr and not alive, (r.returncode, r.stderr, alive)
+    assert run_tree([sys.executable, '-c', 'print("ok")'], 30).stdout == 'ok\n'
+    shutil.rmtree(d, ignore_errors=True)
+    # the review's case: this PC's places in committed text, however spelled; another PC's (the game's own) aren't
+    home = os.path.expanduser('~')
+    for t in (home, home.upper().replace('\\', '/'), home.replace('\\', '\\\\'), 'D:\\Users\\%s\\x' % os.path.basename(home), HERE + '/state',
+              tempfile.gettempdir() + '\\lsc4-try-1\\a.cpp'):
+        assert local('const char *s = "%s";' % t), t
+    for t in ('X:\\rage\\gta\\a.cpp', 'C:\\Users\\%sx\\a' % os.path.basename(home), 'common:/data/x', 'int f() { return 1; }'):
+        assert not local(t), t
+    # the review's parent-folder case: each folder above a guarded one is read too, and an owner that isn't you counts
+    if os.name == 'nt':
+        f = tempfile.mkdtemp().replace('\\', '/') + '/x.txt'
+        open(f, 'w').close()
+        ko = globals()['other']
+        globals()['other'] = lambda *a: True   # every account untrusted: every folder up to the drive's root shows
+        try:
+            o = dict(acl_open([f]))
+        finally:
+            globals()['other'] = ko
+        up = [os.path.dirname(f)]
+        while os.path.dirname(up[-1].rstrip('/')) != up[-1].rstrip('/'):
+            up.append(os.path.dirname(up[-1].rstrip('/')).replace('\\', '/'))
+        assert all(u in o for u in [f] + up), (sorted(o), up)
+        assert any(w.endswith(' (owner)') for w in o[f])
+        assert acl_open([f]) == []   # (a file of yours in your temp folder: nothing to show)
+        shutil.rmtree(os.path.dirname(f))
+
+
 def selftest():
     import tempfile
-    global SETTINGS_FILE, KEYS_FILE, STATE
+    global SETTINGS_FILE, KEYS_FILE, STATE, PINS
+    PINS = tempfile.mkdtemp() + '/pins.json'   # (never this PC's own)
+    selftest_r10()
     global tools_held, smoke, flags_held   # the review's case: Check setup's test compile never runs held tools
     kh, ks, kf = tools_held, smoke, flags_held
     smoke, flags_held = (lambda s: (_ for _ in ()).throw(AssertionError('ran held tools'))), (lambda wt: '')
@@ -723,7 +939,7 @@ def selftest():
     if os.name == 'nt':
         assert acl_open([os.path.expanduser('~')]) == [], acl_open([os.path.expanduser('~')])
         pd = os.environ.get('ProgramData', 'C:/ProgramData')
-        assert acl_open([pd]) == [(pd, ['Users'])] and acl_open([pd + '/no-such-file']) == []
+        assert acl_open([pd]) == [(pd.replace('\\', '/'), ['Users'])] and acl_open([pd + '/no-such-file']) == []
         ko = globals()['other']   # every allow entry goes through other(): with none trusted, your own home is open to all in it
         globals()['other'] = lambda *a: True
         try:
@@ -755,8 +971,8 @@ def selftest():
             shutil.rmtree(x)
         me = my_sid()
         assert me.startswith('S-1-5-21-')
-        assert [other(s, me, 'S-1-5-21-9') for s in (me, 'S-1-5-21-9', 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-1')] == [False] * 6
-        assert all(other(s, me, 'S-1-5-21-9') for s in ('S-1-5-4', 'S-1-2-0', 'S-1-1-0', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-21-1-2-3-1001', 'S-1-5-19'))
+        assert [other(s, me) for s in (me, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4', 'S-1-5-80-956008885-1')] == [False] * 6
+        assert all(other(s, me) for s in ('S-1-5-4', 'S-1-2-0', 'S-1-1-0', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-21-1-2-3-1001', 'S-1-5-19', 'S-1-5-21-9'))
         keep = ACL_OK, globals()['acl_open']
         globals()['ACL_OK'] = tempfile.mkdtemp() + '/acl_ok.json'
         try:   # an OK covers what it showed only
@@ -790,10 +1006,17 @@ def selftest():
     globals()['WT'] = wt
     try:
         os.makedirs(wt + '/tools')
-        open(wt + '/tools/match.py', 'w').write('import sys, json\nopen("argv.json", "w").write(json.dumps(sys.argv[1:]))\nprint("-> EXACT")\n')
+        open(wt + '/tools/match.py', 'w').write('import sys, json, os\nopen(os.path.dirname(__file__) + "/../argv.json", "w").write('
+                                                'json.dumps([sys.argv[1:], os.getcwd()]))\nprint("-> EXACT")\n')
         open(wt + '/matches.csv', 'w').write('address,symbol,flags\n82000000,a,/O2\n82000010,b,/O1\n82000000,a,/Od\n')   # 82000000's last row is /Od
         s0 = {'xdk': 'C:/none', 'image': ''}
-        assert smoke(s0) == (True, '82000010 EXACT') and json.load(open(wt + '/argv.json')) == ['src/82000010.cpp']
+        kc = globals()['compiler_changed']   # the review's case: a compiler file changed since it was OK'd: not run
+        globals()['compiler_changed'] = lambda s=None: "the XDK compiler's c2.dll changed"
+        try:
+            assert smoke(s0) == (False, "the XDK compiler's c2.dll changed") and not os.path.exists(wt + '/argv.json')
+        finally:
+            globals()['compiler_changed'] = kc
+        assert smoke(s0) == (True, '82000010 EXACT') and json.load(open(wt + '/argv.json')) == [[wt + '/src/82000010.cpp'], HERE.replace('/', os.sep)]
         os.remove(wt + '/argv.json')
         open(wt + '/matches.csv', 'wb').write(b'address,symbol,flags,"n\n82000010,b,/X_UNCHECKED /O2"\n82000000,a,/O2\n')
         assert smoke(s0) == (False, 'matches.csv: its header is not exactly address,symbol,flags') and not os.path.exists(wt + '/argv.json')
@@ -805,6 +1028,9 @@ def selftest():
     assert plain('fixes #1 and closes #2, see https://evil.example/x cc @octocat') == 'fixes 1 and closes 2, see link cc octocat'
     assert paths('at C:\\Users\\Jane Doe\\AppData\\Local\\Temp\\lsc4-try-1\\82000000.cpp(3) : error C2143') == 'at [path]'
     assert paths('see https://github.com/a/b/pull/1, src/82000000.cpp, /O2 /GR') == 'see https://github.com/a/b/pull/1, src/82000000.cpp, /O2 /GR'
+    # the review's case: a path right after a letter, as "x" __FILE__ prints it
+    assert paths("'xC:\\Users\\jane\\a.cpp' : x") == "'x[path]' : x" and paths('xC:/Users/jane/a.cpp') == 'x[path]'
+    assert paths('std::vector, 12:30, file:///C:/x, http://127.0.0.1:1/v1') == 'std::vector, 12:30, [path]'
     assert plain('GH-5 www.evil.example owner/r#3 `x` ftp://a') == "5 link owner/r3 'x' link"
     assert plain('adds [docs](//example.com/x) and <a href=//example.com>y</a>, \\\\evil.example\\x') == 'adds [docs](link and <a href=link link'
     assert plain('int f(); // two.three words') == 'int f(); // two.three words'   # a comment is no link
@@ -881,19 +1107,19 @@ def selftest():
         sc = open(HERE + '/start.cmd').read()   # the review's case: no pip.ini (C:\ProgramData's or .venv's) and no PIP_ variable
         assert sc.index('set PIP_CONFIG_FILE=nul') < sc.index(' -m pip install ') and all(f in sc.split(' -m pip install ')[1].split('\n')[0] for f in (
             ' --isolated ', ' --only-binary :all: ', ' --index-url https://pypi.org/simple ', ' --require-hashes -r requirements.txt'))
-        ran, kr, kv = [], subprocess.run, LITELLM_VENV   # Start fleet installs it with every hash checked
-        globals()['LITELLM_VENV'] = d + '/lv'
+        ran, kr, kv, ke = [], subprocess.run, LITELLM_VENV, globals()['exe']   # Start fleet installs it with every hash checked
+        globals()['LITELLM_VENV'], globals()['exe'] = d + '/lv', lambda n: 'C:/x/%s.exe' % n
         subprocess.run = lambda a, **k: ran.append((a, k)) or (os.makedirs(LITELLM_VENV + '/Scripts', exist_ok=True), open(LITELLM_VENV + '/Scripts/litellm.exe', 'w').close(),
                                                               type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''}))[2]
         os.environ['UV_INDEX_URL'] = 'http://127.0.0.1:9/simple'
         try:
             assert litellm_exe(install=True) == LITELLM_VENV + '/Scripts/litellm.exe' and litellm_exe() == LITELLM_VENV + '/Scripts/litellm.exe'
-            assert [a for a, k in ran] == [['uv', 'venv', '-q', '--no-config', '--python', getattr(sys, '_base_executable', sys.executable), LITELLM_VENV],
-                                           ['uv', 'pip', 'install', '-q', '--no-config', '--no-build', '--index-url', 'https://pypi.org/simple',
+            assert [a for a, k in ran] == [['C:/x/uv.exe', 'venv', '-q', '--no-config', '--python', getattr(sys, '_base_executable', sys.executable), LITELLM_VENV],
+                                           ['C:/x/uv.exe', 'pip', 'install', '-q', '--no-config', '--no-build', '--index-url', 'https://pypi.org/simple',
                                             '--require-hashes', '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/Scripts/python.exe']]
             assert all(k['cwd'] == HERE and not any(v.upper().startswith('UV_') for v in k['env']) for a, k in ran)   # the review's uv.toml case
         finally:
-            subprocess.run, globals()['LITELLM_VENV'] = kr, kv
+            subprocess.run, globals()['LITELLM_VENV'], globals()['exe'] = kr, kv, ke
             os.environ.pop('UV_INDEX_URL')
         assert k1 != k2 and k1.startswith('sk-') and len(k1) > 40 and 'sk-local' not in json.dumps(ws['ergo']['litellm'])
         STATE = keep_state
