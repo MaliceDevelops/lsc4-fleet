@@ -37,9 +37,9 @@ S = {'at': {}, 'err': {}, 'alerts': []}
 LOCK = threading.Lock()
 
 
-def run(cmd, timeout=60):
+def run(cmd, timeout=60, env=None):
     r = subprocess.run(config.argv(cmd), capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
-                       creationflags=NOWIN)
+                       creationflags=NOWIN, env=env)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1][:300] if (r.stderr or r.stdout).strip()
                            else 'exit %d' % r.returncode)
@@ -180,7 +180,7 @@ $x.Item(1).AppendChild($t.CreateTextNode($env:PORTAL_T2)) > $null
 
 def toast(title, text):  # the text goes through the environment, never into the script
     subprocess.Popen([config.exe('powershell'), '-NoProfile', '-NonInteractive', '-Command', TOAST], creationflags=NOWIN,
-                     env=dict(os.environ, PORTAL_T1=title, PORTAL_T2=text))
+                     env=config.ps_env(PORTAL_T1=title, PORTAL_T2=text))
 
 
 SEEN = {}
@@ -223,7 +223,8 @@ def prs():
 def processes():
     q = ("Get-CimInstance Win32_Process -Filter \"Name='python.exe' or Name='codex.exe' or Name='ChatGPT.exe'\" | "
          "Select-Object Name,CommandLine,CreationDate | ConvertTo-Json -Compress")
-    out = run(['powershell', '-NoProfile', '-NonInteractive', '-Command', q], timeout=30).strip()
+    out = run(['powershell', '-NoProfile', '-NonInteractive', '-Command', q], timeout=30, env=config.ps_env()).strip()   # (its
+    # modules from Windows' own folder only: config.ps_env)
     rows = json.loads(out) if out else []
     return [r for r in (rows if isinstance(rows, list) else [rows])]
 
@@ -694,7 +695,8 @@ def settings_view():
                      or k[5:] in kn and k.startswith('drop_') or k in ('cpp_repo', 'rust_repo', 'portal_port', 'path_xdk', 'path_image')},
             'tools': tools,   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
             # this app's folder, code or keys that other accounts on this PC can change: said plainly, with the fix
-            'acl': {'open': (o := config.acl_open()), 'ok': config.acl_ok(o), 'home': os.path.expanduser('~')},
+            'acl': {'open': (o := config.acl_open()), 'ok': config.acl_ok(o), 'home': os.path.expanduser('~'),
+                    'codex': config.codex_policy() if config.find('codex') else ''},   # (the admin step Codex waits for)
             'map': report.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
 
 
@@ -984,7 +986,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 seen = body.get('seen')   # the list as the page showed it: one that changed since is refused, not OK'd
                 if json.loads(json.dumps(config.acl_open())) != seen:
                     raise ValueError('the list changed since this page showed it: look at it again')
-                config.pin()   # (and each program, the copies it runs and the compiler's copy as they are now: checked before each run)
+                config.pin_ok(seen)   # (each program it listed as the page showed it, hashes and all: config.pin_ok)
                 config.write(config.ACL_OK, {'at': int(time.time()), 'open': seen})
                 return self.send_json(settings_view())
             if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this
@@ -1025,6 +1027,16 @@ def selftest():
         assert str(e) == 'gh changed'
     finally:
         config.exe = kx
+    # the review's PowerShell case: the process list and the toast load modules from Windows' own folder only
+    envs, kr, kp, kx, km = [], globals()['run'], subprocess.Popen, config.exe, os.environ['PSModulePath']
+    globals()['run'] = lambda cmd, timeout=60, env=None: envs.append(env) or ''
+    subprocess.Popen, config.exe = (lambda *a, **k: envs.append(k['env'])), (lambda n: n)
+    os.environ['PSModulePath'] = 'F:\\User Folders\\Documents\\WindowsPowerShell\\Modules'   # (whatever this process has)
+    try:
+        processes(); toast('t', 'x')
+    finally:
+        globals()['run'], subprocess.Popen, config.exe, os.environ['PSModulePath'] = kr, kp, kx, km
+    assert [e['PSModulePath'] for e in envs] == [config.PS_MODULES] * 2 and envs[1]['PORTAL_T1'] == 't', envs
     import tempfile
     f = {'generated_at': 'x', 'charts': {'days': [['2026-12-11', 10, 0, 0, 10, 0, 80, 100, 0, 0, 100, 0, 800, 20, 300]],
                                          'lb': [['d', {'Tester': [5, 1], 'tester': [2, 0]}]],
@@ -1111,16 +1123,21 @@ def selftest():
                 assert call('/api/job', ok, json.dumps({'kind': kind, 'agent': 'muse'}).encode()) == 400 and not jobs, kind
             assert call('/api/fleet', ok, b'{"action": "stop"}') == 200 and ran == [('--stop',)]   # stopping is never held
             assert call('/api/acl-ok', post, b'{}') == 403 and not config.acl_ok()   # the pass, as every /api/*
-            pins, kp = [], config.pin
-            config.pin = lambda *a, **k: pins.append(1)
+            pins, kp = [], config.pin_ok
+            config.pin_ok = lambda seen: (_ for _ in ()).throw(ValueError('uv changed since this page showed it: look at it again'))
+            try:   # a program changed after the page showed it: nothing OK'd
+                assert call('/api/acl-ok', ok, json.dumps({'seen': [['C:/x/lsc4-fleet', ['Authenticated Users']]]}).encode()) == 400 and not config.acl_ok()
+            finally:
+                config.pin_ok = kp
+            config.pin_ok = lambda seen: pins.append(seen)
             try:   # the OK also takes each program and compiler file as it is now (their hashes are checked before each run)
                 assert call('/api/acl-ok', ok, b'{}') == 400 and not config.acl_ok() and not pins   # the review's case: an OK is
                 shown = [['C:/x/lsc4-fleet', ['Authenticated Users']], ['C:/x/lsc4-fleet/state', ['INTERACTIVE']]]   # for what the page
                 assert call('/api/acl-ok', ok, json.dumps({'seen': shown}).encode()) == 400 and not config.acl_ok() and not pins   # showed
-                assert call('/api/acl-ok', ok, json.dumps({'seen': shown[:1]}).encode()) == 200 and config.acl_ok() and pins == [1]
-                assert json.load(open(config.ACL_OK))['open'] == shown[:1]
+                assert call('/api/acl-ok', ok, json.dumps({'seen': shown[:1]}).encode()) == 200 and config.acl_ok() and pins == [shown[:1]]
+                assert json.load(open(config.ACL_OK))['open'] == shown[:1]   # (the OK takes the programs the page listed: config.pin_ok)
             finally:
-                config.pin = kp
+                config.pin_ok = kp
             assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and ran[-1] == ('--up',)
             assert call('/api/job', ok, b'{"kind": "check"}') == 200 and jobs == ['check']
             config.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state', ['INTERACTIVE'])]

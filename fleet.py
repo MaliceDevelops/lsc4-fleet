@@ -306,7 +306,7 @@ def running(name=None):
     out = subprocess.run([config.exe('powershell'), '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
                           "? { $_.CommandLine -like '*%s/fleet.py*' -and $_.CommandLine -match '--fleet' } | "
                           "ForEach-Object { '' + $_.ProcessId + ' ' + $_.CommandLine }" % config.HERE.replace("'", "''")],
-                         capture_output=True, text=True, creationflags=config.NOWIN).stdout.splitlines()
+                         capture_output=True, text=True, creationflags=config.NOWIN, env=config.ps_env()).stdout.splitlines()
     return [int(l.split()[0]) for l in out if l.strip() and (not name or re.search(r'--fleet\s+"?%s=' % name, l))]
 
 
@@ -519,6 +519,12 @@ def full_check(sha):
             HELD_SHAS.add(sha); log('full check of main %s not run: %s' % (sha[:8], why)); return
         if why := config.compiler_changed():
             HELD_SHAS.add(sha); log('full check of main %s not run: %s' % (sha[:8], why)); return
+        try:   # each row's file is compiled in place, with what it includes: the checks a model's source gets
+            bad = harness.repo_files_ok(WT, [r['address'].upper() + '.cpp' for r in config.csv_rows(open(WT + '/matches.csv', 'rb').read())])
+        except (OSError, ValueError) as e:
+            bad = 'matches.csv (%s)' % e
+        if bad:
+            HELD_SHAS.add(sha); log('full check of main %s not run: %s %s' % (sha[:8], bad, harness.REPO_BAD)); return
         log('full check of main %s started' % sha[:8])
         for ag in AGENTS:
             if ACTIVITY.get(ag.name, [''])[0].startswith('batch'):
@@ -1018,6 +1024,16 @@ def selftest_r7():
         config.run_tree = lambda argv, secs, **k: runs.append((argv[1], secs, k['cwd'])) or types.SimpleNamespace(stdout='', returncode=1)
         full_check('d' * 40)   # and it has a limit (match.py times no row), run from this app's folder
         assert runs == [(WT + '/tools/match.py', full_secs(WT + '/matches.csv'), config.HERE)], runs
+        # the review's --all case: a row's own file that includes a network path (or isn't plain text) holds the whole run
+        mc, runs[:] = open(WT + '/matches.csv', 'rb').read(), []
+        os.makedirs(WT + '/src', exist_ok=True)
+        open(WT + '/matches.csv', 'w').write('address,symbol,flags\n82000010,x,/O2\n82000040,y,/O2\n')
+        for bad in ('#include "\\\\host@SSL\\x\\common.h"\nint y();\n', 'int y();\n'.encode('utf-16').decode('latin-1')):
+            open(WT + '/src/82000040.cpp', 'w', encoding='latin-1').write(bad)
+            full_check('c' * 40)
+            assert not runs and 'c' * 40 in HELD_SHAS and 'c' * 40 not in CHECKED, bad
+            HELD_SHAS.discard('c' * 40)
+        os.remove(WT + '/src/82000040.cpp'); open(WT + '/matches.csv', 'wb').write(mc)
         kc, d = os.cpu_count, tempfile.mkdtemp()   # 1000 rows on 4 CPUs: 250 rows each, each up to a compile's limit
         open(d + '/m.csv', 'w').write('address,symbol,flags\n' + '82000000,x,/O2\n' * 1000)
         os.cpu_count = lambda: 4
@@ -1035,7 +1051,16 @@ def selftest_r7():
         assert [r['addr'] for r in kept2] == ['82000020'] and '| 82000020 | reads x[path] | /O2 |' in gw('show', tip2 + ':README.md')
     finally:
         T, WT, g['git'], harness.compile_text, config.flags_held, config.tools_tree, config.tools_seen, subprocess.run, config.run_tree, config.compiler_changed = keep
-        HELD_SHAS.difference_update({'e' * 40, 'f' * 40})
+        HELD_SHAS.difference_update({'e' * 40, 'f' * 40, 'c' * 40})
+    # the review's PowerShell case: the list of running processes loads modules from Windows' own folder only
+    got, kr, kx, km = [], subprocess.run, config.exe, os.environ['PSModulePath']
+    subprocess.run, config.exe = (lambda *a, **k: got.append(k['env']) or types.SimpleNamespace(stdout='', returncode=0)), (lambda n: n)
+    os.environ['PSModulePath'] = 'F:\\User Folders\\Documents\\WindowsPowerShell\\Modules'   # (whatever this process has)
+    try:
+        running()
+    finally:
+        subprocess.run, config.exe, os.environ['PSModulePath'] = kr, kx, km
+    assert got[0]['PSModulePath'] == config.PS_MODULES == os.environ['PSModulePath'], got
 
 
 def selftest():

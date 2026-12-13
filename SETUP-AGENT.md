@@ -121,8 +121,11 @@ You can't download these. Both come from things they own, and neither may be sha
    (uv, git, gh, claude, codex, opencode) when other accounts can change those, each folder above them that other
    accounts may rename, and any of git, gh, powershell, taskkill, the fleet's copies of uv, claude, codex and opencode,
    or the copy of the XDK compiler and headers, that changed since they OK'd it (until then the fleet won't run that
-   one). Their OK makes those copies again, in `state\run` (about 1.1 GB), so after they update Git, Claude Code, Codex,
-   OpenCode, uv or the XDK, tell them to press OK at the top of the settings page. Never change any permissions
+   one), and each of those whose installed files aren't what they OK'd, or that's installed but not OK'd yet. Their OK
+   takes only what the page listed, as it showed it (one that changed again since is shown again first), so after they
+   update or install Git, Claude Code, Codex, OpenCode, uv or the XDK, tell them to press OK at the top of the settings
+   page. If the page says Codex won't run until an admin does a step, show them the three commands it lists; never run
+   them yourself (they need an admin Command Prompt, and they're theirs to decide). Never change any permissions
    yourself: that's theirs to decide.
 1. Run `start.cmd` in this folder. It makes `.venv`, installs `requirements.txt`, starts the portal with no window,
    and opens http://127.0.0.1:8787/settings.html in their browser.
@@ -260,7 +263,8 @@ They still read their PRs' review comments and answer them; the fleet doesn't.
 - **git says "Repository not found":** run Clone (Step 3) again. It restores the clones' `gh` sign-in.
 - **The page doesn't open:** something else holds port 8787. Save another `portal_port` with
   `Send-Portal /api/settings @{ portal_port = 8790 }`, then run `start.cmd` again.
-- **"... changed since you OK'd it" or "the record of the programs you OK'd can't be read":** if they updated that
+- **"... changed since you OK'd it", "... isn't among the programs you OK'd" or "the record of the programs you OK'd
+  can't be read":** if they updated or installed that
   program, they press OK at the top of the settings page; if they didn't, someone else changed it: tell them, and don't
   OK it for them.
 - **A row "holds something shaped like a key; left out":** the key guard stopped it. That's working as intended.

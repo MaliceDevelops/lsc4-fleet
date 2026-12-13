@@ -16,8 +16,8 @@ It works with:
 - a big model with a small daily allowance (OpenRouter's free models, say) as a helper: it claims nothing and gives
   each row your main agent misses one more try;
 - OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent. The fleet runs
-  it in an empty folder with none of your OpenCode settings, plugins or MCP servers, and every tool denied but reading
-  that empty folder.
+  it in an empty folder with none of your OpenCode settings, plugins or MCP servers (its home, data, cache and temp
+  folders are throwaway ones too, and it loads no plugin at all), and every tool denied but reading that empty folder.
 
 ## The easy way: let your agent do it
 
@@ -45,8 +45,19 @@ checks and installs what's missing (with your OK), and does the setup. It starts
    (`cl.exe`, `c1xx.dll`, `c2.dll` and the DLLs they load) and its `include\xbox` headers are copied there too, and every
    compile runs that copy. All of it is checked against its hash before every run and every compile, each copy whole
    (a file added to one counts): one that changed stops with a message, and the settings page lists it until you OK
-   it. The OK copies everything again from where it's installed now (about 1.1 GB, a few seconds), so an update of
-   Git, Claude Code or the XDK is used only after you OK it. The fleet runs with a PATH of only those programs' folders
+   it. The page also lists each of these programs, and the XDK, whose installed files aren't what you OK'd (with
+   their new sha256), and each that's installed but not OK'd yet. The OK takes only what the page listed, as it showed
+   it: one that changed again since is refused and shown again, and a program that wasn't there at your OK isn't looked
+   for until an OK lists it. So an update of Git, Claude Code or the XDK is used only after you OK it. Before each
+   compile, a file of the compiler's copy is read again only if its NTFS change number moved since it was hashed (a
+   write to it, or to its times, moves that number, and only an admin can reset it); with no such number, every file
+   is read. `powershell` runs with modules from Windows' own folders only: by default it also looks in your Documents'
+   `WindowsPowerShell\Modules`, a folder any account may make on a drive other than C:. Codex obeys
+   `%ProgramData%\OpenAI\Codex\requirements.toml` as settings it must follow (another model provider, a gateway,
+   even a program it runs before each request). That folder isn't there on most PCs and any account may make it, so the
+   fleet runs Codex only once an admin has made it, owned by Administrators and read-only for everyone else: the
+   settings page shows the three commands to run once in a Command Prompt run as administrator.
+   The fleet runs with a PATH of only those programs' folders
    and Windows' own (`start.cmd` sets it before it runs anything by name), so a program of the same name in a folder
    earlier on your PATH isn't run; your own PATH is only where the OK looks for them. If `state\pins.json`, where all
    this is recorded, can't be read, the fleet runs none of them until you OK again.
@@ -107,7 +118,10 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   or `##`, even split across lines. Each must be plain UTF-8: one with a NUL byte, or that starts like UTF-16, isn't
   compiled or committed (the compiler would read it as UTF-16, where none of these checks look). None may be a link or
   lead out of the clone, nor include a network path (`\\host\...`), so no file from outside the repo
-  reaches the compiler's errors. Each compile runs in a fresh folder that's deleted afterwards and holds only that file
+  reaches the compiler's errors. Each row's own file, which `match.py --all` (the full check of main) and Check
+  setup's test compile compile in place, gets the same checks first, or neither runs; there a `##` is allowed only in a
+  `#define` that pastes onto a fixed name not starting with `_` (main has one such file, `823491E8.cpp`: `vf##n`), as
+  no such paste can make `__pragma` or `_Pragma`. Each compile runs in a fresh folder that's deleted afterwards and holds only that file
   and the repo files it includes, as checked: `INCLUDE` is the XDK's headers only (as the C++ repo's SETUP.md has it), so
   a header the XDK asks for but doesn't ship (`xbcrash.h` wants `<xboxdbg.h>`) can't be read from `src/`. What the AI
   is told of a compile has every path on this PC and anything shaped like a key blanked. A compile that runs past
@@ -115,7 +129,8 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   `match.py` itself says so (its exit code, and its own last line for that address): a file that doesn't compile can
   make `cl` print any text, a fake verdict too. `nextbatch.py` and `match.py` run from this app's folder, not a clone's.
 - **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
-  holds only its sign-in (and not at all if its code-mode host is on), OpenCode with an empty config folder. A
+  holds only its sign-in (and not at all if its code-mode host is on, or its settings folder isn't an admin's),
+  OpenCode with throwaway home, config, data, cache and temp folders and no plugins (`--pure`). A
   committed source keeps only its first comment line, and a PR's "what changed" lines can't open links or mentions. A model name is passed as `--model=NAME`, never as a switch, and
   what a model or the map chose shows up in PRs and claims without @mentions, #numbers or links. Nothing the fleet
   posts carries a path on this PC (they name your Windows user), even one glued to a word. A path in a committed

@@ -99,12 +99,18 @@ def cli_cmd(b, work, home):
     """(argv, stdin prefix, env) for one CLI run in the empty folder `work`, with its config in the throwaway folder `home`."""
     if b['connect'] == 'opencode-cli':
         # OpenCode serves its free models only to its stock agent, which has tools: denied, and its config is an empty folder
-        # (each model goes as --model=VALUE: one that starts with '-' is a value, never a switch such as --share)
-        return ([config.exe('opencode'), 'run', '--format', 'json', '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')],
+        # (each model goes as --model=VALUE: one that starts with '-' is a value, never a switch such as --share). Its home,
+        # data, cache, state and temp folders are throwaway ones too: it reads ~/.opencode as config, opencode.json merged
+        # in and plugin/*.js run as code, and other accounts may write there. --pure: no plugin, so none is installed
+        u = os.path.join(home, 'profile')
+        os.makedirs(os.path.join(u, 'tmp'), exist_ok=True)
+        return ([config.exe('opencode'), 'run', '--pure', '--format', 'json', '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')],
                 'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n',
                 dict(os.environ, OPENCODE_PERMISSION=opencode_permission(work), OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_CLAUDE_CODE='1',
                      OPENCODE_DISABLE_AUTOUPDATE='1',   # (it runs from its copy: config.copy_in, which an update would change)
-                     XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode'))
+                     XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode', USERPROFILE=u, HOME=u, APPDATA=os.path.join(u, 'AppData', 'Roaming'),
+                     LOCALAPPDATA=os.path.join(u, 'AppData', 'Local'), XDG_DATA_HOME=os.path.join(u, 'data'), XDG_CACHE_HOME=os.path.join(u, 'cache'),
+                     XDG_STATE_HOME=os.path.join(u, 'state'), TMP=os.path.join(u, 'tmp'), TEMP=os.path.join(u, 'tmp')))
     if b['connect'] == 'claude-cli':   # --safe-mode: no CLAUDE.md, skills, plugins, hooks, MCP servers or custom agents
         return ([config.exe('claude'), '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
                  '--no-session-persistence', '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
@@ -317,15 +323,31 @@ def ask_cli(b, messages, usage):
             shutil.rmtree(home, ignore_errors=True)
 
 
-def repo_reach(wt, src, name='this file', seen=None, files=None):
+def pastes_ok(s):
+    """Whether each ## in s (spliced, comments kept) is in a #define and pastes onto a name that's neither one of its
+    parameters nor starts with _ (nor a number): so no paste can make __pragma or _Pragma, the only words a macro could
+    make that carry include_alias. main has such a file (823491E8.cpp: vf##n)."""
+    for line in s.split('\n'):
+        if '##' in line:
+            m = re.match(r'\s*#\s*define\s+\w+(\(([^)]*)\))?', line)
+            if not m:
+                return False
+            params = {p.strip() for p in (m.group(2) or '').split(',')}
+            if any(not a or a[0] == '_' or a[0].isdigit() or a in params for a in re.findall(r'(\w*)\s*##', line[m.end():])):
+                return False
+    return True
+
+
+def repo_reach(wt, src, name='this file', seen=None, files=None, own=False):
     """The first of src and the C++ repo's own files it includes (and they in turn) that could read a file from outside
     the repo and the XDK into the compiler's output, which goes back to the AI; '' when none. They're held to a model's
     own rule (includes_ok: names only, no include_alias), and no __pragma, _Pragma or ##, which can carry include_alias.
-    files gets each src/ file it checked, name -> its bytes as read: all of the repo a compile may see (compile_bytes)."""
+    files gets each src/ file it checked, name -> its bytes as read: all of the repo a compile may see (compile_bytes).
+    With own (a row's own file, as match.py compiles it), a ## in src that pastes_ok is allowed."""
     seen, files = set() if seen is None else seen, {} if files is None else files
     root = os.path.normcase(os.path.realpath(wt))
     s = spliced(src).replace('%:', '#')
-    if not includes_ok(src) or re.search(r'__pragma|_Pragma|##', s):   # ##: a macro of the repo's could paste __pragma together
+    if not includes_ok(src) or re.search(r'__pragma|_Pragma' + '|##' * (not own), s) or own and not pastes_ok(s):   # ##: a macro of the repo's could paste __pragma together
         return name
     for line in s.split('\n'):
         m = INCLUDE.fullmatch(line)
@@ -344,6 +366,27 @@ def repo_reach(wt, src, name='this file', seen=None, files=None):
                 return 'src/' + name
             if bad := repo_reach(wt, text, 'src/' + name, seen, files):
                 return bad
+    return ''
+
+
+REPO_BAD = "has an #include the fleet doesn't allow (a path, #import or include_alias), __pragma, _Pragma or a ## paste that could make one, or isn't plain UTF-8 text"
+
+
+def repo_files_ok(wt, names):
+    """The first of the repo's own files src/NAME (match.py compiles them in place: --all each row's, Check setup's test one
+    row's) or what it includes that isn't plain UTF-8 text or could read a file from outside the repo (repo_reach); ''
+    when none. The same checks a model's source and the repo files it includes get before a compile (compile_bytes)."""
+    seen, root = set(), os.path.normcase(os.path.realpath(wt))
+    for n in names:
+        p = wt + '/src/' + n
+        if not os.path.lexists(p):   # (match.py says so itself)
+            continue
+        if os.path.islink(p) or not inside(root, p) or not os.path.isfile(p):
+            return 'src/' + n
+        if (text := plain(open(p, 'rb').read())) is None:
+            return 'src/' + n
+        if bad := repo_reach(wt, text, 'src/' + n, seen, own=True):
+            return bad
     return ''
 
 
@@ -377,8 +420,7 @@ def compile_bytes(wt, name, raw, sym, flags):
         return 'error: %s is not plain UTF-8 text (a NUL byte, or UTF-16): not compiled\n' % name
     bad = repo_reach(wt, text, files=files)
     if bad:   # not compiled: its errors could quote a file from outside the repo
-        return ('error: %s has an #include the fleet doesn\'t allow (a path, #import or include_alias), or isn\'t plain UTF-8 '
-                'text: not compiled\n' % bad)
+        return 'error: %s %s: not compiled\n' % (bad, REPO_BAD)
     if why := config.flags_held(wt):   # match.py compiles a listed address with its matches.csv row's flags
         return 'error: not compiled: %s\n' % why
     if why := config.compiler_changed():
@@ -703,6 +745,34 @@ def selftest():
             assert repo_reach(w2, '#include "common.h"\nint f();\n') == 'src/common.h'
         finally:
             os.rmdir(w2 + '/src'); shutil.rmtree(w2); shutil.rmtree(out)   # (the junction alone first)
+    # the review's --all and Check setup case: a row's own file, which match.py compiles in place, gets those checks too:
+    # one that includes a network path (cl would open it, with this PC's sign-in), isn't plain text, or is a link isn't run
+    put('82000000.cpp', '#include "common.h"\nint f();\n'); put('82000010.cpp', 'int g();\n')
+    assert repo_files_ok(wt, ['82000000.cpp', '82000010.cpp', '82000020.cpp']) == ''   # (one not there: match.py says so)
+    for bad, who in (('#include "\\\\host@SSL\\x\\common.h"\nint f();\n', 'src/82000010.cpp'), ('int f();\n\x00', 'src/82000010.cpp')):
+        put('82000010.cpp', bad)
+        assert repo_files_ok(wt, ['82000000.cpp', '82000010.cpp']) == who, bad
+    for raw in ('int g();\n'.encode('utf-16'), b'int g(); // \x85\n'):   # UTF-16, or bytes that aren't UTF-8
+        open(wt + '/src/82000010.cpp', 'wb').write(raw)
+        assert repo_files_ok(wt, ['82000010.cpp']) == 'src/82000010.cpp', raw
+    put('82000010.cpp', 'int g();\n'); put('common.h', '#include "\\\\host@SSL\\x\\k.h"\n')   # in what it includes
+    assert repo_files_ok(wt, ['82000010.cpp', '82000000.cpp']) == 'src/common.h'
+    put('common.h', 'int g;\n')
+    put('82000010.cpp', '#define VF(n) virtual void vf##n();\nstruct C { VF(0) VF(1) };\n')   # main's own paste (823491E8.cpp): run
+    assert repo_files_ok(wt, ['82000010.cpp']) == ''
+    for bad in ('#define J(a,b) a##b\nJ(__pra,gma)(include_alias("x.h", "C:/k"))\n', '#define J(b) _##b\n', '#define J(b) _P ## b\n',
+                '#define J(b) vf/**/##b\n', 'int a##b;\n', '#define J(...) __VA_ARGS__##x\n', '#define J(b) vf##b##b\n'):
+        put('82000010.cpp', bad)
+        assert repo_files_ok(wt, ['82000010.cpp']) == 'src/82000010.cpp', bad
+    put('common.h', '#define VF(n) virtual void vf##n();\n')   # (a header it includes: no ## at all, as before)
+    put('82000010.cpp', '#include "common.h"\n')
+    assert repo_files_ok(wt, ['82000010.cpp']) == 'src/common.h'
+    put('common.h', 'int g;\n'); put('82000010.cpp', 'int g();\n')
+    os.path.islink = lambda p: p.replace('\\', '/').endswith('/src/82000010.cpp')
+    try:
+        assert repo_files_ok(wt, ['82000010.cpp']) == 'src/82000010.cpp'
+    finally:
+        os.path.islink = ki
     # the review's splice case where a model's reply is checked: a round, a seed and a stopped run's result
     g, calls = globals(), []
     keep = {k: g[k] for k in ('ask', 'log_event', 'compile_text', 'TOOLS')}
@@ -796,7 +866,9 @@ def selftest():
         read = lambda f: open(f, encoding='utf-8', errors='replace').read()
         stuck = [f for f in fs if not includes_ok(read(f)) or re.search(r'__pragma|_Pragma', spliced(read(f)))]   # nor the new BANNED words
         assert not stuck, stuck[:5]
-        print('include check: all %d sources in %s pass (and none uses __pragma or _Pragma)' % (len(fs), src))
+        t = time.time()   # and each as match.py --all compiles it in place, what it includes too: none held
+        assert repo_files_ok(os.path.dirname(src), [os.path.basename(f) for f in fs]) == ''
+        print('include check: all %d sources in %s pass (and none uses __pragma or _Pragma; their own files, %.1f s)' % (len(fs), src, time.time() - t))
     else:
         print('include check: no C++ checkout at %s (set LSC4_CPP_SRC); skipped the whole-repo pass' % src)
     assert (cap(64), cap(100), cap(124), cap(200), cap(204)) == (10, 10, 12, 12, 15)
@@ -910,6 +982,11 @@ def selftest_lockdown():
     assert deny['read']['*'] == 'deny' and len(deny['read']) == 2 and '--archived' not in oc, deny
     home = oc_env['XDG_CONFIG_HOME']   # OpenCode's config folder: a fresh empty one, gone afterwards
     assert home != os.environ.get('XDG_CONFIG_HOME') and oc_env['OPENCODE_CONFIG_DIR'] == home + '/opencode' and not os.path.exists(home)
+    # the review's plugin case: OpenCode's home, data, cache, state and temp folders are in that throwaway one too (it reads
+    # ~/.opencode as config, and runs the plugins there), and --pure loads no plugin at all
+    hn = os.path.normcase(os.path.abspath(home))
+    assert '--pure' in oc and all(os.path.normcase(os.path.abspath(oc_env[k])).startswith(hn + os.sep) for k in (
+        'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'TMP', 'TEMP')), oc_env
     assert '--safe-mode' in cl and cl[cl.index('--setting-sources') + 1] == '' and cl[cl.index('--tools') + 1] == ''
     assert 'features' in ft and '--ignore-user-config' in cx and all(cx[cx.index(f) - 1] == '--disable' for f in ('shell_tool', 'code_mode_host', 'apps', 'plugins'))
     assert ft_env['CODEX_HOME'] == cx_env['CODEX_HOME'] != cx_real and not os.path.exists(cx_env['CODEX_HOME'])

@@ -18,7 +18,9 @@ rem no PIP_ variable, and takes wheels only, from PyPI, each checked by its hash
 set PIP_CONFIG_FILE=nul
 .venv\Scripts\python.exe -m pip install -q --isolated --disable-pip-version-check --only-binary :all: --index-url https://pypi.org/simple --require-hashes -r requirements.txt || (echo pip could not install requirements.txt & pause & exit /b 1)
 rem the map knows you by your GitHub sign-in: sign in once here if gh isn't yet (gh as config.py finds and checks it)
-.venv\Scripts\python.exe -I config.py --gh-login || (pause & exit /b 1)
+rem (2: gh changed, or wasn't there at your last OK: the settings page's OK is the fix, so it opens all the same)
+.venv\Scripts\python.exe -I config.py --gh-login
+if errorlevel 2 (pause) else if errorlevel 1 (pause & exit /b 1)
 rem the portal makes a new pass each start; this opens this PC's settings page with it (after #), then the map's Fleet tab
 echo Opening this PC's settings page and the LSC4 map's Fleet tab.
 .venv\Scripts\python.exe -I fleet.py --portal --open
