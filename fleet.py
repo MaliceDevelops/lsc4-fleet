@@ -21,7 +21,7 @@ branch starts from a main commit whose --all run passed in the worktree (checked
 compiled again from its committed source. State: state/fleet-state-<agent>.json. Create state/fleet.stop to finish
 every batch and claim no more.
 """
-import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
+import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config, harness
 
@@ -390,6 +390,15 @@ def load():
 GUIDE = {}   # worktree commit -> HOW-TO-MATCH.md at it
 
 
+def fleet_version():
+    """The fleet's commit when it started (fleet.py and harness.py are read once, at start); + when they had changes."""
+    g = lambda *a: subprocess.run(['git', '-C', config.HERE, *a], capture_output=True, text=True, creationflags=config.NOWIN).stdout.strip()
+    return (g('rev-parse', '--short', 'HEAD') or '?') + ('+' if g('status', '--porcelain', '--', 'fleet.py', 'harness.py', 'config.py') else '')
+
+
+HARNESS = fleet_version()   # each row's result names it, and the guide it read, for state/muse-stats.py
+
+
 def current_guide():
     """HOW-TO-MATCH.md at the commit the worktree is on. Each full check moves it to the newest main, so a trick merged
     while the fleet runs (Codex's rounds) reaches the next row without a restart. Read from git, never the file, which
@@ -423,6 +432,7 @@ def worker(ag, key):
             log('%s %s %s %s in %s compiles' % (key, addr, 'EXACT' if r['exact'] else 'miss', r['score'], r['runs']))
             if not r['exact']:
                 r = rescue(ag, key, a, guide, matched, row, r)
+            r.update(harness=HARNESS, guide=hashlib.sha1(guide.encode()).hexdigest()[:8])
         except Exception as e:   # the model call failed four times: try the row again, up to three times
             log('%s %s error: %s' % (key, addr, e))
             r = None
@@ -1062,6 +1072,8 @@ def selftest():
         except StopIteration:
             pass
         assert STREAK['muse'] == 0 and 'muse' not in ACTIVITY
+        got = next(iter(ag.batches[0]['results'].values()))   # which harness and guide the row ran with, for muse-stats.py
+        assert got['harness'] == HARNESS and HARNESS.rstrip('+') and got['guide'] == 'da39a3ee', got   # sha1 of the guide ''
         a0, row, miss = types.SimpleNamespace(worker='muse', passes=2), ['-', 'C', 8, ''], dict(exact=False, score='3/9', runs=20, tokens=[7, 1])
         harness.work = lambda args, *x: dict(exact=True, score='9/9', runs=4, tokens=[2, 2], worker=args.worker, passes=args.passes)
         r = rescue(ag, 'muse2', a0, '', {}, row, miss)
