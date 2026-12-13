@@ -98,7 +98,25 @@ function lines(l) {   // check lines are "ok <item>  <detail>" / "NO <item>  <fi
     : `<div class="ck log ${/^error/.test(l) ? 'no' : ''}"><span>${esc(l)}</span></div>`;
 }
 
+let waitWas = '';
+function drawWait(w) {   // a web address someone set on the LSC4 map: it is used only once you OK it here
+  const k = JSON.stringify(w || {});
+  if (k === waitWas) return;
+  waitWas = k;
+  $('#mapwait').hidden = !Object.keys(w || {}).length;
+  $('#mapwait').innerHTML = Object.entries(w || {}).map(([n, x]) => `<div class="warn mapwait">${x.value ? `<b>The LSC4 map asks this PC to work in
+    the GitHub repo <span class="mono">${esc(x.value)}</span> (${n === 'cpp_repo' ? 'C++ repo' : 'Rust repo'}).</b> The fleet runs that repo's own tools on this PC.
+    OK it only if you typed that repo on the map yourself.` : `<b>The LSC4 map asks to send ${esc(n)}'s work to
+    <span class="mono">${esc(x.base_url)}</span>.</b> Everything ${esc(n)} is asked goes there. OK it only if you typed that address on the map yourself.`}
+    <span class="btns"><button class="primary" data-wait="${esc(n)}" data-ok="1">OK, use it</button><button data-wait="${esc(n)}">No</button></span></div>`).join('');
+}
+$('#mapwait').onclick = async e => {
+  const b = e.target.closest('button[data-wait]');
+  if (b) draw(await api('/api/map-wait', { agent: b.dataset.wait, ok: !!b.dataset.ok }).catch(() => V));
+};
+
 function drawLive(o) {
+  drawWait(o.wait);
   V.running = o.running;
   V.jobs = o.jobs;
   const on = o.running.length > 0;

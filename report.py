@@ -194,7 +194,7 @@ def setup():
             'files': {k: found(k, s.get(k)) for k in ('xdk', 'image')},
             'repos': {k: s.get(k) for k in ('cpp_repo', 'rust_repo', 'portal_port', 'max_prs')},
             'jobs': v.get('jobs') or {}, 'running': v.get('running') or [], 'draining': os.path.exists(config.STATE + '/fleet.stop'),
-            'pub': public(), 'browse': os.name == 'nt'}
+            'pub': public(), 'browse': os.name == 'nt', 'wait': {k: x.get('base_url') or x.get('value') for k, x in (v.get('wait') or {}).items()}}
 
 
 TOKEN = [0.0, '']
@@ -247,6 +247,26 @@ LABEL = {'xdk': 'XDK folder', 'image': 'Game image'}
 JOB = {'check': 'Check setup', 'setup': 'Set up repos', 'test': 'Test', 'dryrun': 'Dry-run claim'}
 SAID = {'found': 'found', 'missing': 'not found', 'wrong': 'there, but not right (see Setup check)', 'unset': 'not set'}
 USED = {}   # the locked keys and paths already opened here, by digest: each is taken once
+WAIT = config.STATE + '/map_wait.json'   # web addresses and repos the map asked for, waiting for an OK on this PC's settings page
+HOME = re.compile(r'https?://(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?(/[\w.~/-]*)?')   # this PC itself: no @, ? or #
+
+
+def near(url, presets):
+    """An address the map may set without asking: none, this PC itself, or a provider preset's own address. Anything else
+    could be a made-up "AI" that is sent the work prompts, so it waits for an OK on this PC."""
+    return not url or bool(HOME.fullmatch(url)) or url.rstrip('/') in {p['base_url'].rstrip('/') for p in presets.values() if p.get('base_url')}
+
+
+def waits(new=None):
+    """The map's asks waiting for an OK on this PC: {agent: {base_url, at}} and {cpp_repo or rust_repo: {value, at}}
+    (an agent's name never has an _). With new, saves those."""
+    if new is not None:
+        return config.write(WAIT, new)
+    try:
+        w = json.load(open(WAIT, encoding='utf-8'))
+        return w if isinstance(w, dict) else {}
+    except (OSError, ValueError):
+        return {}
 PICKING = threading.Lock()   # one picker on screen at a time
 
 
@@ -352,8 +372,19 @@ def run(cmd, a):
         portal('/api/job', {'kind': a['kind'], 'agent': a.get('agent', '')})
         return 'started %s%s: its lines show on the board as they come' % (JOB[a['kind']], ' for ' + a['agent'] if a.get('agent') else '')
     if cmd == 'files':
-        s = portal('/api/settings', a)['settings']
-        return 'saved. ' + '; '.join('%s: %s' % (k, s.get(k)) for k in a) + ('. The new port takes effect when the portal restarts (start.cmd).' if 'portal_port' in a else '')
+        # the fleet runs the C++ repo's tools (tools/match.py) and the Rust repo's on this PC: from the map, only the
+        # project's own repos go through; any other waits for an OK on this PC's settings page
+        s, held = v['settings'], {}
+        for k in ('cpp_repo', 'rust_repo'):
+            if k in a and a[k] not in (s.get(k), config.DEFAULTS[k]):
+                held[k] = a.pop(k)
+        w = waits()
+        waits(dict({k: x for k, x in w.items() if k not in ('cpp_repo', 'rust_repo') or k not in a}, **{k: {'value': x, 'at': int(time.time())} for k, x in held.items()}))
+        if a:
+            s = portal('/api/settings', a)['settings']
+        return ('saved. ' + '; '.join('%s: %s' % (k, s.get(k)) for k in a) + '.' if a else '') + \
+            ''.join(' %s %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (k, x, PORT or 8787) for k, x in held.items()) + \
+            (' The new port takes effect when the portal restarts (start.cmd).' if 'portal_port' in a else '')
     if cmd == 'path':
         o = unseal(a['kid'], a['ct'])
         if not isinstance(o, dict) or o.get('f') not in LABEL or not isinstance(o.get('p'), str) or not LOCAL.match(o['p'].strip().strip('"')):
@@ -401,12 +432,20 @@ def run(cmd, a):
         if ag.get('keys') and a.get('name', ag['name']) != ag['name']:
             raise ValueError('%s has keys: remove them before renaming it' % ag['name'])
         ch = {k: x for k, x in a.items() if k != 'agent' and ag.get(k, '') != x}
+        # a new address that isn't this PC or a provider's own waits for an OK here (an agent with keys: guard refuses it)
+        held = ch.pop('base_url') if 'base_url' in ch and not ag.get('keys') and not near(ch['base_url'], v['presets']) else None
         b = next(x for x in new if x['name'] == ag['name'])
         b.update(ch)
         out = 'saved %s: %s. It takes effect when %s restarts.' % (ag['name'], ', '.join('%s %s -> %s' % (k, ag.get(k, '') if ag.get(k, '') != '' else '(empty)',
-              x if x != '' else '(empty)') for k, x in ch.items()) or 'nothing changed', b['name'])
+              x if x != '' else '(empty)') for k, x in ch.items()) or ('nothing else changed' if held else 'nothing changed'), b['name'])
+        if held:
+            out += ' Its new address %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (held, PORT or 8787)
     guard(ags, new)
     portal('/api/settings', {'agents': new})
+    if cmd == 'set' and ('base_url' in a or 'name' in a) and ag['name'] in waits():   # a newer address, or a new name: the old ask goes
+        w = waits(); w.pop(ag['name']); waits(w)
+    if cmd == 'set' and held:
+        waits(dict(waits(), **{b['name']: {'base_url': held, 'at': int(time.time())}}))
     return out
 
 
@@ -512,7 +551,42 @@ def selftest():
             assert False, new
         except ValueError:
             pass
+    selftest_wait()
     print('report selftest ok')
+
+
+def selftest_wait():
+    """The map's new address: none, this PC's or a provider preset's goes through; any other waits for an OK on this PC."""
+    global portal, WAIT
+    P = {'openai': {'base_url': 'https://api.openai.com/v1'}, 'custom': {'base_url': ''}}
+    assert near('', P) and near('http://127.0.0.1:11434/v1', P) and near('http://localhost:8000', P) and near('https://api.openai.com/v1/', P)
+    for u in ('https://evil.example/v1', 'http://127.0.0.1@evil.example/v1', 'http://127.0.0.1.evil.example/v1', 'http://localhost#@evil/v1',
+              'https://api.openai.com.evil/v1', 'http://localhost:80@evil/v1', 'http://[::1]@evil/v1'):
+        assert not near(u, P), u
+    import tempfile
+    keep, saved, ags = (portal, WAIT), [], [{'name': 'b', 'connect': 'direct', 'base_url': '', 'keys': []}]
+    cfg = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4'}
+    portal = lambda path, body=None: (body and saved.append(body)) or {'settings': dict(cfg, agents=ags), 'presets': P}
+    WAIT = tempfile.mkdtemp() + '/w.json'
+    try:
+        out = run('set', {'agent': 'b', 'base_url': 'https://evil.example/v1', 'jobs': 2})
+        assert 'waits for OK' in out and saved[-1]['agents'][0]['base_url'] == '' and saved[-1]['agents'][0]['jobs'] == 2, out
+        assert waits()['b']['base_url'] == 'https://evil.example/v1'
+        run('set', {'agent': 'b', 'base_url': 'http://127.0.0.1:11434/v1'})
+        assert saved[-1]['agents'][0]['base_url'] == 'http://127.0.0.1:11434/v1' and waits() == {}
+        out = run('files', {'cpp_repo': 'someone/evil', 'max_prs': 2})   # repos: only the project's own go through
+        assert saved[-1] == {'max_prs': 2} and waits()['cpp_repo']['value'] == 'someone/evil' and 'waits for OK' in out, out
+        cfg['cpp_repo'] = 'someone/other'
+        run('files', {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp'})   # back to the project's own: no ask, and the old ask goes
+        assert saved[-1] == {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp'}
+        assert 'cpp_repo' not in waits(), waits()
+        ags[0]['keys'] = [{'name': 'b_1', 'set': True}]   # an agent with keys: never held, refused (guard)
+        try:
+            run('set', {'agent': 'b', 'base_url': 'https://evil.example/v1'}); assert False
+        except ValueError as e:
+            assert 'has keys' in str(e)
+    finally:
+        portal, WAIT = keep
 
 
 if __name__ == '__main__':

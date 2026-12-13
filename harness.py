@@ -17,6 +17,24 @@ import config
 TOOLS, PY, HERE = config.STATE, config.PY, config.HERE
 BACKENDS = config.workers()   # worker -> its agent's settings, one worker per API key (settings.json, keys.json)
 BANNED = re.compile(r'__asm|__declspec\s*\(\s*naked|__emit\s*\(|__gregister_(get|set)|#\s*pragma\s+optimize')
+# A model's #include is one of what the C++ repo's own sources use: an XDK header by bare name in <>, "common.h", or
+# another source by its address ("8221CA08.cpp"). Nothing else: no path, and nothing else that reads a file (#import,
+# include_alias); else a made-up "AI" could include keys.json and read it back from the compiler's errors. Trigraphs,
+# %: and line splices are undone first.
+INCLUDE = re.compile(r'[ \t]*#[ \t]*include[ \t]*(?:<([A-Za-z_]\w*(?:\.h)?)>|"(common\.h|[0-9A-Fa-f]{8}\.(?:cpp|h))")[ \t]*(?://.*)?')
+
+
+def includes_ok(src):
+    s = src.replace('\r\n', '\n').replace('??/', '\\').replace('??=', '#').replace('%:', '#')
+    s = re.sub(r'\\[ \t]*\n', '', s)
+    if '\r' in s or re.search(r'\binclude_alias\b', s):   # (a lone CR: a line end some compilers see and some don't)
+        return False
+    for line in s.split('\n'):
+        for w in re.finditer(r'\b(include|import)\b', line):   # a directive only after a # or a comment that ends here
+            if '#' in line[:w.start()] or '*/' in line[:w.start()]:
+                if w.group(1) != 'include' or not INCLUDE.fullmatch(line):
+                    return False
+    return True
 
 
 def cap(size):  # MODEL-TIERS.md compile-run caps per function: tiers 1-2 / 3 / 4
@@ -224,7 +242,7 @@ def work_row(args, guide, matched, row):
     done = '%s/%s.exact.json' % (d, addr)
     if os.path.exists(done):  # matched by an earlier run that was stopped before it committed
         r = json.load(open(done, encoding='utf-8'))
-        if not BANNED.search(r['src']):
+        if not BANNED.search(r['src']) and includes_ok(r['src']):
             return r
     usage, t0, limit = [0, 0], time.time(), cap(size)
     best = seed(args, addr) if args.seed else (-1.0, None, None, None, '')
@@ -264,7 +282,7 @@ def seed(args, addr):
     cands = glob.glob('%s/nearmiss/%s-*best.cpp' % (TOOLS, addr)) + glob.glob('%s/*/harness/%s.cpp' % (TOOLS, addr))
     for p in cands:
         src = open(p, encoding='utf-8', errors='replace').read()
-        if BANNED.search(src):
+        if BANNED.search(src) or not includes_ok(src):
             continue
         for flags in ('/O2', '/O1'):
             out = compile_check(args.wt, p, 'Sub_' + addr, flags)
@@ -296,6 +314,9 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
     elif BANNED.search(src):
         note, what = ('Inline asm, naked functions, __emit, __gregister_get/set and #pragma optimize are not allowed. '
                       'Write it in plain C++ only.'), 'banned'
+    elif not includes_ok(src):
+        note, what = ('Only plain #include <name.h> or #include "name.h" lines, for the XDK headers and the files under src/: '
+                      'no paths out of those folders, no #import, and no other line that says include.'), 'banned'
     else:
         what = 'compile'
         tmp = '%s/try/%s.cpp' % (d, addr)
@@ -361,6 +382,22 @@ def selftest():
     assert BANNED.search('__declspec( naked ) void f') and not BANNED.search('__emitted')
     assert BANNED.search('x = __gregister_get(2);') and BANNED.search('#pragma optimize("", off)')
     assert not BANNED.search('#pragma intrinsic(__mftb)')
+    assert includes_ok('#include <ppcintrinsics.h>\n #  include "common.h" // ok\n#include <new>\n#include "8221CA08.cpp"\nint f() { return 1; }\n')
+    assert includes_ok('int important;') and not includes_ok('#include "gx/types.h"') and not includes_ok('#include <sys/x.h>')
+    assert includes_ok('// grows the box to include a room\n// the import table\nint x; /* include */')
+    for bad in ('#include "C:/x/keys.json"', '#include "../../keys.json"', '#include </etc/passwd>', '#include "a\\..\\b"',
+                '#define K "k.json"\n#include K', '#/**/include "a.h"', '#\\\ninclude "C:/k"', '??=include "C:/k"', '%:include "C:/k"',
+                '#inc\\\nlude "../k"', '#import "C:/x.tlb"', '#pragma include_alias("a.h", "C:/k")', '/* #include "C:/k" */',
+                '__pragma(include_alias("a", "C:/k"))', '#inc\\\rlude "C:/k"', '#/*\n*/include "C:/k"', '#define I 1 /*\n*/ include "C:/k"', '#include "\\\\server\\share\\k"'):
+        assert not includes_ok(bad), bad
+    src = os.environ.get('LSC4_CPP_SRC') or config.WT + '/src'   # every source the C++ repo has passes it: none is blocked
+    if os.path.isdir(src):
+        fs = glob.glob(src + '/*.cpp')
+        stuck = [f for f in fs if not includes_ok(open(f, encoding='utf-8', errors='replace').read())]
+        assert not stuck, stuck[:5]
+        print('include check: all %d sources in %s pass' % (len(fs), src))
+    else:
+        print('include check: no C++ checkout at %s (set LSC4_CPP_SRC); skipped the whole-repo pass' % src)
     assert (cap(64), cap(100), cap(124), cap(200), cap(204)) == (10, 10, 12, 12, 15)
     t = '| Address | Function | Flags |\n|---|---|---|\n| 82000000 | a | /O2 |\n| 82000020 | b | /O2 |\n## Limits\n'
     assert readme_insert(t, '82000010', '// 0x82000010: c | d\nint x;', '/O1').split('\n')[3] == '| 82000010 | c / d | /O1 |'

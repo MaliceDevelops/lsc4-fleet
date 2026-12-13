@@ -682,7 +682,9 @@ def settings_view():
     ks = config.keys()
     for a in s['agents']:
         a['keys'] = [{'name': k, 'set': bool(ks.get(k))} for k in a.get('keys', [])]
-    return {'settings': s, 'presets': config.PRESETS, 'me': me, 'jobs': JOBS, 'running': fleet_running()}
+    names = {a['name'] for a in s['agents']}
+    return {'settings': s, 'presets': config.PRESETS, 'me': me, 'jobs': JOBS, 'running': fleet_running(),
+            'wait': {k: x for k, x in report.waits().items() if k in names or k in ('cpp_repo', 'rust_repo')}}   # the map's asks: OK them here
 
 
 RUNNING = [0, []]   # when read, what: the settings page polls every 2 s, PowerShell takes about one
@@ -877,6 +879,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     out = 'took away state/fleet.stop\n'
                 out += fleet_cmd('--' + act, *([agent] if agent else []))
                 return self.send_json(dict(settings_view(), output=out))
+            if path == '/api/map-wait':   # this page's OK (or No) for an address or repo the map asked for; the map can't send this
+                w, name = report.waits(), str(body.get('agent'))
+                x = w.pop(name, None)
+                if x and body.get('ok') is True and name in ('cpp_repo', 'rust_repo'):
+                    save_settings({name: x['value']})
+                elif x and body.get('ok') is True:
+                    s = config.load()
+                    if any(a['name'] == name and a.get('keys') for a in s['agents']):
+                        raise ValueError('%s has keys now: change its address in its card here' % name)
+                    save_settings({'agents': [dict(a, base_url=x['base_url']) if a['name'] == name else a for a in s['agents']]})
+                report.waits(w)
+                return self.send_json(settings_view())
             if path == '/api/test-alert':   # what the page's Test alerts plays, raised here: a toast on this PC, then every open page
                 alert('merged', 'cpp', 'Test: this is how a merged PR looks', 0)
                 alert('closed', 'rust', 'Test: this is how a PR closed without merging looks', 0)
