@@ -479,15 +479,28 @@ def check_due():
     return not os.path.exists(f) or time.time() - os.path.getmtime(f) >= CHECK_EVERY
 
 
+def fresh_checkout(sha):
+    """The worktree at sha with every tracked file matching it. On Windows git leaves a file another process holds open
+    (each compile's match.py reads matches.csv) at its old text, with only a warning: force it again until it matches."""
+    for _ in range(20):
+        git('checkout', '-q', '-f', '--detach', sha)
+        if not git('status', '--porcelain', '--untracked-files=no').strip():
+            return True
+        time.sleep(3)
+    return False
+
+
 def full_check(sha):
     """match.py --all in the worktree at sha; remembered only when every row is EXACT."""
     with CHECK_LOCK, flock('fleet-check', 2400):   # both fleets check out in the one worktree: never at once
         shared_checks()
         if sha in CHECKED:
             return
-        open(T + '/fleet-check.last', 'w').close()
         # shortcut: the harness compiles in this worktree too; a compile during the checkout may fail once and cost one run
-        git('checkout', '-q', '--detach', sha)
+        if not fresh_checkout(sha):
+            log('full check of main %s: the worktree would not match it (a file stayed open); trying at the next PR' % sha[:8])
+            return
+        open(T + '/fleet-check.last', 'w').close()
         env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + WT + '/src')
         log('full check of main %s started' % sha[:8])
         for ag in AGENTS:
@@ -1039,6 +1052,18 @@ def selftest():
         assert check_due()
     finally:
         globals()['T'] = keep_T
+    # a full check's checkout leaves no tracked file stale (12-13: matches.csv stayed old while compiles held it open)
+    keep_WT, r = WT, tempfile.mkdtemp()
+    g2 = lambda *a: subprocess.run(['git', '-C', r, *a], capture_output=True, check=True, text=True).stdout
+    g2('init', '-q'); g2('config', 'user.email', 't@t'); g2('config', 'user.name', 't')
+    open(r + '/matches.csv', 'w').write('a\n'); g2('add', '.'); g2('commit', '-qm', 'a'); one = g2('rev-parse', 'HEAD').strip()
+    open(r + '/matches.csv', 'w').write('a\nb\n'); g2('commit', '-qam', 'b'); two = g2('rev-parse', 'HEAD').strip()
+    g2('checkout', '-q', '--detach', one); open(r + '/matches.csv', 'w').write('stale\n')
+    globals()['WT'] = r
+    try:
+        assert fresh_checkout(two) and open(r + '/matches.csv').read() == 'a\nb\n'
+    finally:
+        globals()['WT'] = keep_WT
     config.ME[:] = ['tester']
     mk = lambda agent, model, port=None: dict(agent=agent, model=model, port=port, litellm={'x': 'bedrock/y'} if port else None)
     keep_ws, keep_settings = dict(harness.BACKENDS), dict(SETTINGS)
