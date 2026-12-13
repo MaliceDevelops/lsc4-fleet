@@ -1,10 +1,16 @@
 """Matching harness: a model writes the C++ for one function; this script compiles it with tools/match.py and sends back
 only the verdict and the words that differ, for up to --rounds rounds. The model gets no tools and reads no files: the
-prompt carries the game's words (gx.py, call targets named) and the two nearest matched sources. Functions run in
+prompt carries the game's words (gx.py, call targets named) and up to two relevant matched sources. Functions run in
 parallel (--jobs), and each conversation stays a few short turns, so it costs a few thousand tokens, not millions.
 
   python -I harness.py --rows <tsv> --worker <worker from settings> --wt <worktree> [--issue 105] [--rounds 8] [--jobs 3] [--commit] [--seed] [--passes N] [--max-tokens N]
   python -I harness.py --selftest
+  python -I test_harness.py   (offline, stub worker configuration)
+
+A poor second pass (<75% aligned) starts with the listing and prior edits, then gets the best source back.
+To compare with always showing it, pass --seed-ab or place an empty seed-ab.enabled file in state/ for the fleet.
+The done events include seed_trial, seed_eligible, seed_band and seed_arm. Compare eligible rows within bands
+by exact share, (runs + seed_probes) per exact and repeated listings. Both arms keep the same budgets.
 
 Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: <address>.cpp (best source), <address>.json
 (the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
@@ -13,6 +19,8 @@ matches.csv line inserted in address order, and the row committed alone with the
 import argparse, concurrent.futures as cf, difflib, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config
+import harness_feedback as hf
+from functools import lru_cache
 
 TOOLS, PY, HERE = config.STATE, config.PY, config.HERE
 MAPLE = os.path.dirname(HERE) + '/maple-tools/nearmiss'   # shortcut: this PC's layout (maple-tools beside the fleet
@@ -57,7 +65,10 @@ Rules:
 - Bitfields on this compiler are packed from the top bit down (the first field is the most significant).
 - After each compile you get the verdict, then your instructions lined up with the game's: each line names an offset
   and an instruction that is extra in yours, missing from yours, or different (yours | the game's).
-  Change one thing at a time and keep what already matches.
+  Trace a swapped register from definition to use. Try the single suggested edit first, preserving matched code.
+  If a listing repeats, change the source representation. Do not repeat a failed edit.
+- Respect the game callee's live arguments. Relocation matching cannot verify which constant you used.
+  Use the image bits shown for literal loads, even when a different value would pass the comparison.
 
 The repo's guide, HOW-TO-MATCH.md:
 """
@@ -86,14 +97,14 @@ MAX_TOKENS = 24000  # --max-tokens; a reply that spends it all on reasoning come
 RATE, LOG_LOCK = {}, threading.Lock()  # latest x-ratelimit-* response headers per worker; one writer at a time
 
 
-def log_event(args, what, addr, n='', rnd=0, out='', best=(-1.0,), usage=(0, 0), flags=''):
+def log_event(args, what, addr, n='', rnd=0, out='', best=(-1.0,), usage=(0, 0), flags='', **metrics):
     """Append one line to state/<worker>/harness/events.jsonl; portal/server.py reads it live.
     what: start (row begins), compile, empty / format / banned (a reply with nothing compiled), done (row ends),
     error (row abandoned: the model call failed for good)."""
     eq, tot, exact = score(out) if out else (0, 0, False)
     line = json.dumps(dict(t=round(time.time(), 1), worker=args.worker, issue=args.issue, n=n, addr=addr, what=what,
                            round=rnd, eq=eq, tot=tot, best=round(best[0], 4), exact=exact, flags=flags,
-                           tok=list(usage), rl=RATE.get(args.worker)))
+                           tok=list(usage), rl=RATE.get(args.worker), **metrics))
     with LOG_LOCK, open('%s/%s/harness/events.jsonl' % (TOOLS, args.worker), 'a', encoding='utf-8') as f:
         f.write(line + '\n')
 
@@ -250,14 +261,20 @@ def global_keys(insns):
     return keys, hold
 
 
+@lru_cache(maxsize=32)
 def aligned(out):
     """(instructions that line up, the longer side's count, difference lines) from match.py's listing, lined up by
     instruction rather than by position: one extra instruction near the top is one line, not every word after it.
-    Branch targets and the linker-filled parts of global addresses are left out; a pair match.py marks equal counts
+    Local branch destinations are checked after alignment. A pair match.py marks equal counts
     as equal wherever it lines up."""
-    mine, theirs, same = [], [], set()
+    mine, theirs, same, marked = [], [], set(), set()
+    base = None
     for l in out.splitlines():
         if ROW.match(l):
+            if base is None:
+                base = int(l[3:11], 16)
+            if l.startswith('**'):
+                marked.add(len(mine))
             a, _, b = l[13:].partition(' | ')
             a, b = a.strip(), b.strip()
             if a:
@@ -271,11 +288,19 @@ def aligned(out):
     mk, ph = global_keys(mine)
     sm = difflib.SequenceMatcher(None, mk, global_keys(theirs)[0], autojunk=False)
     lines, eq = [], 0
-    for op, i1, i2, j1, j2 in sm.get_opcodes():
+    edits = sm.get_opcodes()
+    mapping = {i+k: j+k for op, i, end, j, stop in edits
+               for k in range(min(end-i, stop-j))}
+    for op, i1, i2, j1, j2 in edits:
         if op == 'equal':   # same key: a real difference only in a part ours doesn't leave to the linker
             for k in range(i2 - i1):
                 a, b = mine[i1 + k], theirs[j1 + k]
-                if branch_key(a) == branch_key(b) or ph[i1 + k] or a in same:
+                i, j = i1 + k, j1 + k
+                jump = (hf.branch_difference(a, b, i, j, base, mapping, len(theirs))
+                        if a.startswith('b') and (i != j or i in marked) else '')
+                if jump:
+                    lines.append(jump)
+                elif branch_key(a) == branch_key(b) or ph[i] or a in same:
                     eq += 1
                 else:
                     lines.append('+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), a, b))
@@ -284,6 +309,12 @@ def aligned(out):
         lines += ['+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), mine[i1 + k], theirs[j1 + k]) for k in range(n)]
         lines += ['+0x%X: extra in yours: `%s`' % (4 * i, mine[i]) for i in range(i1 + n, i2)]
         lines += ['+0x%X: missing from yours (the game has): `%s`' % (4 * j, theirs[j]) for j in range(j1 + n, j2)]
+    if not lines and marked and SUMMARY.search(out) and not score(out)[2]:
+        # A masked key or unknown disassembly must never make a failure look perfect.
+        for i in sorted(marked):
+            if i < min(len(mine), len(theirs)):
+                lines.append("+0x%X: yours `%s` | the game's `%s`" % (4*i, mine[i], theirs[i]))
+        eq = max(0, eq-len(lines))
     return eq, max(len(mine), len(theirs)), lines
 
 
@@ -294,7 +325,7 @@ def rank(out):
     if exact or not tot:
         return 1.0 if exact else 0.0
     a, at, _ = aligned(out)
-    return 0.999 * (a / at if at else eq / tot) + 0.001 * eq / tot
+    return min(0.999999, 0.999 * (a / at if at else eq / tot) + 0.001 * eq / tot)
 
 
 def feedback(out):
@@ -303,13 +334,24 @@ def feedback(out):
         return 'It did not compile:\n' + '\n'.join(out.strip().splitlines()[-25:])
     a, at, diff = aligned(out)
     rows = [l for l in out.splitlines() if ROW.match(l)]
-    if not diff and rows and not score(out)[2]:   # all lined up yet not EXACT: a branch goes elsewhere; show match.py's marks
-        diff = ['+0x%X: yours `%s` | the game\'s `%s`' % ((4 * k,) + tuple(x.strip() for x in l[13:].partition(' | ')[::2]))
-                for k, l in enumerate(rows) if l[:2] == '**']
-        diff[:0] = ['(Lined up they look the same, so a branch goes somewhere else. Your branch targets are relative, the '
-                    'game\'s are addresses; this function starts at 0x%s.)' % rows[0][3:11]] if diff else []
+    eq, total, exact = score(out)
+    summary = SUMMARY.search(summ[-1])
+    marks = hf.positional(rows)
+    extra = []
+    if not exact and marks and eq >= .7 * total and summary[3] == summary[4]:
+        tag, hint = hf.symptom(rows, marks)
+        if tag:
+            extra.append(tag + '. Try: ' + hint)
+        # Include positional pairs that alignment turns into insert/delete operations.
+        pairs = ['+0x%X %s | %s' % (k, u, v) for k, u, v in marks[:8]
+                 if not any(('+0x%X:' % k) in l and u in l and v in l for l in diff)]
+        if pairs:
+            extra.append('By position (yours | game): ' + '; '.join(pairs))
+    if not diff and not exact:
+        diff = [l for l in rows if l.startswith('**')] or ['No differing words printed. Check size and symbol.']
     more = '\n(%d more not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
-    return '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (summ[-1], a, at, '\n'.join(diff[:40]), more)
+    return '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (
+        summ[-1], a, at, '\n'.join(diff[:40] + extra), more)
 
 
 def packet(wt, n, addr, size, hint, matched):
@@ -317,13 +359,21 @@ def packet(wt, n, addr, size, hint, matched):
                         creationflags=config.NOWIN).stdout
     a0, end = int(addr, 16), int(addr, 16) + size
     words = [l for l in gx.splitlines() if re.match(r'[0-9A-F]{8} ', l) and a0 <= int(l[:8], 16) < end]
-    near = sorted((a for a in matched if os.path.exists('%s/src/%s.cpp' % (wt, a))), key=lambda a: abs(int(a, 16) - a0))[:2]
-    sib = ''.join('\n--- src/%s.cpp (matched, %s) ---\n%s\n' % (a, matched[a], '\n'.join(
-        open('%s/src/%s.cpp' % (wt, a), encoding='utf-8', errors='replace').read().splitlines()[:40])) for a in near)
+    try:
+        image = open(config.compile_env()['GTA4_IMAGE'], 'rb')
+    except (KeyError, OSError):
+        image = None
+    try:
+        calls, notes = hf.image_notes(words, image)
+        sib = hf.examples(wt, matched, addr, calls, words, image)
+    finally:
+        if image:
+            image.close()
+    literals = '\nImage reads (verify any literal, relocation masks can hide errors):\n' + '\n'.join(notes) if notes else ''
     return ('Function 0x%s, %d bytes (%d instructions)%s.\nThe game\'s words (address, word, instruction, note):\n%s\n'
-            '\nThe two nearest matched functions, for style and idioms:%s\nName the function Sub_%s unless you know '
-            'its real name. You get at most %d compile runs for it; after that it is dropped.'
-            % (addr, size, size // 4, '; issue name: ' + hint if hint else '', '\n'.join(words), sib, addr, cap(size)))
+            '%s\nMatched examples:%s\nName the function Sub_%s unless you know its real name. '
+            'Base budget per pass: %d compiles.'
+            % (addr, size, size // 4, '; issue name: ' + hint if hint else '', '\n'.join(words), literals, sib, addr, cap(size)))
 
 
 def work(args, guide, matched, row):
@@ -339,66 +389,141 @@ def work_row(args, guide, matched, row):
     d = '%s/%s/harness' % (TOOLS, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
     if os.path.exists(done):  # matched by an earlier run that was stopped before it committed
-        r = json.load(open(done, encoding='utf-8'))
+        with open(done, encoding='utf-8') as f:
+            r = json.load(f)
         if not BANNED.search(r['src']):
             return r
     usage, t0, limit = [0, 0], time.time(), cap(size)
-    best = seed(args, addr) if args.seed else (-1.0, None, None, None, '')
+    seen = {}
+    best = seed(args, addr, seen) if args.seed else (-1.0, None, None, None, '')
     start = best[0]
-    first = packet(args.wt, n, addr, size, hint, matched)
+    probes = len(seen.get('src', {}))
+    trial = getattr(args, 'seed_ab', False) or os.path.isfile(os.path.join(TOOLS, 'seed-ab.enabled'))
+    initial = alignment(best)
+    band, arm = hf.experiment(addr, size, initial, trial)
     log_event(args, 'start', addr, n, best=best, out=best[4])
-    rnd, total, seen = 0, 0, {}   # seen: what this row already compiled, across its passes (one_round)
-    for _ in range(args.passes):  # each pass is a fresh conversation that starts from the best source so far
-        if best[1] is not None and score(best[4])[2]:
+    rnd, total, resets, eligible = 0, 0, 0, False
+    if not score(best[4])[2]:
+        first = packet(args.wt, n, addr, size, hint, matched)
+    for pass_no in range(args.passes):
+        if score(best[4])[2]:
             break
-        msgs = [{'role': 'system', 'content': RULES + guide}, {'role': 'user', 'content': first + seed_note(best)}]
+        poor = bool(pass_no and best[1] and alignment(best) < .75)
+        eligible |= poor
+        reset = poor and arm == 'adaptive'
+        resets += int(reset)
+        prompt = first + hf.history_note(seen)
+        if reset:
+            prompt += '\nReconstruct from the game listing first. Your earlier best is retained for comparison.'
+        else:
+            prompt += seed_note(best)
+        msgs = [{'role': 'system', 'content': RULES + guide}, {'role': 'user', 'content': prompt}]
         runs, empty, hist, extra, rnd = 0, 0, [], 0, 0
+        seen.update(hist=hist, pass_no=pass_no+1, previous=None if reset else best[1], pivots=0)
         while True:
             rnd += 1
-            if rnd > args.rounds or runs >= limit:   # its budget is spent: go on only while it is still climbing
+            if rnd > args.rounds or runs >= limit:
                 if not more(hist, extra):
-                    rnd -= 1   # this round never ran
+                    rnd -= 1
                     break
                 extra += 1
-            best, exact, used, blank = one_round(args, d, addr, msgs, usage, best, rnd, max(limit - runs, 1), seen)
+            left = max(limit-runs, 1)
+            remaining = max(args.rounds-rnd+1, 0)
+            pivot = reserve(best, hist, seen, remaining, left)
+            if pivot and seen['pivots'] == 1 and left == 2:
+                left = 1  # keep a compile for the second alternative
+            msgs[-1]['content'] += ('\nBase rounds left %d, base compiles left %d (including this attempt).'
+                                    % (remaining, max(limit-runs, 0)))
+            if extra:
+                msgs[-1]['content'] += ' Extension %d/%d.' % (extra, EXTRA)
+            if pivot:
+                msgs[-1]['content'] += '\n' + pivot
+            best, exact, used, blank = one_round(args, d, addr, msgs, usage, best, rnd, left, seen)
             runs += used
-            if used:
-                hist.append(best[0])
             empty = empty + 1 if blank else 0
-            if exact or empty >= 2:  # two empty replies running: the model spends its budget reasoning; stop paying
+            if exact or empty >= 2:
                 break
+            if reset and rnd == 1:
+                msgs[-1]['content'] += seed_note(best)
         total += runs
-        json.dump(msgs, open('%s/%s.json' % (d, addr), 'w', encoding='utf-8'), indent=1)
+        with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
+            json.dump(msgs, f, indent=1)
     eq, tot, exact = score(best[4])
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=rnd, runs=total, sym=best[2],
              flags=best[3], src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3),
+             seed_probes=probes, seed_band=band, seed_arm=arm, seed_resets=resets,
+             seed_trial=trial, seed_eligible=eligible, start_aligned=round(initial, 4),
+             cached=seen.get('cached', 0), repeated=sum(v-1 for v in seen.get('lst', {}).values()),
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
-    log_event(args, 'done', addr, n, rnd, best[4], best, usage, best[3] or '')
+    log_event(args, 'done', addr, n, rnd, best[4], best, usage, best[3] or '',
+              **{k: r[k] for k in ('runs', 'seed_probes', 'seed_band', 'seed_arm', 'seed_resets',
+                                    'seed_trial', 'seed_eligible', 'start_aligned', 'cached', 'repeated')})
     if exact:
-        json.dump(r, open(done, 'w', encoding='utf-8'))
+        with open(done, 'w', encoding='utf-8') as f:
+            json.dump(r, f)
     return r
 
 
-def seed(args, addr):
+def alignment(best):
+    eq, tot, exact = score(best[4])
+    a, at, _ = aligned(best[4])
+    return 1.0 if exact else a/at if at else eq/tot if tot else 0.0
+
+
+def reserve(best, hist, seen, remaining, left):
+    """Spend two existing attempts on distinct alternatives, never extend a flat pass."""
+    if min(remaining, left) not in (1, 2) or seen['pivots'] >= 2:
+        return ''
+    eq, tot, _ = score(best[4])
+    flat = len(hist) >= 2 and hist[-1] == hist[-2]
+    if not (flat or seen.get('consecutive_repeats', 0) >= 2) or not 1 <= tot-eq <= 2:
+        return ''
+    diff = ' '.join(l for l in best[4].splitlines() if l.startswith('**'))
+    if 'li r5,' in diff:
+        family = ('For a fixed-size copy try assignment of a struct containing a byte array.',
+                  'Try a typed pointer to the copied object at the call site.')
+    elif 'lis ' in diff or 'addi ' in diff:
+        family = ('Read the field back after assignment instead of reusing its local.',
+                  'Name the base address once before the first access.')
+    elif re.search(r'\bb\w* ', diff):
+        family = ('Write distinct early exits for the branches.', 'Use one shared exit for the branches.')
+    else:
+        family = ('Replace a cached value with a direct field read.', 'Change the enclosing helper to a member function.')
+    k = seen['pivots']
+    seen['pivots'] += 1
+    return 'Flat near match. Change representation this round. ' + family[k]
+
+
+def seed(args, addr, seen=None):
     """The best earlier source for addr (any worker's, or a saved near miss: state/nearmiss/<ADDR>-*best.cpp and
     maple-tools/nearmiss/<ADDR>-*.cpp, Codex's included), compiled now: (ratio, src, sym, flags, out). Each is compiled as
     <ADDR>.cpp, since match.py reads the address from the file name (a near miss under its own name never compiled)."""
-    best, done = (-1.0, None, None, None, ''), set()
+    seen = {} if seen is None else seen
+    files = seen.setdefault('src', {})
+    best = (-1.0, None, None, None, '')
     cands = (glob.glob('%s/nearmiss/%s-*best.cpp' % (TOOLS, addr)) + glob.glob('%s/%s-*.cpp' % (MAPLE, addr))
              + glob.glob('%s/*/harness/%s.cpp' % (TOOLS, addr)))
     tmp = '%s/%s/harness/seed/%s.cpp' % (TOOLS, args.worker, addr)
     os.makedirs(os.path.dirname(tmp), exist_ok=True)
     for p in cands:
-        src = open(p, encoding='utf-8', errors='replace').read()
-        if BANNED.search(src) or src in done:
+        try:
+            with open(p, encoding='utf-8', errors='replace') as f:
+                src = f.read()
+        except OSError:
+            continue  # a worker can move a candidate while we are collecting files
+        sym = 'Sub_' + addr
+        if BANNED.search(src) or not src.strip() or (src.strip(), sym, '/O2') in files:
             continue
-        done.add(src)
-        open(tmp, 'w', encoding='utf-8').write(src)
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(src)
         for flags in ('/O2', '/O1'):
-            out = compile_check(args.wt, tmp, 'Sub_' + addr, flags)
-            eq, tot, _ = score(out)
+            out = compile_check(args.wt, tmp, sym, flags)
+            files[src.strip(), sym, flags] = out
+            _, tot, exact = score(out)
             if tot and rank(out) > best[0]:
-                best = (rank(out), src, 'Sub_' + addr, flags, out)
+                best = (rank(out), src, sym, flags, out)
+            if exact:
+                return best
     return best
 
 
@@ -406,16 +531,18 @@ def seed_note(best):
     if best[1] is None:
         return ''
     m = SUMMARY.search(best[4])
-    return ('\n\nAn earlier attempt already scores %s. Start from it: keep what matches and fix the differing words.\n'
+    strategy = ('Preserve the matching parts and fix one difference.' if alignment(best) >= .75
+                else 'Use the listing to check the structure. Replace the approach if needed.')
+    return ('\n\nEarlier best: %s. %s\n'
             '```cpp\n%s\n```\nsymbol: %s\nflags: %s\nIts compare output:\n%s'
-            % (m.group(0) if m else '', best[1], best[2], best[3], feedback(best[4])))
+            % (m.group(0) if m else '', strategy, best[1], best[2], best[3], feedback(best[4])))
 
 
 def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
     """Ask once, compile the reply, keep it if it beats best. Returns (best, exact, compiles used, reply was empty).
-    seen: the row's files already compiled ('src': key -> (out, flags)) and how often each listing came out ('lst')."""
+    seen: the row's files already compiled ('src': key -> out) and how often each listing came out ('lst')."""
     seen = {} if seen is None else seen
-    files, lists, mine = seen.setdefault('src', {}), seen.setdefault('lst', {}), ()
+    files = seen.setdefault('src', {})
     reply = ask(args.worker, msgs, usage)
     msgs.append({'role': 'assistant', 'content': reply})
     src, sym, flags = parse_reply(reply)
@@ -427,35 +554,55 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
     elif BANNED.search(src):
         note, what = ('Inline asm, naked functions, __emit, __gregister_get/set and #pragma optimize are not allowed. '
                       'Write it in plain C++ only.'), 'banned'
-    elif (src.strip(), sym, flags) in files:   # the same file again: its result again, no compile
-        what, (out, flags) = 'repeat', files[src.strip(), sym, flags]
-        eq, tot, exact = score(out)
-        note = 'This is the exact file you sent before, so here is its result again. Change something.\n' + feedback(out)
     else:
-        what, key = 'compile', (src.strip(), sym, flags)
         tmp = '%s/try/%s.cpp' % (d, addr)
-        os.makedirs(os.path.dirname(tmp), exist_ok=True)
-        open(tmp, 'w', encoding='utf-8').write(src)
-        out = compile_check(args.wt, tmp, sym, flags)
-        used = 1
-        if flags == '/O2' and not score(out)[2] and used < left and int(addr, 16) >= O1_FROM:  # XDK-range code is often /O1
-            o1 = compile_check(args.wt, tmp, sym, '/O1')
-            used += 1
-            if score(o1)[2]:
-                out, flags = o1, '/O1'
-        files[key] = (out, flags)
-        mine = tuple(l[13:].partition(' | ')[0].strip() for l in out.splitlines() if ROW.match(l))
-        lists[mine] = lists.get(mine, 0) + 1 if mine else 0
-        eq, tot, exact = score(out)
-        if tot and rank(out) > best[0]:
-            best = (rank(out), src, sym, flags, out)
-            open('%s/%s.cpp' % (d, addr), 'w', encoding='utf-8').write(src)
+        choices = [flags]
+        if flags == '/O2' and int(addr, 16) >= O1_FROM:
+            choices.append('/O1')
+        previous = seen.get('previous')
+        results = []
+        for option in choices:
+            key = (src.strip(), sym, option)
+            if key in files:
+                result = files[key]
+                seen['cached'] = seen.get('cached', 0) + 1
+            else:
+                if used >= left:
+                    break
+                if not used:
+                    os.makedirs(os.path.dirname(tmp), exist_ok=True)
+                    with open(tmp, 'w', encoding='utf-8') as f:
+                        f.write(src)
+                result = compile_check(args.wt, tmp, sym, option)
+                used += 1
+                files[key] = result
+                hf.remember(seen, [l for l in result.splitlines() if ROW.match(l)], previous, src, option,
+                            'p%dr%d' % (seen.get('pass_no', 1), rnd))
+                if score(result)[1] and rank(result) > best[0]:
+                    best = (rank(result), src, sym, option, result)
+                    with open('%s/%s.cpp' % (d, addr), 'w', encoding='utf-8') as f:
+                        f.write(src)
+                seen.setdefault('hist', []).append(best[0])
+            results.append((rank(result), option, result))
+            if score(result)[2]:
+                break
+        seen['previous'] = src
+        _, flags, out = max(results, key=lambda item: item[0])
+        what = 'compile' if used else 'repeat'
+        seen['consecutive_repeats'] = 0 if used else seen.get('consecutive_repeats', 0) + 1
+        exact = score(out)[2]
         note = feedback(out)
-        if mine and lists[mine] >= 3 and not exact:
-            note += ('\nYour code has now compiled to exactly this listing %d times: the edits since then changed nothing '
-                     'the compiler emits. Write the differing part another way (another loop form, a member function, a '
-                     'struct copy, reading the value again, a temporary, the operands in the other order) instead of '
-                     'moving the same lines.' % lists[mine])
+        if not used:
+            note = 'This is the exact file you sent before or a seed. Reused the result without compiling.\n' + note
+        if flags != choices[0]:
+            note = 'Better result with %s:\n' % flags + note
+        key = hf.fingerprint([l for l in out.splitlines() if ROW.match(l)])
+        times = seen.get('lst', {}).get(key, 0)
+        if key and times >= 3 and not exact:
+            note += ('\nYour code has now compiled to exactly this listing %d times. '
+                     'Change the source representation, not just the line order.' % times)
+            if times == 3 and used:
+                note += hf.history_note(seen, key)
     log_event(args, what, addr, rnd=rnd, out=out, best=best, usage=usage, flags=flags if used else '')
     if not exact:
         msgs.append({'role': 'user', 'content': 'Round %d: %s\nSend the whole corrected file.' % (rnd, note)})
@@ -577,15 +724,18 @@ def selftest():
     a = types.SimpleNamespace(worker='w', seed=False, passes=1, rounds=8, wt='', issue='105')
     try:
         for step, want in ((0.05, 13), (0.0, 8)):
-            g['one_round'] = lambda ar, d, addr, msgs, u, best, rnd, left, seen=None: (
-                (min(0.9, max(best[0], 0) + step), 'int x;', 'Sub_82000000', '/O2', 'x: 1/9 equal, mine 9, theirs 9'), False, 1, False)
+            def fake_round(ar, d, addr, msgs, u, best, rnd, left, seen):
+                value = min(0.9, max(best[0], 0) + step)
+                seen['hist'].append(value)
+                return (value, 'int x;', 'Sub_82000000', '/O2', 'x: 1/9 equal, mine 9, theirs 9'), False, 1, False
+            g['one_round'] = fake_round
             r = work_row(a, '', {}, ['-', '82000000', 64, ''])
             assert (r['runs'], r['rounds']) == (want, want), (step, r['runs'], r['rounds'])
     finally:
         g.update(keep)
-    # a failed compile never reads "no differences": a branch to another block lines up equal, so show match.py's marks
+    # Even when a branch leaves the provided snippet, keep the positional mark.
     br = L([('li r3, 0', 'li r3, 0'), ('bgt cr6, 0x84', 'bgt cr6, 0x8200007c')]) + '\nx: 1/2 equal, mine 2, theirs 2, same order 100% -> NOT EXACT'
-    assert aligned(br)[2] == [] and "+0x4: yours `bgt cr6, 0x84` | the game's `bgt cr6, 0x8200007c`" in feedback(br), feedback(br)
+    assert aligned(br)[0] == 1 and "+0x4: yours `bgt cr6, 0x84` | the game's `bgt cr6, 0x8200007c`" in feedback(br), feedback(br)
     # the same file again costs no compile; the same listing a third time asks for another way to write it
     keep = {k: g[k] for k in ('ask', 'compile_check', 'log_event', 'TOOLS', 'MAPLE')}
     rep = lambda s: '```cpp\n%s\n```\nsymbol: Sub_82000000' % s
@@ -618,8 +768,9 @@ def main():
     ap.add_argument('--issue', default='105'); ap.add_argument('--rounds', type=int, default=8)
     ap.add_argument('--jobs', type=int, default=3); ap.add_argument('--commit', action='store_true')
     ap.add_argument('--selftest', action='store_true'); ap.add_argument('--max-tokens', type=int, default=24000)
+    ap.add_argument('--seed-ab', action='store_true', help='compare adaptive and always-seeded second passes')
     ap.add_argument('--seed', action='store_true')  # start each row from the best earlier source and its compare output
-    ap.add_argument('--passes', type=int, default=1)  # fresh conversations per row, each from the best source so far
+    ap.add_argument('--passes', type=int, default=1)  # fresh conversations, retaining the best across passes
     args = ap.parse_args()
     global MAX_TOKENS
     MAX_TOKENS = args.max_tokens
