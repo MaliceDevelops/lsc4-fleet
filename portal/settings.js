@@ -167,11 +167,11 @@ function drawAcl(a) {   // this app's folder, code or keys that other accounts o
   const o = a?.open || [], who = [...new Set(o.flatMap(x => x[1]))];
   $('#aclwarn').hidden = !o.length;
   $('#aclwarn').innerHTML = o.length ? `<div class="warn mapwait"><b>Other accounts on this PC can change this app${a.ok ? '' : ': the fleet won\'t start or run checks until that\'s fixed or you OK it'}.</b>
-    ${esc(who.join(', '))} may change <span class="mono">${esc(o[0][0])}</span>${o.length > 1 ? ` and ${o.length - 1} more of its files and folders
-    (${esc(o.slice(1, 4).map(x => x[0].split('/').pop()).join(', '))}${o.length > 4 ? ', ...' : ''})` : ''}. Anyone who signs in to this PC could then change
-    what the fleet runs, read your keys, or change what it goes by (settings, state/, the Python it runs on).
-    <b>Fix:</b> move the folder under your own profile, for example <span class="mono">${esc(a.home + '\\lsc4-fleet')}</span>, and run start.cmd from
-    there; or, in the folder's Properties &gt; Security, take Modify and Write away from ${esc(who.join(' and '))}. This page checks again by itself.
+    Anyone who signs in to this PC could then change what the fleet runs, read your keys, or change what it goes by (settings, state/,
+    the Python it runs on, the XDK's compiler and headers, the game image, the programs it starts from PATH). Every one, and who may change it${a.ok ? '' : ' (the OK is for these)'}:
+    <ul class="oddrows">${o.map(([p, w]) => `<li><span class="mono">${esc(p)}</span>: ${esc(w.join(', '))}</li>`).join('')}</ul>
+    <b>Fix:</b> move this app's folder under your own profile, for example <span class="mono">${esc(a.home + '\\lsc4-fleet')}</span>, and run start.cmd from
+    there; for the rest, in each folder's Properties &gt; Security, take Modify and Write away from ${esc(who.join(' and '))}. This page checks again by itself.
     ${a.ok ? '<span class="muted">You OK\'d starting anyway.</span>' : '<span class="btns"><button data-acl>OK, start anyway (asks once)</button></span>'}</div>` : '';
 }
 $('#aclwarn').onclick = async e => {

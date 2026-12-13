@@ -117,7 +117,9 @@ You can't download these. Both come from things they own, and neither may be sha
 
 0. If this folder isn't under their own profile (`C:\Users\<them>\...`), tell them other accounts on the PC may be able
    to change it, and offer to move it there first (with their OK). The settings page says so too, and Start waits until
-   it's fixed or they OK it there once. Never change its permissions yourself: that's theirs to decide.
+   it's fixed or they OK it there once. It also lists their XDK, game image and the programs the fleet starts from PATH
+   (uv, git, gh, claude, codex, opencode) when other accounts can change those. Never change any permissions yourself:
+   that's theirs to decide.
 1. Run `start.cmd` in this folder. It makes `.venv`, installs `requirements.txt`, starts the portal with no window,
    and opens http://127.0.0.1:8787/settings.html in their browser.
 2. Save the paths:

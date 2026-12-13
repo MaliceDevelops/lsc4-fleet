@@ -140,7 +140,16 @@ def keys():
 
 
 # Shapes of well-known API keys and tokens (OpenAI-style sk-, GitHub, AWS access key ids, Slack, Google).
-TOKEN = re.compile(r'\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|A[KS]IA[0-9A-Z]{16}|xox[abpr]-[\w-]{10,}|AIza[\w-]{30,})')
+TOKEN = re.compile(r'\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|A[KS]IA[0-9A-Z]{16}|xox[abpr]-[\w-]{10,}|AIza[\w-]{30,}|hf_[A-Za-z0-9]{30,})'
+                   # an AWS secret access key: 40 of A-Z a-z 0-9 / +, with upper, lower and a digit (so never a git commit id)
+                   r'|(?<![A-Za-z0-9/+])(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])')
+# A path on this PC (C:\..., \\server\..., /Users/..., file:/...), to the end of the text around it: a path may hold spaces
+PATH = re.compile(r'(?:(?<![\w/.])(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|mnt|tmp|[A-Za-z])/)|(?i:\bfile:/))[^"\'<>|\r\n]*')
+
+
+def paths(text):
+    """text with every path on this PC blanked: they name your Windows user, and the places the fleet keeps things."""
+    return PATH.sub('[path]', str(text))
 
 
 def scrub(text):
@@ -229,6 +238,9 @@ def line(w, info):
     return scrub('%s/%s (%s)' % (me(), info['agent'], plain(info['model'])))
 
 
+SECRET_REF = re.compile(r'(?i)os\.environ|(?:^|/)oidc/')   # LiteLLM reads os.environ/NAME and oidc/env|file/... as secrets
+
+
 def litellm_config(a):
     """A LiteLLM proxy config for one agent (JSON is YAML). The key comes from LSC4_KEY in the proxy's environment."""
     params = dict(model=a.get('litellm_model') or a.get('api_model'), **(a.get('litellm_params') or {}))
@@ -258,8 +270,13 @@ def litellm_exe(install=False):
     if not install:
         raise OSError("LiteLLM isn't installed as litellm-requirements.txt pins it: press Start fleet")
     shutil.rmtree(LITELLM_VENV, ignore_errors=True)
-    for a in (['venv', '-q', LITELLM_VENV], ['pip', 'install', '-q', '--require-hashes', '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/Scripts/python.exe']):
-        r = subprocess.run(['uv', *a], capture_output=True, text=True, errors='replace', timeout=900, creationflags=NOWIN)
+    # no uv.toml (a parent folder's, yours or C:\ProgramData's) and no UV_ variable steers it: wheels only, from PyPI, each
+    # by its hash, into a venv of this app's own Python, run from this folder
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith('UV_')}
+    for a in (['venv', '-q', '--no-config', '--python', getattr(sys, '_base_executable', sys.executable), LITELLM_VENV],
+              ['pip', 'install', '-q', '--no-config', '--no-build', '--index-url', 'https://pypi.org/simple', '--require-hashes',
+               '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/Scripts/python.exe']):
+        r = subprocess.run(['uv', *a], cwd=HERE, env=env, capture_output=True, text=True, errors='replace', timeout=900, creationflags=NOWIN)
         if r.returncode:
             raise OSError('uv %s: %s' % (a[0], (r.stdout + r.stderr).strip()[-300:]))
     with open(mark, 'w', encoding='ascii') as f:
@@ -270,6 +287,10 @@ def litellm_exe(install=False):
 def proxy_argv(w, info):
     """How to start one worker's LiteLLM proxy; writes its config to state/<worker>/litellm.yaml, with an admin key made
     new for this start: any web page can reach 127.0.0.1, so a fixed key would let one spend the real key behind it."""
+    m = info['litellm']['model_list'][0]
+    if any(SECRET_REF.search(str(v)) for v in (m['model_name'], m['litellm_params'].get('model'), m['litellm_params'].get('api_base'))):
+        raise ValueError("%s: its model or address names os.environ/ or oidc/, which LiteLLM would read as a secret of this "
+                         "PC's (and quote in its errors): not started" % w)
     d = '%s/%s' % (STATE, w)
     os.makedirs(d, exist_ok=True)
     write(d + '/litellm.yaml', dict(info['litellm'], general_settings={'master_key': 'sk-' + secrets.token_urlsafe(32)}))
@@ -322,6 +343,7 @@ def setup_repos(say=print):
         git('clone', '-q', '--depth', '1', '--filter=blob:none', '--sparse', 'https://github.com/%s' % s['rust_repo'], RN)
         git('sparse-checkout', 'set', 'tools', 'rust/docs/function-index', cwd=RN)
     for d in (WT, RN):   # file contents download on demand, and plain git can't sign in to a private repo: use gh in both
+        git('config', 'core.symlinks', 'false', cwd=d)   # a link in the team's files is checked out as a plain file
         git('config', '--replace-all', 'credential.helper', '', cwd=d)
         git('config', '--add', 'credential.helper', '!gh auth git-credential', cwd=d)
     # commits carry your GitHub noreply address, never a private one
@@ -471,11 +493,30 @@ CHANGE = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x4000000
 ACL_OK = STATE + '/acl_ok.json'   # you OK'd running the fleet from a folder others can change (once)
 
 
+def programs():
+    """Each program the fleet starts by name (uv, git, gh, claude, codex, opencode) where Windows finds it, with every PATH
+    folder searched before it: whoever can write one of those can put a program of their own in its place."""
+    dirs, out = [d for d in os.environ.get('PATH', '').split(os.pathsep) if d], []
+    key = lambda p: os.path.normcase(os.path.abspath(p))
+    for p in [shutil.which(n) for n in ('uv', 'git', 'gh', 'claude', 'codex')] + [opencode_exe()]:
+        if p and os.path.exists(p):
+            k = next((i for i, d in enumerate(dirs) if key(d) == key(os.path.dirname(p))), 0)
+            out += dirs[:k] + [os.path.dirname(p), p]
+    return out
+
+
 def guarded():
     """What the fleet runs, keeps secret or goes by here: the app's folder and code, keys.json, settings.json, state/ (the
-    map's lock and sign-in, the OKs, the clones whose tools/ run here, each LiteLLM config) and the Python it runs on."""
+    map's lock and sign-in, the OKs, the clones whose tools/ run here, each LiteLLM config and LiteLLM itself), the Python
+    it runs on, the XDK's compiler and headers, the game image, and the programs it starts from PATH."""
     import glob, sysconfig
     py = [sys.prefix, sys.prefix + '/pyvenv.cfg', os.path.dirname(PY), PY, sysconfig.get_paths()['purelib'], sys.base_prefix]
+    s = load()
+    x = (s.get('xdk') or '').replace('\\', '/').rstrip('/')
+    py += [x + d for d in ('', '/bin', '/bin/win32', '/include', '/include/xbox')] + sorted(
+        glob.glob(x + '/bin/win32/*.exe') + glob.glob(x + '/bin/win32/*.dll')) if x else []
+    py += [s['image']] if s.get('image') else []
+    py += [LITELLM_VENV + d for d in ('', '/Scripts', '/Scripts/litellm.exe', '/Scripts/python.exe', '/Lib/site-packages')] + programs()
     return [HERE, HERE + '/portal', KEYS_FILE, SETTINGS_FILE, STATE] + [STATE + '/' + f for f in (
         'map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json', 'acl_ok.json')] + [
         d + s for d in (WT, RN) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')] + sorted(
@@ -692,6 +733,26 @@ def selftest():
         assert HERE in guarded() and KEYS_FILE in guarded() and HERE + '/config.py' in guarded() and STATE + '/map_key.json' in guarded()
         g = guarded()   # the review's ACL case: state/, settings.json and the Python it runs on too
         assert all(p in g for p in (SETTINGS_FILE, STATE, STATE + '/tools_seen.json', STATE + '/map_pc.json', WT + '/tools', RN + '/.git/hooks', PY))
+        # the review's case: the XDK's compiler and headers, the image, LiteLLM, and each program the fleet starts from PATH
+        # with the PATH folders searched before it (whoever can write one can put a program of theirs there)
+        x, kl, kp = tempfile.mkdtemp().replace('\\', '/'), globals()['load'], os.environ['PATH']
+        for f in ('bin/win32/cl.exe', 'bin/win32/c1xx.dll', 'include/xbox/xtl.h', 'p1/image.bin', 'p2/uv.exe', 'p3/gh.exe'):
+            os.makedirs(os.path.dirname(x + '/' + f), exist_ok=True); open(x + '/' + f, 'w').close()
+        globals()['load'] = lambda: dict(kl(), xdk=x + '\\', image=x + '/p1/image.bin')
+        os.environ['PATH'] = os.pathsep.join(x + p for p in ('/p1', '/p2', '/p0', '/p3'))
+        try:
+            g = [p.lower() for p in guarded()]   # (which() names it uv.EXE, as PATHEXT has it)
+            assert all((x + f).lower() in g for f in ('', '/bin/win32', '/bin/win32/cl.exe', '/bin/win32/c1xx.dll', '/include/xbox', '/p1/image.bin',
+                                             '/p1', '/p2', '/p2/uv.exe', '/p0', '/p3', '/p3/gh.exe')), g
+            assert (LITELLM_VENV + '/Scripts/litellm.exe').lower() in g and '/bin/win32' not in g
+            os.environ['PATH'] = os.pathsep.join(x + p for p in ('/p2', '/p1'))   # after the last program found: not checked
+            g = [p.lower() for p in guarded()]
+            assert (x + '/p1').lower() not in g and (x + '/p2/uv.exe').lower() in g
+            globals()['load'] = lambda: dict(kl(), xdk='', image='')
+            assert not any(p.endswith(('/bin/win32', '/include/xbox')) for p in guarded())   # no XDK set: nothing from a drive's root
+        finally:
+            globals()['load'], os.environ['PATH'] = kl, kp
+            shutil.rmtree(x)
         me = my_sid()
         assert me.startswith('S-1-5-21-')
         assert [other(s, me, 'S-1-5-21-9') for s in (me, 'S-1-5-21-9', 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-1')] == [False] * 6
@@ -742,6 +803,8 @@ def selftest():
         globals()['WT'] = kw
     # the review's mention case: what a model or the map chose goes into GitHub text inert
     assert plain('fixes #1 and closes #2, see https://evil.example/x cc @octocat') == 'fixes 1 and closes 2, see link cc octocat'
+    assert paths('at C:\\Users\\Jane Doe\\AppData\\Local\\Temp\\lsc4-try-1\\82000000.cpp(3) : error C2143') == 'at [path]'
+    assert paths('see https://github.com/a/b/pull/1, src/82000000.cpp, /O2 /GR') == 'see https://github.com/a/b/pull/1, src/82000000.cpp, /O2 /GR'
     assert plain('GH-5 www.evil.example owner/r#3 `x` ftp://a') == "5 link owner/r3 'x' link"
     assert plain('adds [docs](//example.com/x) and <a href=//example.com>y</a>, \\\\evil.example\\x') == 'adds [docs](link and <a href=link link'
     assert plain('int f(); // two.three words') == 'int f(); // two.three words'   # a comment is no link
@@ -779,6 +842,11 @@ def selftest():
         assert scrub('401: bad key museKEY12345 / sk-proj-abcdefghijklmnop1234 / ghp_abcdefghijklmnopqrstuvwxyz') == \
             '401: bad key [hidden] / [hidden] / [hidden]'
         assert scrub('int Sub_8211(Task* task) { return task->field_1c; }') == 'int Sub_8211(Task* task) { return task->field_1c; }'
+        aws, hf = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'hf_' + 'AbCdEfGhIjKlMnOpQrStUvWxYz01234567'   # the review's key shapes
+        assert scrub('aws_secret_access_key=%s, %s' % (aws, hf)) == 'aws_secret_access_key=[hidden], [hidden]'
+        for same in ('e83c5163316f89bfbde7d9ab23ca2e25604af290', 'E83C5163316F89BFBDE7D9AB23CA2E25604AF290', aws + 'x', 'x' + aws,
+                     'see src/82000000.cpp and tools/match.py'):
+            assert scrub(same) == same, same   # a git commit id isn't one, nor 41 characters
         keep_state, STATE = STATE, d   # each proxy start makes its own admin key: never the old fixed sk-local
         kv, globals()['LITELLM_VENV'] = LITELLM_VENV, d + '/litellm'
         try:   # the review's pin case: LiteLLM runs only from its venv, made from the hashed file; never uvx's newest
@@ -786,6 +854,13 @@ def selftest():
                 proxy_argv('ergo', ws['ergo']); assert False
             except OSError as e:
                 assert 'press Start fleet' in str(e)
+            for a in ({'api_model': 'os.environ/AWS_SECRET_ACCESS_KEY'}, {'litellm_model': 'oidc/file/C:/x', 'api_model': 'm'},
+                      {'api_model': 'm', 'litellm_model': 'bedrock/OS.ENVIRON/X'}, {'api_model': 'm', 'base_url': 'http://h/os.environ/K'},
+                      {'api_model': 'vertex_ai/oidc/google/x'}):   # (refused after a / too, as the map refuses it)
+                try:   # the review's model case: LiteLLM would read it as a secret of this PC's, and quote it in an error
+                    proxy_argv('ergo', dict(ws['ergo'], litellm=litellm_config(dict(a, connect='litellm')))); assert False
+                except ValueError as e:
+                    assert 'not started' in str(e), a
             os.makedirs(LITELLM_VENV + '/Scripts'); open(LITELLM_VENV + '/Scripts/litellm.exe', 'w').close()
             write(LITELLM_VENV + '/pinned.sha256', 'old')   # (write: JSON, so never equal)
             try:
@@ -803,16 +878,23 @@ def selftest():
         assert ('litellm', '1.112.2') in pk and LITELLM == 'litellm[proxy]==1.112.2' and any(p == 'awscrt' for p, _ in pk) and any(p == 'botocore' for p, _ in pk)
         assert all(re.search(r'(?m)^%s==%s(?: ;[^\n]*)? \\\n    --hash=sha256:[0-9a-f]{64}' % (re.escape(p), re.escape(v)), req) for p, v in pk), 'a package without its hash'
         assert re.search(r'(?m)^capstone==[\d.]+ \\\n    --hash=sha256:[0-9a-f]{64}', open(HERE + '/requirements.txt').read())
-        assert '--require-hashes -r requirements.txt' in open(HERE + '/start.cmd').read()
+        sc = open(HERE + '/start.cmd').read()   # the review's case: no pip.ini (C:\ProgramData's or .venv's) and no PIP_ variable
+        assert sc.index('set PIP_CONFIG_FILE=nul') < sc.index(' -m pip install ') and all(f in sc.split(' -m pip install ')[1].split('\n')[0] for f in (
+            ' --isolated ', ' --only-binary :all: ', ' --index-url https://pypi.org/simple ', ' --require-hashes -r requirements.txt'))
         ran, kr, kv = [], subprocess.run, LITELLM_VENV   # Start fleet installs it with every hash checked
         globals()['LITELLM_VENV'] = d + '/lv'
-        subprocess.run = lambda a, **k: ran.append(a) or (os.makedirs(LITELLM_VENV + '/Scripts', exist_ok=True), open(LITELLM_VENV + '/Scripts/litellm.exe', 'w').close(),
-                                                         type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''}))[2]
+        subprocess.run = lambda a, **k: ran.append((a, k)) or (os.makedirs(LITELLM_VENV + '/Scripts', exist_ok=True), open(LITELLM_VENV + '/Scripts/litellm.exe', 'w').close(),
+                                                              type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''}))[2]
+        os.environ['UV_INDEX_URL'] = 'http://127.0.0.1:9/simple'
         try:
             assert litellm_exe(install=True) == LITELLM_VENV + '/Scripts/litellm.exe' and litellm_exe() == LITELLM_VENV + '/Scripts/litellm.exe'
-            assert ran[1][:5] == ['uv', 'pip', 'install', '-q', '--require-hashes'] and ran[1][5:7] == ['-r', LITELLM_REQ] and len(ran) == 2
+            assert [a for a, k in ran] == [['uv', 'venv', '-q', '--no-config', '--python', getattr(sys, '_base_executable', sys.executable), LITELLM_VENV],
+                                           ['uv', 'pip', 'install', '-q', '--no-config', '--no-build', '--index-url', 'https://pypi.org/simple',
+                                            '--require-hashes', '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/Scripts/python.exe']]
+            assert all(k['cwd'] == HERE and not any(v.upper().startswith('UV_') for v in k['env']) for a, k in ran)   # the review's uv.toml case
         finally:
             subprocess.run, globals()['LITELLM_VENV'] = kr, kv
+            os.environ.pop('UV_INDEX_URL')
         assert k1 != k2 and k1.startswith('sk-') and len(k1) > 40 and 'sk-local' not in json.dumps(ws['ergo']['litellm'])
         STATE = keep_state
     finally:

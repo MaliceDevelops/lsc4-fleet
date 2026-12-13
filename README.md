@@ -31,11 +31,13 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 
 0. Keep this folder under your own profile, for example `C:\Users\<you>\lsc4-fleet`. On another drive's root, or in
    `C:\ProgramData`, other accounts on this PC can usually change it, and with it what the fleet runs and your keys.
-   The settings page says so if they can (this folder, `state/`, `settings.json`, `keys.json`, the clones' tools and
-   Python itself), with the fix, and Start, Test, Dry-run and Check setup wait until you fix it or OK it once there.
-   The OK is for the list the page showed: a new folder or account that can write here asks again.
-1. Double-click `start.cmd`. It installs what Python needs (each file checked against `requirements.txt`'s hashes) and
-   opens the settings page,
+   The settings page says so if they can (this folder, `state/`, `settings.json`, `keys.json`, the clones' tools,
+   Python itself, LiteLLM, your XDK's compiler and headers, the game image, and each program it starts from PATH: `uv`,
+   `git`, `gh`, `claude`, `codex`, `opencode`, with every PATH folder Windows searches before it), listing each with who
+   can change it, and Start, Test, Dry-run and Check setup wait until you fix it or OK it once there. The OK is for the
+   list the page showed: a new folder or account that can write there asks again.
+1. Double-click `start.cmd`. It installs what Python needs (wheels only, from PyPI, each checked against
+   `requirements.txt`'s hashes, with no pip config file or `PIP_` variable read) and opens the settings page,
    http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start and
    answers only calls that carry it, so other programs and other users of this PC can't drive it. If something else
    holds the port and can't prove it's this app's page, start.cmd stops and opens nothing.
@@ -56,7 +58,8 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 - **Your own** TU8 `image.bin`, built from your own disc: the Rust repo's `JOIN.md`, "Build the TU8 image".
 - **Your own** API keys or subscriptions, never anyone else's: every claim and PR is made as you.
 - uv, only for Claude API keys or Bedrock (`winget install astral-sh.uv`). Start fleet uses it once to install the one
-  pinned LiteLLM release from `litellm-requirements.txt`, every file checked by its hash.
+  pinned LiteLLM release from `litellm-requirements.txt`: wheels only, from PyPI, every file checked by its hash, with no
+  `uv.toml` (yours, a parent folder's or `C:\ProgramData`'s) or `UV_` variable read.
 
 ## Safe by design
 
@@ -87,15 +90,19 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   names a file or reads one (`@`, `/F...`, `/I`, `/FI` and the like), a file whose header isn't exactly
   `address,symbol,flags`, or a row with extra fields can't be OK'd at all: the team has to fix it. A repo source the
   AI's code includes may include only what the AI's own code may, and neither may use `#pragma`, `__pragma`, `_Pragma`
-  or `##`, even split across lines, so no file from outside the repo reaches the compiler's errors; each try compiles
-  alone in a fresh, empty folder that's deleted afterwards.
+  or `##`, even split across lines, and none may be a link or lead out of the clone, so no file from outside the repo
+  reaches the compiler's errors; each try compiles alone in a fresh, empty folder that's deleted afterwards. A try
+  counts as EXACT only when `match.py` itself says so (its exit code, and its own last line for that address): a file
+  that doesn't compile can make `cl` print any text, a fake verdict too.
 - **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
   holds only its sign-in (and not at all if its code-mode host is on), OpenCode with an empty config folder. A
   committed source keeps only its first comment line, and a PR's "what changed" lines can't open links or mentions. A model name is passed as `--model=NAME`, never as a switch, and
-  what a model or the map chose shows up in PRs and claims without @mentions, #numbers or links.
+  what a model or the map chose shows up in PRs and claims without @mentions, #numbers or links. Nothing the fleet
+  posts carries a path on this PC (they name your Windows user).
 - **The LiteLLM proxy gets a new random admin key each time it starts** (it was the fixed `sk-local` before), and runs
   one pinned LiteLLM release from its own folder, installed only from files whose hashes match
-  `litellm-requirements.txt`.
+  `litellm-requirements.txt`. A model or address that names `os.environ/` or `oidc/` (which LiteLLM reads as one of this
+  PC's secrets, and then quotes in its errors) is refused by the map and never started.
 - **It follows the project's rules.**
   - Commits use your GitHub noreply address, never your email.
   - The fleet never pushes to main, merges, or force-pushes.

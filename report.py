@@ -41,7 +41,7 @@ URL = os.environ.get('LSC4_SIGNIN') or 'https://lsc4-signin.billy-60b.workers.de
 KEEP = ('me', 'at', 'err', 'now', 'agents', 'fleet', 'usage', 'prs', 'alerts', 'near', 'mycpp', 'setup')
 MAX = 65536   # the mailbox's cap
 DROP = {'cwd'}   # a Codex thread's working folder
-PATH = re.compile(r'(?:(?<![\w/.])(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|mnt|tmp|[A-Za-z])/)|(?i:\bfile:/))[^"\'<>|\r\n]*')   # to the end: a path may hold spaces
+PATH = config.PATH   # to the end: a path may hold spaces
 PORT = None   # the port this portal runs on (server.py sets it); else settings.json's
 
 
@@ -387,7 +387,8 @@ def post(body):
 # ---- commands from the board ----------------------------------------------------------------------------------------
 
 AGENT = re.compile(r'^[a-z][a-z0-9]{0,15}$')
-MODEL = re.compile(r'^(\w[\w.:/@-]{0,99})?$')   # never a leading '-' (a CLI would read it as a switch) or '@'
+MODEL = re.compile(r'(?i)^(?!.*os\.environ)(?!(?:.*/)?oidc/)(\w[\w.:/@-]{0,99})?$')   # never a leading '-' (a CLI would read it as a
+# switch) or '@', nor os.environ/NAME or oidc/...: LiteLLM reads those as a secret of this PC's, and its errors quote the model
 LOCAL = re.compile(r'^([A-Za-z]:[\\/][^<>"|?*\x00-\x1f]{0,240})?$')   # a drive path or nothing: never \\server\share
 REPO = re.compile(r'^[\w.-]{1,40}/[\w.-]{1,100}$')
 s_ = lambda r: lambda v: isinstance(v, str) and bool(r.match(v))
@@ -775,7 +776,10 @@ def selftest():
                       ('job', {'kind': 'check', 'agent': 'a'}), ('key', {'agent': 'a', 'kid': 'x', 'ct': ['A' * 512]}), ('dropkey', {'agent': 'a', 'key': '../k'}),
                       # the review's cases: a model a CLI would read as a switch (--share uploads the session), or an @mention
                       ('set', {'agent': 'a', 'api_model': '--share'}), ('set', {'agent': 'a', 'model': '-x'}), ('set', {'agent': 'a', 'litellm_model': '--help'}),
-                      ('set', {'agent': 'a', 'model': '@octocat'})):
+                      ('set', {'agent': 'a', 'model': '@octocat'}),
+                      # round 9: a model LiteLLM would read as a secret of this PC's (its Test error quotes the model)
+                      ('set', {'agent': 'a', 'api_model': 'os.environ/AWS_SECRET_ACCESS_KEY'}), ('set', {'agent': 'a', 'litellm_model': 'oidc/env/X'}),
+                      ('set', {'agent': 'a', 'litellm_model': 'bedrock/OS.ENVIRON/X'}), ('set', {'agent': 'a', 'model': 'a/oidc/file/x'})):
         try:
             check(cmd, args)
             assert False, (cmd, args)

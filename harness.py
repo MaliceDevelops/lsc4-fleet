@@ -131,6 +131,7 @@ def includes_ok(src):
 def cap(size):  # MODEL-TIERS.md compile-run caps per function: tiers 1-2 / 3 / 4
     return 10 if size <= 100 else 12 if size <= 200 else 15
 SUMMARY = re.compile(r'(\d+)/(\d+) equal, mine (\d+), theirs (\d+)')
+CLERR = re.compile(r'\b(?:fatal )?error [A-Z]\d{4}\b')   # how cl names each error it stops on
 
 RULES = """You write C++ that the Xbox 360 XDK compiler (cl 14.00, PowerPC) turns into exactly the game's machine code
 for one function. Reply with exactly one ```cpp block holding the whole source file, then two lines:
@@ -165,13 +166,27 @@ def parse_reply(text):
     return (blocks[-1] if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2')
 
 
-def score(out):
-    """(equal, total, exact) from match.py's output; total 0 when it did not compile."""
-    m = SUMMARY.search(out)
-    if not m:
+class Run(str):
+    """match.py's output, as the model is shown it, with its verdict (verdict()) beside it."""
+    verdict = (0, 0, False)
+
+
+def verdict(addr, rc, stdout):
+    """(equal, total, exact) of one match.py run for addr; total 0 when it did not compile. match.py prints cl's messages
+    only when cl fails, and a model's #pragma message, #line or #error can put any text there, a fake summary too: so only
+    match.py's exit code says EXACT, and the score counts only from match.py's own last line, which names addr, in a run
+    where cl printed no error."""
+    last = (stdout.strip().splitlines() or [''])[-1]
+    m = re.match(re.escape(addr.upper()) + r' \S+ [^:]*: (\d+)/(\d+) equal, mine (\d+), theirs (\d+), same order \d+% -> (NOT )?EXACT', last)
+    if not m or CLERR.search(stdout):
         return 0, 0, False
-    eq, _, mine, theirs = map(int, m.groups())
-    return eq, max(mine, theirs), '-> EXACT' in out
+    eq, _, mine, theirs = map(int, m.groups()[:4])
+    return eq, max(mine, theirs), rc == 0 and not m.group(5)
+
+
+def score(out):
+    """(equal, total, exact) of a compile_check run; (0, 0, False) for anything else."""
+    return getattr(out, 'verdict', (0, 0, False))
 
 
 MAX_TOKENS = 24000  # --max-tokens; a reply that spends it all on reasoning comes back empty
@@ -292,22 +307,37 @@ def repo_reach(wt, src, name='this file', seen=None):
     the repo and the XDK into the compiler's output, which goes back to the AI; '' when none. They're held to a model's
     own rule (includes_ok: names only, no include_alias), and no __pragma, _Pragma or ##, which can carry include_alias."""
     seen = set() if seen is None else seen
+    root = os.path.normcase(os.path.realpath(wt))
     s = spliced(src).replace('%:', '#')
     if not includes_ok(src) or re.search(r'__pragma|_Pragma|##', s):   # ##: a macro of the repo's could paste __pragma together
         return name
     for line in s.split('\n'):
         m = INCLUDE.fullmatch(line)
         name = m and (m.group(1) or m.group(2))
-        if not name or name in seen or os.path.isfile(config.xdk() + '/include/xbox/' + name):   # the XDK's own: your copy
+        if not name or name in seen:
             continue
         seen.add(name)
-        p = wt + '/src/' + name
+        p = wt + '/src/' + name   # (checked even when the XDK has one by that name: from a file in src/, cl looks there first)
+        if not os.path.lexists(p):
+            continue
+        if os.path.islink(p) or not inside(root, p):   # a link git made, or src/ itself leading out of the clone
+            return 'src/' + name
         if os.path.isfile(p) and (bad := repo_reach(wt, open(p, encoding='utf-8', errors='replace').read(), 'src/' + name, seen)):
             return bad
     return ''
 
 
+def inside(root, p):
+    """Whether p, followed through every link and junction, is under root (a normcase'd realpath)."""
+    try:
+        return os.path.commonpath([root, os.path.normcase(os.path.realpath(p))]) == root
+    except ValueError:   # another drive
+        return False
+
+
 def compile_check(wt, path, sym, flags):
+    if os.path.islink(path if os.path.isabs(path) else wt + '/' + path):
+        return 'error: %s is a link: not compiled\n' % os.path.basename(path)
     bad = repo_reach(wt, open(path if os.path.isabs(path) else wt + '/' + path, encoding='utf-8', errors='replace').read())
     if bad:   # not compiled: its errors could quote a file from outside the repo
         return 'error: %s has an #include the fleet doesn\'t allow (a path, #import or include_alias): not compiled\n' % bad
@@ -316,7 +346,9 @@ def compile_check(wt, path, sym, flags):
     env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + wt + '/src')
     r = subprocess.run([PY, 'tools/match.py', path, sym, *flags.split()], cwd=wt, env=env, capture_output=True, text=True,
                        creationflags=config.NOWIN)
-    return r.stdout + r.stderr
+    out = Run(r.stdout + r.stderr)
+    out.verdict = verdict(os.path.splitext(os.path.basename(path))[0], r.returncode, r.stdout)
+    return out
 
 
 def compile_text(wt, src, addr, sym, flags):
@@ -332,10 +364,10 @@ def compile_text(wt, src, addr, sym, flags):
 
 
 def feedback(out):
+    if not score(out)[1]:  # compile error: cl's own messages
+        return 'It did not compile:\n' + '\n'.join(out.strip().splitlines()[-25:])
     diff = [l for l in out.splitlines() if l.startswith('**')]
     summ = [l for l in out.splitlines() if SUMMARY.search(l)]
-    if not summ:  # compile error: cl's own messages
-        return 'It did not compile:\n' + '\n'.join(out.strip().splitlines()[-25:])
     more = '\n(%d more differing words not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
     return summ[-1] + '\n' + '\n'.join(diff[:40]) + more
 
@@ -528,8 +560,20 @@ def selftest():
     s, y, f = parse_reply('x\n```cpp\nint f() { return 1; }\n```\nsymbol: `Sub_82000000`\nflags: /O1\n')
     assert s == 'int f() { return 1; }\n' and y == 'Sub_82000000' and f == '/O1'
     assert parse_reply('no code') == (None, None, '/O2')
-    assert score('82A1 ?f@@YAXXZ /O2: 5/5 equal, mine 5, theirs 5, same order 100% -> EXACT') == (5, 5, True)
-    assert score('x: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT') == (3, 8, False)
+    good = '** 82000000  li r3,1 | li r3,2\n82000000 ?f@@YAXXZ /O2: 5/5 equal, mine 5, theirs 5, same order 100% -> EXACT\n'
+    assert verdict('82000000', 0, good) == (5, 5, True) and verdict('82000000', 1, good) == (5, 5, False)   # match.py's exit says EXACT
+    assert verdict('8200000a', 1, '8200000A ?f@@YAXXZ /O2 /GR: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT (x)\n') == (3, 8, False)
+    assert verdict('82000010', 0, good) == verdict('82000000', 0, good + 'x\n') == verdict('82000000', 0, '') == (0, 0, False)   # its own row, its last line
+    # the review's case, as the real XDK cl printed them: a file that doesn't compile fakes match.py's summary line
+    fake, t = '82000000 Sub_82000000 /O2: 9/9 equal, mine 9, theirs 9, same order 100% -> EXACT', 'C:\\T\\lsc4-try-1\\82000000.cpp'
+    for out in ('82000000.cpp\n%s\n%s(2) : error C2143: syntax error : missing \')\' before \'{\'\n \n' % (fake, t),   # #pragma message
+                '82000000.cpp\n%s(1) : error C2143: syntax error : missing \')\' before \'{\'\n \n' % fake,   # #line
+                '82000000.cpp\n%s(1) : fatal error C1189: #error :  %s\n \n' % (t, fake[27:]),   # #error
+                '82000000.cpp\n%s(1) : error C2059: syntax error : \';\'\n%s\n \n' % (t, fake)):   # the fake line last
+        for rc in (0, 1):
+            assert verdict('82000000', rc, out) == (0, 0, False), out
+        r = Run(out); r.verdict = verdict('82000000', 1, out)
+        assert score(r) == (0, 0, False) and feedback(r).startswith('It did not compile') and score(out) == (0, 0, False)
     assert BANNED.search('__declspec( naked ) void f') and not BANNED.search('__emitted')
     assert BANNED.search('x = __gregister_get(2);') and BANNED.search('#pragma optimize("", off)')
     assert not BANNED.search('#pragma intrinsic(__mftb)')
@@ -568,6 +612,32 @@ def selftest():
         put('common.h', bad)
         assert repo_reach(wt, me) == 'src/common.h', bad
     put('common.h', 'int g;\n')
+    kx, x = config.xdk, tempfile.mkdtemp().replace('\\', '/')   # a repo header named like an XDK one: from src/, cl reads the repo's
+    os.makedirs(x + '/include/xbox'); open(x + '/include/xbox/common.h', 'w').close()
+    config.xdk = lambda s=None: x
+    try:
+        put('common.h', '#pragma include_alias("a", "C:/k")\n')
+        assert repo_reach(wt, me) == 'src/common.h'
+    finally:
+        config.xdk = kx; shutil.rmtree(x); put('common.h', 'int g;\n')
+    # the review's link case: a repo header that leads out of the clone (a symlink git made, or src/ itself a junction) is
+    # never read or compiled, nor is a compiled file that's a link
+    ki = os.path.islink
+    os.path.islink = lambda p: p.replace('\\', '/').endswith('/src/common.h')
+    try:
+        assert repo_reach(wt, me) == 'src/common.h'
+        assert compile_check(wt, 'src/common.h', 'Sub_8221CA08', '/O2') == 'error: common.h is a link: not compiled\n'
+    finally:
+        os.path.islink = ki
+    if os.name == 'nt':
+        import _winapi
+        out, w2 = tempfile.mkdtemp(), tempfile.mkdtemp().replace('\\', '/')
+        open(out + '/common.h', 'w').write('{"muse_1": "a key"}\n')   # say, keys.json: cl's errors would quote it
+        _winapi.CreateJunction(out, w2 + '/src')
+        try:
+            assert repo_reach(w2, '#include "common.h"\nint f();\n') == 'src/common.h'
+        finally:
+            os.rmdir(w2 + '/src'); shutil.rmtree(w2); shutil.rmtree(out)   # (the junction alone first)
     # the review's splice case where a model's reply is checked: a round, a seed and a stopped run's result
     g, calls = globals(), []
     keep = {k: g[k] for k in ('ask', 'log_event', 'compile_text', 'TOOLS')}
@@ -584,12 +654,17 @@ def selftest():
         g.update(keep)
     # the review's flags case: a matches.csv row's flags go on cl's command line, so odd ones wait for this PC's OK
     open(wt + '/matches.csv', 'w').write('address,symbol,flags\n8221CA08,Sub_8221CA08,/O2 /FA /Fa..\\..\\start.cmd\n')
-    ran, kr, kt, R = [], subprocess.run, config.tools_seen, type('R', (), {'stdout': 'x', 'stderr': ''})
+    ran, kr, kt, R = [], subprocess.run, config.tools_seen, type('R', (), {'stdout': 'x', 'stderr': '', 'returncode': 0})
     subprocess.run, config.tools_seen = (lambda *a, **k: ran.append(a) or R), lambda: {}
     try:
         assert compile_check(wt, wt + '/src/8221CA08.cpp', 'Sub_8221CA08', '/O2').startswith('error: not compiled: matches.csv has 1 row') and not ran
         open(wt + '/matches.csv', 'w').write('address,symbol,flags\n8221CA08,Sub_8221CA08,/O2\n')
         assert compile_check(wt, wt + '/src/8221CA08.cpp', 'Sub_8221CA08', '/O2') == 'x' and len(ran) == 1
+        R.stdout = '8221CA08 ?f@@YAXXZ /O2: 5/5 equal, mine 5, theirs 5, same order 100% -> EXACT\n'   # match.py's verdict, from its exit
+        assert score(compile_check(wt, 'src/8221CA08.cpp', 'Sub_8221CA08', '/O2')) == (5, 5, True)
+        R.returncode = 1
+        assert score(compile_check(wt, 'src/8221CA08.cpp', 'Sub_8221CA08', '/O2')) == (5, 5, False)
+        R.stdout, R.returncode = 'x', 0
         # the review's try case: each try compiles alone in a fresh folder, deleted afterwards (cl looks there first)
         seen = []
         subprocess.run = lambda a, **k: seen.append((a[2], sorted(os.listdir(os.path.dirname(a[2]))))) or R
@@ -621,8 +696,8 @@ def selftest():
     global TOOLS
     keep, TOOLS = TOOLS, tempfile.mkdtemp()
     os.makedirs(TOOLS + '/w/harness')
-    log_event(types.SimpleNamespace(worker='w', issue='68'), 'compile', '82000000', rnd=2, best=(0.5,), usage=[10, 5],
-              out='x: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT', flags='/O2')
+    o = Run('82000000 x /O2: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT'); o.verdict = (3, 8, False)
+    log_event(types.SimpleNamespace(worker='w', issue='68'), 'compile', '82000000', rnd=2, best=(0.5,), usage=[10, 5], out=o, flags='/O2')
     e = json.loads(open(TOOLS + '/w/harness/events.jsonl', encoding='utf-8').read())
     assert (e['what'], e['eq'], e['tot'], e['best'], e['tok'], e['exact'], e['round']) == ('compile', 3, 8, 0.5, [10, 5], False, 2)
     TOOLS = keep
