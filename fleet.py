@@ -318,9 +318,13 @@ def portal(open_page=False):
             if port_up(PORTAL[1]):
                 break
             time.sleep(0.25)
-    if open_page:   # the map's Fleet tab, where you set it all up and drive it; this PC's own settings page if the map is off
-        import webbrowser, report
-        webbrowser.open(report.MAP + '#fleet' if config.load().get('report_to_map') else url + '/settings.html')
+    if open_page:   # the map's Fleet tab, where you set it all up and drive it; this PC's own settings page if the map is
+        import webbrowser, report   # off, or too while this PC isn't paired (the code the board shows is typed there)
+        s = config.load()
+        if not s.get('report_to_map') or report.unpaired(report.paired()):
+            webbrowser.open(url + '/settings.html')
+        if s.get('report_to_map'):
+            webbrowser.open(s['map_url'] + '#fleet')
 
 
 def restart(name):
@@ -731,21 +735,28 @@ def claim(ag):
             doing(ag, None)
 
 
+CLAIM_SECS = 1200   # nextbatch's longest run
+CLAIM_STALE = 1500   # the claim lock counts as left behind by a killed run only after this: above CLAIM_SECS
+
+
 def claim_rows(ag):
-    with RN_LOCK, flock('fleet-rn', 300):   # every agent's claim, in either fleet process, shares the nextbatch checkout
+    # One claim at a time on this PC, from the fetch until nextbatch has posted its claim: two agents that read the
+    # claims together would both take the same rows (nextbatch's own check after posting only frees rows another login
+    # took first, never another agent of yours). Both fleet processes share the lock file; a claim takes about a minute.
+    with RN_LOCK, flock('fleet-rn', CLAIM_STALE):
         sh(['git', '-C', RN, *CRED, 'fetch', '-q', 'origin', 'main'])
         sh(['git', '-C', RN, 'checkout', '-q', '--detach', 'origin/main'])
-    # nextbatch's last check re-reads every open issue once per row it picked (about 7 s each, 23 min for 200 rows):
-    # run a copy that reads them once; the same check, against one fresh listing
-    src = open(RN + '/tools/nextbatch.py', encoding='utf-8').read()
-    slow = '    if clash := [x for x in got if x in everyone(listing())]:'
-    tool = 'tools/nextbatch.py'
-    if slow in src:
-        tool = 'tools/.nextbatch-fleet.py'
-        open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src.replace(
-            slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:'))
-    p = subprocess.run([PY, '-I', tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,
-                        '--model', ag.model], cwd=RN, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=1200)
+        # nextbatch's last check re-reads every open issue once per row it picked (about 7 s each, 23 min for 200 rows):
+        # run a copy that reads them once; the same check, against one fresh listing
+        src = open(RN + '/tools/nextbatch.py', encoding='utf-8').read()
+        slow = '    if clash := [x for x in got if x in everyone(listing())]:'
+        tool = 'tools/nextbatch.py'
+        if slow in src:
+            tool = 'tools/.nextbatch-fleet.py'
+            open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src.replace(
+                slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:'))
+        p = subprocess.run([PY, '-I', tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,
+                            '--model', ag.model], cwd=RN, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS)
     out = p.stdout + p.stderr
     m, iss = re.search(r'^claim: \S+ \(\S+\) (.+)$', out, re.M), re.search(r'from #(\d+)', out)
     held = re.search(r'still holds \d+ claimed row\(s\) on C\+\+ #(\d+) .*?\(([0-9A-F]{8})', out)
@@ -846,6 +857,26 @@ def supervise(ag):
         time.sleep(60)
 
 
+def selftest_claim_lock():
+    """Two agents of one PC never read the claims at once: the claim lock is held until nextbatch has posted its claim."""
+    import tempfile, types
+    global T, RN, sh, doing
+    keep, seen = (T, RN, sh, doing, subprocess.run), []
+    T, RN, sh, doing = tempfile.mkdtemp(), tempfile.mkdtemp(), lambda *a, **k: '', lambda ag, text: None
+    os.makedirs(RN + '/tools')
+    open(RN + '/tools/nextbatch.py', 'w').close()
+    def nextbatch(argv, **k):   # what nextbatch sees while it reads the claims and posts its own
+        seen.append((RN_LOCK.locked(), os.path.exists(T + '/fleet-rn.lock'), k.get('timeout')))
+        return types.SimpleNamespace(stdout='nothing to claim', stderr='')
+    subprocess.run = nextbatch
+    try:
+        claim_rows(types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0))
+    finally:
+        T, RN, sh, doing, subprocess.run = keep
+    assert seen == [(True, True, CLAIM_SECS)], seen   # held through the whole nextbatch run, in this process and the other
+    assert not RN_LOCK.locked() and CLAIM_STALE > CLAIM_SECS
+
+
 def selftest():
     assert hist([1, 1, 3, 16, 40]) == '1: 2 · 2-3: 1 · 4-8: 0 · 9-15: 0 · 16-30: 1 · 31+: 1'
     assert words(['** 8221cac0  lis r10, 0        | li r11, 0xdac']) == '`lis r10, 0` | `li r11, 0xdac`'
@@ -938,6 +969,7 @@ def selftest():
     assert '| `82000010` | 24 | x | Muse (key 1) | 2 |' in body and '**Still running** when this opened: 82000020' in body
     assert body.endswith('Agent: tester/muse (muse-ember-1.1)') and '1 match so far' in body
     harness.BACKENDS.clear(); harness.BACKENDS.update(keep_ws); SETTINGS.update(keep_settings); config.ME.clear()
+    selftest_claim_lock()
     print('selftest ok')
 
 

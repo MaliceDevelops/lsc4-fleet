@@ -7,7 +7,7 @@ state/ holds the fleet's own clones (state/cpp, state/rust), each worker's harne
 
   python -I config.py --selftest
 """
-import json, os, re, shutil, subprocess, sys
+import json, os, re, secrets, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/')
 STATE = HERE + '/state'
@@ -19,7 +19,8 @@ LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker aft
 
 DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
-            'agents': [], 'report_to_map': False}   # report_to_map: report.py sends your board to the map's sign-in mailbox
+            'agents': [], 'report_to_map': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
+            'map_url': 'https://pvcpc.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
 # (on for a new install, see load(); an older settings.json without it keeps it off)
 
 # What the settings page offers. connect: direct (OpenAI-format chat completions, key sent to base_url), litellm (a local
@@ -180,18 +181,24 @@ def litellm_config(a):
     if a.get('keys'):
         params['api_key'] = 'os.environ/LSC4_KEY'
     return {'model_list': [{'model_name': a.get('api_model') or 'model', 'litellm_params': params}],
-            'litellm_settings': {'drop_params': True}, 'general_settings': {'master_key': 'sk-local'}}
+            'litellm_settings': {'drop_params': True}}
 
 
 def proxy_argv(w, info):
-    """How to start one worker's LiteLLM proxy; writes its config to state/<worker>/litellm.yaml."""
+    """How to start one worker's LiteLLM proxy; writes its config to state/<worker>/litellm.yaml, with an admin key made
+    new for this start: any web page can reach 127.0.0.1, so a fixed key would let one spend the real key behind it."""
     d = '%s/%s' % (STATE, w)
     os.makedirs(d, exist_ok=True)
-    write(d + '/litellm.yaml', info['litellm'])
+    write(d + '/litellm.yaml', dict(info['litellm'], general_settings={'master_key': 'sk-' + secrets.token_urlsafe(32)}))
     model = info['litellm']['model_list'][0]['litellm_params']['model']
     extra = ['--with', 'botocore[crt]'] if model.startswith('bedrock/') else []
     return (['uvx', '--from', 'litellm[proxy]', *extra, 'litellm', '--config', d + '/litellm.yaml', '--host', '127.0.0.1',
              '--port', str(info['port'])], d, dict(os.environ, LSC4_KEY=info['key'], PYTHONUTF8='1', PYTHONIOENCODING='utf-8'))
+
+
+def proxy_key(w):
+    """The admin key of worker w's running LiteLLM proxy, as its last start wrote it (proxy_argv)."""
+    return json.load(open('%s/%s/litellm.yaml' % (STATE, w), encoding='utf-8'))['general_settings']['master_key']
 
 
 def launch(argv, cwd, logpath, env=None):
@@ -319,7 +326,7 @@ def smoke(s):
 
 def selftest():
     import tempfile
-    global SETTINGS_FILE, KEYS_FILE
+    global SETTINGS_FILE, KEYS_FILE, STATE
     keep = SETTINGS_FILE, KEYS_FILE
     d = tempfile.mkdtemp()
     SETTINGS_FILE, KEYS_FILE = d + '/s.json', d + '/k.json'
@@ -348,6 +355,11 @@ def selftest():
         assert scrub('401: bad key museKEY12345 / sk-proj-abcdefghijklmnop1234 / ghp_abcdefghijklmnopqrstuvwxyz') == \
             '401: bad key [hidden] / [hidden] / [hidden]'
         assert scrub('int Sub_8211(Task* task) { return task->field_1c; }') == 'int Sub_8211(Task* task) { return task->field_1c; }'
+        keep_state, STATE = STATE, d   # each proxy start makes its own admin key: never the old fixed sk-local
+        proxy_argv('ergo', ws['ergo']); k1 = proxy_key('ergo')
+        proxy_argv('ergo', ws['ergo']); k2 = proxy_key('ergo')
+        assert k1 != k2 and k1.startswith('sk-') and len(k1) > 40 and 'sk-local' not in json.dumps(ws['ergo']['litellm'])
+        STATE = keep_state
     finally:
         SETTINGS_FILE, KEYS_FILE = keep
     print('selftest ok')

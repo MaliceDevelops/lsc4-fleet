@@ -50,11 +50,11 @@ function agentForm(a, i) {
       <label class="f"><span>How it connects</span><select data-k="connect">${Object.entries(CONNECT).map(([k, v]) => `<option value="${k}" ${a.connect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       ${a.connect === 'direct' ? field(a, 'base_url', 'API address', 'base URL, before /chat/completions') : ''}
       ${field(a, 'api_model', 'Model id', cli ? 'empty: the CLI\'s default' : 'exactly as the provider names it')}
-      ${field(a, 'jobs', 'Rows at once, per key', '', 'type="number" min="1" max="16"')}
-      ${field(a, 'batch', 'Rows per claim', 'one batch, one PR', 'type="number" min="1" max="200"')}
+      ${field(a, 'jobs', 'Functions at the same time', '', 'type="number" min="1" max="16"')}
+      ${field(a, 'batch', 'Functions per batch (one PR)', '', 'type="number" min="1" max="200"')}
     </div>
     <details class="more"><summary>More options</summary><div class="fields">${more}</div></details>
-    <div class="row">${nokey ? `<span class="small muted">${a.connect === 'opencode-cli' ? 'No key: OpenCode\'s free models, through the OpenCode app on this PC. Its daily free limit applies, and its agent can use tools on this PC.' : cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`
+    <div class="row">${nokey ? `<span class="small muted">${a.connect === 'opencode-cli' ? 'No key: OpenCode\'s free models, through the OpenCode app on this PC. Its daily free limit applies. Its agent can\'t run commands, edit files or fetch web pages here, but it can read files on this PC (OpenCode can\'t turn that off).' : cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`
       : `<div class="keys">${keys || '<span class="chip lo">no key yet</span>'}</div>
          <div class="keyrow"><input type="password" class="newkey" placeholder="Paste an API key" autocomplete="off" aria-label="New API key for ${esc(a.name)}"><button data-act="key">Add key</button></div>`}</div>
     <div class="a-foot"><button data-act="test" title="One tiny request through the same code the fleet uses">Test</button>
@@ -99,15 +99,25 @@ function lines(l) {   // check lines are "ok <item>  <detail>" / "NO <item>  <fi
 }
 
 let waitWas = '';
-function drawWait(w) {   // a web address someone set on the LSC4 map: it is used only once you OK it here
+// what the LSC4 map asked for that could send the work elsewhere or run something here: done only once you OK it here
+const ASKS = {
+  repo: (n, x) => `<b>The LSC4 map asks this PC to work in the GitHub repo <span class="mono">${esc(x.value)}</span> (${n === 'cpp_repo' ? 'C++ repo' : 'Rust repo'}).</b>
+    The fleet runs that repo's own tools on this PC. OK it only if you typed that repo on the map yourself.`,
+  path: (n, x) => `<b>The LSC4 map asks to set this PC's ${n === 'path_xdk' ? 'XDK folder' : 'game image'} to <span class="mono">${esc(x.value)}</span>.</b>
+    ${n === 'path_xdk' ? "The fleet runs that folder's compiler on this PC." : 'The fleet shows the AI words from that file.'} OK it only if you typed that path on the map yourself.`,
+  add: (n, x) => `<b>The LSC4 map asks to add ${esc(x.label)}: an AI app that runs on this PC.</b> OK it only if you pressed that on the map yourself.`,
+  cli: (n, x) => `<b>The LSC4 map asks to switch ${esc(n.slice(4))} to ${esc(CONNECT[x.connect] || x.connect)}: an AI app that runs on this PC.</b>
+    OK it only if you chose that on the map yourself.`,
+  url: (n, x) => `<b>The LSC4 map asks to send ${esc(n)}'s work to <span class="mono">${esc(x.base_url)}</span>.</b> Everything ${esc(n)} is asked goes there.
+    OK it only if you typed that address on the map yourself.`,
+};
+const askKind = n => /^(cpp|rust)_repo$/.test(n) ? 'repo' : n.startsWith('path_') ? 'path' : n.startsWith('add_') ? 'add' : n.startsWith('cli_') ? 'cli' : 'url';
+function drawWait(w) {
   const k = JSON.stringify(w || {});
   if (k === waitWas) return;
   waitWas = k;
   $('#mapwait').hidden = !Object.keys(w || {}).length;
-  $('#mapwait').innerHTML = Object.entries(w || {}).map(([n, x]) => `<div class="warn mapwait">${x.value ? `<b>The LSC4 map asks this PC to work in
-    the GitHub repo <span class="mono">${esc(x.value)}</span> (${n === 'cpp_repo' ? 'C++ repo' : 'Rust repo'}).</b> The fleet runs that repo's own tools on this PC.
-    OK it only if you typed that repo on the map yourself.` : `<b>The LSC4 map asks to send ${esc(n)}'s work to
-    <span class="mono">${esc(x.base_url)}</span>.</b> Everything ${esc(n)} is asked goes there. OK it only if you typed that address on the map yourself.`}
+  $('#mapwait').innerHTML = Object.entries(w || {}).map(([n, x]) => `<div class="warn mapwait">${ASKS[askKind(n)](n, x)}
     <span class="btns"><button class="primary" data-wait="${esc(n)}" data-ok="1">OK, use it</button><button data-wait="${esc(n)}">No</button></span></div>`).join('');
 }
 $('#mapwait').onclick = async e => {
@@ -116,19 +126,24 @@ $('#mapwait').onclick = async e => {
 };
 
 let signWas = '';
-function drawSign(m) {   // this PC's sign-in to the map: its own token, swapped once for gh's; signed out, it sends nothing
+function drawSign(m) {   // this PC's sign-in to the map: its own token, from a one-time code; gh's token never leaves here
   const k = JSON.stringify(m || {});
-  if (!m || k === signWas) return;
+  if (!m || k === signWas || document.activeElement?.id === 'paircode') return;
   signWas = k;
-  $('#mapsign').innerHTML = m.out
-    ? `<span class="bad">This PC is signed out of the map (${esc(m.out)}).</span> <button data-sign="in">Sign this PC in</button>`
-    : `<span class="muted">${m.paired ? `This PC is signed in to the map${m.login ? ' as ' + esc(m.login) : ''} with its own token; gh's token stays here.`
-      : m.legacy ? "This PC signs in to the map with gh's token: the map's server is older." : 'This PC signs in to the map the first time it sends its board.'}</span>
-      ${m.paired || m.legacy ? '<button data-sign="out" title="Its token stops working on the map, and it sends nothing until you sign it in again">Sign this PC out</button>' : ''}`;
+  $('#mapsign').innerHTML = (m.paired
+    ? `<span class="muted">This PC is paired with the map${m.login ? ' as ' + esc(m.login) : ''}: it has its own token there, and gh's token stays here.</span>
+       <button data-sign="out" title="Its token stops working on the map, and it sends nothing until you pair it again">Sign this PC out</button>`
+    : `<span class="${m.out ? 'bad' : 'muted'}">${m.out ? `This PC is signed out of the map (${esc(m.out)}).` : 'This PC is not paired with the map yet.'}
+       On the map's Fleet board press <b>Pair a PC</b>, then type its code here.</span>
+       <span class="keyrow"><input id="paircode" placeholder="K7QF-3XPM" maxlength="12" spellcheck="false" autocomplete="off" aria-label="Pairing code from the map"><button data-sign="pair">Pair</button></span>`) +
+    `<div class="muted">This PC's lock for keys typed on the map: <b class="mono">${esc(m.fp)}</b>. The map's board shows the lock it uses: they must be the same.</div>`;
 }
 $('#mapsign').onclick = async e => {
   const b = e.target.closest('button[data-sign]');
-  if (b) { b.disabled = true; drawLive(await api('/api/map-pc', { action: b.dataset.sign }).catch(() => V)); }
+  if (!b) return;
+  b.disabled = true;
+  signWas = '';
+  drawLive(await api('/api/map-pc', b.dataset.sign === 'pair' ? { action: 'pair', code: $('#paircode').value } : { action: 'out' }).catch(() => V));
 };
 
 function drawLive(o) {

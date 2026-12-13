@@ -684,8 +684,31 @@ def settings_view():
         a['keys'] = [{'name': k, 'set': bool(ks.get(k))} for k in a.get('keys', [])]
     names = {a['name'] for a in s['agents']}
     return {'settings': s, 'presets': config.PRESETS, 'me': me, 'jobs': JOBS, 'running': fleet_running(),
-            'wait': {k: x for k, x in report.waits().items() if k in names or k in ('cpp_repo', 'rust_repo')},   # the map's asks: OK them here
-            'map': report.map_state()}   # this PC's sign-in to the map (never its token)
+            # the map's asks: OK them here (an agent's that is gone, nothing)
+            'wait': {k: x for k, x in report.waits().items() if k in names or k[4:] in names and k.startswith('cli_') or k.startswith('add_')
+                     or k in ('cpp_repo', 'rust_repo', 'path_xdk', 'path_image')},
+            'map': report.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
+
+
+def map_wait(name, ok):
+    """OK (or No) on this page for one of the map's asks (report.waits): it is done only now, as asked then."""
+    w, s = report.waits(), config.load()
+    x = w.pop(name, None)
+    if x and ok and name in ('cpp_repo', 'rust_repo'):
+        save_settings({name: x['value']})
+    elif x and ok and name in ('path_xdk', 'path_image'):
+        save_settings({name[5:]: x['value']})
+    elif x and ok and name.startswith('add_'):   # an AI app on this PC, added as the map asked
+        save_settings({'agents': report.add_agent(s['agents'], config.PRESETS, x['preset'])[0]})
+    elif x and ok:   # an agent's new connection (cli_<name>) or address (<name>)
+        a = next((a for a in s['agents'] if a['name'] == name.removeprefix('cli_')), None)
+        if not a:
+            raise ValueError('%s is gone' % name.removeprefix('cli_'))
+        if a.get('keys'):
+            raise ValueError('%s has keys now: change it in its card here' % a['name'])
+        save_settings({'agents': [dict(b, **({'connect': x['connect']} if name.startswith('cli_') else {'base_url': x['base_url']}))
+                                  if b is a else b for b in s['agents']]})
+    report.waits(w)
 
 
 RUNNING = [0, []]   # when read, what: the settings page polls every 2 s, PowerShell takes about one
@@ -878,24 +901,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if act == 'up' and os.path.exists(STOP):   # Start means claim again
                     os.remove(STOP)
                     out = 'took away state/fleet.stop\n'
+                if act == 'up':   # the C++ repo's tools/ as it starts with: the board says when they change after this
+                    report.tools_seen()
                 out += fleet_cmd('--' + act, *([agent] if agent else []))
                 return self.send_json(dict(settings_view(), output=out))
-            if path == '/api/map-wait':   # this page's OK (or No) for an address or repo the map asked for; the map can't send this
-                w, name = report.waits(), str(body.get('agent'))
-                x = w.pop(name, None)
-                if x and body.get('ok') is True and name in ('cpp_repo', 'rust_repo'):
-                    save_settings({name: x['value']})
-                elif x and body.get('ok') is True:
-                    s = config.load()
-                    if any(a['name'] == name and a.get('keys') for a in s['agents']):
-                        raise ValueError('%s has keys now: change its address in its card here' % name)
-                    save_settings({'agents': [dict(a, base_url=x['base_url']) if a['name'] == name else a for a in s['agents']]})
-                report.waits(w)
+            if path == '/api/map-wait':   # this page's OK (or No) for what the map asked for; the map can't send this
+                map_wait(str(body.get('agent')), body.get('ok') is True)
                 return self.send_json(settings_view())
-            if path == '/api/map-pc':   # "Sign this PC out" / "Sign this PC in" on this page
-                if body.get('action') not in ('out', 'in'):
-                    raise ValueError('out or in')
-                (report.sign_out if body['action'] == 'out' else report.sign_in)()
+            if path == '/api/map-pc':   # "Sign this PC out", or "Pair" with the code the map's board showed, on this page
+                if body.get('action') == 'out':
+                    report.sign_out()
+                elif body.get('action') == 'pair':
+                    report.pair(body.get('code', ''))
+                else:
+                    raise ValueError('out or pair')
                 return self.send_json(settings_view())
             if path == '/api/test-alert':   # what the page's Test alerts plays, raised here: a toast on this PC, then every open page
                 alert('merged', 'cpp', 'Test: this is how a merged PR looks', 0)
@@ -1019,6 +1038,25 @@ def selftest():
         f = config.SETTINGS_FILE; config.SETTINGS_FILE = d + '/old.json'; config.write(config.SETTINGS_FILE, {'xdk': ''})
         assert config.load()['report_to_map'] is False; config.SETTINGS_FILE = f   # an older settings.json without it: stays off
         config.ME[:] = ['tester']
+        keep_w, report.WAIT = report.WAIT, d + '/w.json'   # the map's asks: done only on an OK here
+        try:
+            report.waits({'path_xdk': {'value': 'D:/xdk', 'at': 1}, 'add_opencode-free': {'preset': 'opencode-free', 'label': 'x', 'at': 1},
+                          'cli_muse': {'connect': 'codex-cli', 'at': 1}, 'cpp_repo': {'value': 'a/b', 'at': 1}})
+            report.waits(dict(report.waits(), cli_gone={'connect': 'codex-cli', 'at': 1}))
+            assert set(settings_view()['wait']) == {'path_xdk', 'add_opencode-free', 'cli_muse', 'cpp_repo'}   # not a gone agent's
+            map_wait('path_xdk', False)
+            assert config.load()['xdk'] == 'C:/x/XDK' and 'path_xdk' not in report.waits()   # No: nothing changes
+            map_wait('add_opencode-free', True)
+            assert config.load()['agents'][-1]['connect'] == 'opencode-cli' and 'add_opencode-free' not in report.waits()
+            try:
+                map_wait('cli_muse', True); assert False
+            except ValueError as e:
+                assert 'has keys' in str(e) and config.load()['agents'][0]['connect'] == 'direct'   # muse has a key now: refused
+            report.waits({'cli_opencodefree': {'connect': 'codex-cli', 'at': 1}})
+            map_wait('cli_opencodefree', True)
+            assert config.load()['agents'][-1]['connect'] == 'codex-cli'
+        finally:
+            report.WAIT = keep_w
         assert 'sk-secret' not in json.dumps(settings_view()) and settings_view()['settings']['agents'][0]['keys'] == [{'name': 'muse_1', 'set': True}]
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
                     {'agents': [{'name': 'x', 'connect': 'direct'}, {'name': 'x', 'connect': 'direct'}]}):

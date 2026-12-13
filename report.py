@@ -9,31 +9,35 @@ tick() every 3 s while it runs. How often it talks to the mailbox depends on the
   just pressed asks every 3 s for a minute after a button press, and posts each change
 `python -I report.py` posts once now, flag or not, and prints the mailbox's answer (it runs no commands).
 
-What goes: the portal's own /api/state without the team feed (agent cards, batch timeline, PR slots, usage bars, PR
-merge/close alerts, closest misses, the code size of your merged C++), and from /api/settings all the settings page shows
-except keys and paths: each agent's fields and its key names (saved or empty), the providers to add, your GitHub
-account, the repos, port and PR limit, the Setup check and agents' Test and Dry-run logs, which agents run, whether
-state/fleet.stop is there, and the XDK folder and game image only as found or not found. Local file paths are blanked
-everywhere and it all goes through config.scrub first. Your gh token goes only in the Authorization header, to prove
-which GitHub account the board belongs to; the mailbox keeps a hash of it, never the token.
+What goes: the portal's own /api/state without the team feed (the fleet's own agent cards, batch timeline, PR slots,
+usage bars, PR merge/close alerts, closest misses, the code size of your merged C++), and from /api/settings all the
+settings page shows except keys and paths: each agent's fields and its key names (saved or empty), the providers to add,
+your GitHub account, the repos, port and PR limit, the Setup check and agents' Test and Dry-run logs, which agents run,
+whether state/fleet.stop is there, and the XDK folder and game image only as found or not found. Your other Codex and
+Claude sessions stay on this PC's own page. Local file paths are blanked everywhere and it all goes through config.scrub.
+
+Pairing: gh's token never leaves this PC. The signed-in board shows a one-time code (Pair a PC); typed on this PC's
+settings page, it is traded once for this PC's own mailbox token (state/map_pc.json), which is all it sends after that.
 
 Keys typed on the map come locked to this PC: it makes an RSA-3072 key pair once (state/map_key.json, the private half
 never leaves this PC) and posts only the public half. The browser locks each key with RSA-OAEP (SHA-256) to it, together
 with the agent's name, the address its keys go to and the time; the mailbox only ever holds that. Here it opens it,
-checks those three and stores the key through /api/key, as the settings page does. No key is ever sent back.
+checks those three and stores the key through /api/key, as the settings page does. No key is ever sent back. The board
+pins the lock's fingerprint the first time and refuses a changed one; this PC's settings page shows it to compare.
 
 Commands: only the ones in ARGS, checked here again, and each runs only through this portal's own API (the same calls
 its pages make). From the map, an agent that has keys can't change where they go (connection, API address, LiteLLM
-model) or its name: remove its keys first. Paths must be on a drive letter (never \\\\server\\share). The mailbox drops a
-command nobody picked up in 2 minutes. With a file state/map.dryrun there, start and restart only say what they would do.
-LSC4_SIGNIN in the environment points it at another mailbox (a preview Worker).
+model) or its name: remove its keys first. What could send the work or run tools elsewhere waits for an OK on this PC's
+settings page: a new address that isn't this PC's model ports or a provider's own, a repo that isn't the project's, the
+XDK folder or game image, and an AI app on this PC (a *-cli connection). Paths must be on a drive letter (never
+\\\\server\\share). The mailbox drops a command nobody picked up in 2 minutes. With a file state/map.dryrun there, start
+and restart only say what they would do. LSC4_SIGNIN in the environment points it at another mailbox (a preview Worker).
 """
 import base64, hashlib, hmac, json, os, re, secrets, subprocess, sys, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config  # noqa: E402
 
 URL = os.environ.get('LSC4_SIGNIN') or 'https://lsc4-signin.billy-60b.workers.dev'
-MAP = 'https://pvcpc.github.io/lsc4-lb-5280d8db0d/'   # the map whose Fleet tab shows this board (start.cmd opens it)
 KEEP = ('me', 'at', 'err', 'now', 'agents', 'fleet', 'usage', 'prs', 'alerts', 'near', 'mycpp', 'setup')
 MAX = 65536   # the mailbox's cap
 DROP = {'cwd'}   # a Codex thread's working folder
@@ -52,6 +56,7 @@ def clean(v):
 def payload(state, setup=None):
     """(the board as posted, a digest of it without its timestamps: the same digest means nothing changed)"""
     s = {k: state.get(k) for k in KEEP}
+    s['agents'] = [a for a in s.get('agents') or [] if a.get('kind') == 'harness']   # the fleet's own: never other Codex / Claude sessions
     s['setup'] = setup
     for R in (s.get('prs') or {}).values():   # open PRs and the 14 newest others: what the portal itself shows
         done = sorted((p for p in R['prs'] if p['state'] != 'OPEN'), key=lambda p: p.get('mergedAt') or p.get('closedAt') or '', reverse=True)
@@ -143,7 +148,8 @@ def open_block(c):
 
 
 def lock(nb, b):
-    """Bytes (or msg as JSON) locked with RSA-OAEP (SHA-256) to the public key whose modulus is nb: a board page's own key."""
+    """Bytes (or msg as JSON) locked with RSA-OAEP (SHA-256) to the public key whose modulus is nb, as the board's browser
+    locks them: the self-test's stand-in for it."""
     n, b, k, h = int.from_bytes(nb, 'big'), b if isinstance(b, bytes) else json.dumps(b).encode(), len(nb), 32
     if k != 384 or len(b) > k - 2 * h - 2:
         raise ValueError('cannot lock that')
@@ -151,6 +157,12 @@ def lock(nb, b):
     mdb = bytes(x ^ y for x, y in zip(db, mgf1(seed, k - h - 1)))
     em = b'\0' + bytes(x ^ y for x, y in zip(seed, mgf1(mdb, h))) + mdb
     return b64u(pow(int.from_bytes(em, 'big'), 65537, n).to_bytes(k, 'big'))
+
+
+def fingerprint():
+    """This PC's lock as people compare it by eye: the board shows the one it locks keys to, this PC's page its own."""
+    h = hashlib.sha256(keypair()[0].to_bytes(384, 'big')).hexdigest()[:20].upper()
+    return ' '.join(h[i:i + 4] for i in range(0, 20, 4))
 
 
 def unseal(k, ct):
@@ -194,18 +206,54 @@ def setup():
             'files': {k: found(k, s.get(k)) for k in ('xdk', 'image')},
             'repos': {k: s.get(k) for k in ('cpp_repo', 'rust_repo', 'portal_port', 'max_prs')},
             'jobs': v.get('jobs') or {}, 'running': v.get('running') or [], 'draining': os.path.exists(config.STATE + '/fleet.stop'),
-            'pub': public(), 'browse': os.name == 'nt', 'wait': {k: x.get('base_url') or x.get('value') for k, x in (v.get('wait') or {}).items()}}
+            'pub': public(), 'browse': os.name == 'nt', 'tools': tools_change(s),
+            # the map's asks waiting for an OK here; a path only as "waiting", never the path
+            'wait': {k: '' if k.startswith('path_') else x.get('base_url') or x.get('value') or x.get('connect') or x.get('label') or ''
+                     for k, x in (v.get('wait') or {}).items()}}
 
 
-TOKEN = [0.0, '']
+SEEN = config.STATE + '/tools_seen.json'   # the C++ repo's tools/ as it was when this PC last started the fleet
+TOOLS = {}   # origin/main -> what changed in tools/ since then, worked out once per main
+
+
+def git_out(*a):
+    r = subprocess.run(['git', '-C', config.WT, *a], capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=config.NOWIN)
+    if r.returncode:
+        raise RuntimeError(r.stderr.strip()[-200:])
+    return r.stdout.strip()
+
+
+def tools_seen():
+    """Start fleet: the tools/ this PC starts with (the newest main it fetched). The board says when tools/ changes after."""
+    try:
+        config.write(SEEN, {'commit': git_out('rev-parse', 'origin/main'), 'tree': git_out('rev-parse', 'origin/main:tools'), 'at': int(time.time())})
+        TOOLS.clear()   # what was new is seen now
+    except (OSError, RuntimeError):
+        pass   # no clone yet: nothing to compare with
+
+
+def tools_change(s):
+    """The C++ repo's tools/ commits since this PC last started the fleet, newest first ({} when none). The fleet runs
+    those tools on this PC; the team repo can change them, so the board shows it. Not pinned: just shown."""
+    try:
+        seen, head = json.load(open(SEEN, encoding='utf-8')), git_out('rev-parse', 'origin/main')
+        if head not in TOOLS:
+            new = [] if git_out('rev-parse', 'origin/main:tools') == seen['tree'] else \
+                git_out('log', '-5', '--format=%h%x09%cs%x09%s', '%s..origin/main' % seen['commit'], '--', 'tools').splitlines()
+            TOOLS.clear()
+            TOOLS[head] = {'since': seen['at'], 'repo': s.get('cpp_repo'), 'commits': [l.split('\t', 2) for l in new]} if new else {}
+        return TOOLS[head]
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return {}
 
 
 PAIRED = config.STATE + '/map_pc.json'   # this PC's own mailbox token (from /pair), or why it is signed out of the map
+CODE = re.compile(r'^[A-HJ-NP-Z2-9]{8}$')   # a pairing code from the board, without its dash: 8 of 32 letters and digits
 
 
 def paired(new=None):
-    """{token, login} once paired, {out: why} once signed out, {legacy: when} while the mailbox has no /pair; with new,
-    saves that. The token is this PC's alone: it is never shown, posted or logged."""
+    """{token, login, at} once paired, {out: why} once signed out; with new, saves that. The token is this PC's alone:
+    it is never shown, posted or logged."""
     if new is not None:
         return config.write(PAIRED, new)
     try:
@@ -215,50 +263,60 @@ def paired(new=None):
         return {}
 
 
-def gh_token():
-    """gh's token, read again every 10 minutes (or after the mailbox turned it down): only for /pair, and LEGACY."""
-    if time.time() - TOKEN[0] > 600 or not TOKEN[1]:
-        TOKEN[:] = [time.time(), subprocess.run(['gh', 'auth', 'token'], capture_output=True, text=True, creationflags=config.NOWIN).stdout.strip()]
-    if not TOKEN[1]:
-        raise RuntimeError('gh is not signed in: run  gh auth login')
-    return TOKEN[1]
-
-
-def send(path, body, tok):
-    req = urllib.request.Request(URL + path, data=None if body is None else body.encode(), method='GET' if body is None else 'POST',
-                                 headers={'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json', 'User-Agent': 'lsc4-fleet'})
+def send(path, body, tok=None):
+    h = {'Content-Type': 'application/json', 'User-Agent': 'lsc4-fleet'}
+    if tok:
+        h['Authorization'] = 'Bearer ' + tok
+    req = urllib.request.Request(URL + path, data=None if body is None else body.encode(), method='GET' if body is None else 'POST', headers=h)
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)
 
 
-def call(path, body=None):
-    """The mailbox, with this PC's own token. The first call swaps the gh token for it (/pair): the one time the gh token
-    goes to the mailbox. LEGACY: a mailbox without /pair (404) still takes the gh token, and /pair is tried again daily."""
-    p = paired()
-    if p.get('out'):
-        raise RuntimeError('this PC is signed out of the map (%s): sign it in again on its settings page' % p['out'])
+def unpaired(p):
+    """Why this PC sends nothing to the map, or '' when it is paired."""
+    return '' if p.get('token') else 'this PC is signed out of the map (%s): pair it again on its settings page' % p['out'] if p.get('out') \
+        else 'this PC is not paired with the map: press "Pair a PC" on the map\'s board, then type the code on this PC\'s settings page'
+
+
+def pair(code):
+    """"Pair" on this PC's settings page: the one-time code the signed-in board showed, traded for this PC's own mailbox
+    token. Only the code goes; gh's token never leaves this PC."""
+    c = re.sub(r'[\s-]', '', str(code)).upper()
+    if not CODE.match(c):
+        raise ValueError('a pairing code is 8 letters and digits, like K7QF-3XPM: press "Pair a PC" on the map\'s board')
     try:
-        if not p.get('token') and time.time() - p.get('legacy', 0) > 86400:
-            try:
-                r = send('/pair', '{}', gh_token())
-                p = {'token': r['token'], 'login': r['login'], 'at': int(time.time())}
-            except urllib.error.HTTPError as e:
-                if e.code != 404:
-                    raise
-                p = {'legacy': int(time.time())}
-            paired(p)
-        return send(path, body, p.get('token') or gh_token())
+        r = send('/pair', json.dumps({'code': c}))
     except urllib.error.HTTPError as e:
         said = e.read()[:300].decode(errors='replace')
-        if e.code == 401 and p.get('token') and '"out":true' in said.replace(' ', ''):   # "Sign out all my PCs" on the board
+        try:
+            said = json.loads(said).get('error') or said
+        except (ValueError, AttributeError):
+            pass
+        raise ValueError('the map said: %s' % said[:200]) from None
+    except OSError as e:
+        raise ValueError("couldn't reach the map: %s" % e) from None
+    if not (isinstance(r, dict) and re.match(r'^lsc4pc_[\w-]{43}$', str(r.get('token')))):
+        raise ValueError('the map gave no PC token')
+    paired({'token': r['token'], 'login': r.get('login'), 'at': int(time.time())})
+    return r.get('login')
+
+
+def call(path, body=None):
+    """The mailbox, with this PC's own token. Not paired, or signed out: nothing is sent at all."""
+    p = paired()
+    if unpaired(p):
+        raise RuntimeError(unpaired(p))
+    try:
+        return send(path, body, p['token'])
+    except urllib.error.HTTPError as e:
+        said = e.read()[:300].decode(errors='replace')
+        if e.code == 401 and '"out":true' in said.replace(' ', ''):   # "Sign out all my PCs" on the board
             paired({'out': 'signed out from the map', 'at': int(time.time())})
-        if e.code in (401, 403):
-            TOKEN[0] = 0
         raise RuntimeError('the mailbox said %s: %s' % (e.code, said[:200])) from None
 
 
 def sign_out():
-    """"Sign this PC out" on its settings page: its token stops working, and it sends nothing until signed in again."""
+    """"Sign this PC out" on its settings page: its token stops working, and it sends nothing until paired again."""
     p = paired()
     if p.get('token'):
         try:
@@ -268,15 +326,10 @@ def sign_out():
     paired({'out': 'signed out on this PC', 'at': int(time.time())})
 
 
-def sign_in():
-    """"Sign this PC in" on its settings page: the next ask pairs it again."""
-    paired({})
-
-
 def map_state():
-    """What the settings page shows of this PC's map sign-in (never the token)."""
+    """What the settings page shows of this PC's map sign-in (never the token), and its lock's fingerprint."""
     p = paired()
-    return {'login': p.get('login'), 'paired': bool(p.get('token')), 'out': p.get('out'), 'legacy': bool(p.get('legacy'))}
+    return {'login': p.get('login'), 'paired': bool(p.get('token')), 'out': p.get('out'), 'fp': fingerprint()}
 
 
 def post(body):
@@ -298,30 +351,51 @@ OK = {'agent': s_(AGENT), 'name': s_(AGENT), 'helps': s_(re.compile(r'^([a-z][a-
       'ct': lambda v: isinstance(v, list) and 1 <= len(v) <= 8 and all(isinstance(c, str) and re.match(r'^[\w-]{512}$', c) for c in v),
       'key': s_(re.compile(r'^[a-z][a-z0-9]{0,15}_\d{1,3}$')), 'kind': lambda v: v in ('check', 'setup', 'test', 'dryrun'),
       'cpp_repo': s_(REPO), 'rust_repo': s_(REPO), 'portal_port': i_(1024, 65535), 'max_prs': i_(1, 3),
-      'field': lambda v: v in ('xdk', 'image'), 'pub': s_(re.compile(r'^[\w-]{512}$'))}
+      'field': lambda v: v in ('xdk', 'image')}
 EDIT = {'name', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'max_tokens', 'jobs', 'batch', 'enabled', 'helps'}
 ARGS = {'start': set(), 'stop': set(), 'drain': set(), 'alerts': set(), 'restart': {'agent'}, 'set': {'agent'} | EDIT,
         'add': {'preset'}, 'remove': {'agent'}, 'key': {'agent', 'kid', 'ct'}, 'dropkey': {'agent', 'key'}, 'job': {'kind', 'agent'},
-        'files': {'cpp_repo', 'rust_repo', 'portal_port', 'max_prs'}, 'path': {'kid', 'ct'}, 'browse': {'field', 'pub'}}
+        'files': {'cpp_repo', 'rust_repo', 'portal_port', 'max_prs'}, 'path': {'kid', 'ct'}, 'browse': {'field'}}
 NEED = {'restart': {'agent'}, 'set': {'agent'}, 'add': {'preset'}, 'remove': {'agent'}, 'key': {'agent', 'kid', 'ct'},
-        'dropkey': {'agent', 'key'}, 'job': {'kind'}, 'path': {'kid', 'ct'}, 'browse': {'field', 'pub'}}
+        'dropkey': {'agent', 'key'}, 'job': {'kind'}, 'path': {'kid', 'ct'}, 'browse': {'field'}}
 LABEL = {'xdk': 'XDK folder', 'image': 'Game image'}
 JOB = {'check': 'Check setup', 'setup': 'Set up repos', 'test': 'Test', 'dryrun': 'Dry-run claim'}
 SAID = {'found': 'found', 'wrong': 'not the right thing (see Setup check)', 'unset': 'not set'}
 USED = {}   # the locked keys and paths already opened here, by digest: each is taken once
-WAIT = config.STATE + '/map_wait.json'   # web addresses and repos the map asked for, waiting for an OK on this PC's settings page
+WAIT = config.STATE + '/map_wait.json'   # what the map asked for that waits for an OK on this PC's settings page
 HOME = re.compile(r'https?://(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?(/[\w.~/-]*)?')   # this PC itself: no @, ? or #
+# a model on this PC: Ollama, LM Studio, and this app's own LiteLLM proxies (one port each from LITELLM_PORT up)
+MODEL_PORTS = {11434, 1234} | set(range(config.LITELLM_PORT, config.LITELLM_PORT + 100))
+PICKED = [0.0]   # when Browse last opened the picker: at most once a minute
 
 
 def near(url, presets):
-    """An address the map may set without asking: none, this PC itself, or a provider preset's own address. Anything else
-    could be a made-up "AI" that is sent the work prompts, so it waits for an OK on this PC."""
-    return not url or bool(HOME.fullmatch(url)) or url.rstrip('/') in {p['base_url'].rstrip('/') for p in presets.values() if p.get('base_url')}
+    """An address the map may set without asking: none, a model port on this PC, or a provider preset's own address.
+    Anything else could be a made-up "AI" that is sent the work prompts, or another service on this PC, so it waits for
+    an OK on this PC."""
+    m = HOME.fullmatch(url or '')
+    return not url or bool(m and m.group(2) and int(m.group(2)[1:]) in MODEL_PORTS) or \
+        url.rstrip('/') in {p['base_url'].rstrip('/') for p in presets.values() if p.get('base_url')}
+
+
+def add_agent(ags, presets, preset):
+    """The agents with a new one from a provider preset, as Add an agent makes it here and on the map; and its name."""
+    p, names = presets[preset], {x['name'] for x in ags}
+    name = base = re.sub(r'[^a-z0-9]', '', preset)[:13]
+    for n in range(2, 999):   # muse, muse2, muse3 ...
+        if name not in names:
+            break
+        name = base + str(n)
+    cli = p['connect'].endswith('-cli')
+    return [dict(x) for x in ags] + [{k: x for k, x in dict(name=name, preset=preset, connect=p['connect'], base_url=p.get('base_url', ''),
+            api_model=p.get('api_model', ''), litellm_model=p.get('litellm_model'), litellm_params=p.get('litellm_params'), jobs=1 if cli else 3,
+            batch=20 if cli else 60, enabled=True).items() if x is not None}], name
 
 
 def waits(new=None):
-    """The map's asks waiting for an OK on this PC: {agent: {base_url, at}} and {cpp_repo or rust_repo: {value, at}}
-    (an agent's name never has an _). With new, saves those."""
+    """The map's asks waiting for an OK on this PC; with new, saves them. By key: an agent's name {base_url}, cpp_repo or
+    rust_repo {value}, path_xdk or path_image {value}, cli_<agent> {connect}, add_<preset> {preset, label}; each with
+    its time. (An agent's name never has an _.)"""
     if new is not None:
         return config.write(WAIT, new)
     try:
@@ -371,9 +445,9 @@ def pick(field):
     return out.value
 
 
-def browse(field, pub):
-    """Browse on the board: the picker on this PC's screen for 3 minutes; the path it gives is saved and goes back locked
-    to the board page that asked (its own key), so only that page can show it."""
+def browse(field):
+    """Browse on the board: the picker on this PC's screen for 3 minutes. What you pick there is saved here (picking it on
+    this PC is the OK) and the board learns only found or not: the path itself never leaves this PC."""
     if not PICKING.acquire(blocking=False):
         raise ValueError('a picker is already open on your PC')
     try:
@@ -388,7 +462,10 @@ def browse(field, pub):
     if not LOCAL.match(p):
         raise ValueError('that is not a path on one of your drives')
     s = portal('/api/settings', {field: p})['settings']
-    return '%s picked on your PC: %s' % (LABEL[field], SAID[found(field, s[field])]), lock(unb64u(pub), {'f': field, 'p': s[field]})
+    w = waits()
+    if w.pop('path_' + field, None):   # picked here: an older ask from the map for this field goes
+        waits(w)
+    return '%s picked on your PC: %s' % (LABEL[field], SAID[found(field, s[field])])
 
 
 def check(cmd, a):
@@ -452,16 +529,28 @@ def run(cmd, a):
         if not isinstance(o, dict) or o.get('f') not in LABEL or not isinstance(o.get('p'), str) or not LOCAL.match(o['p'].strip().strip('"')):
             raise ValueError('that is not a path on one of your drives')
         fresh(o, a['ct'])
-        s = portal('/api/settings', {o['f']: o['p']})['settings']
-        return '%s: %s' % (LABEL[o['f']], SAID[found(o['f'], s[o['f']])])
+        # the XDK folder decides which cl.exe runs here, the image what the model is shown: from the map, an OK here first
+        f, p, w = o['f'], o['p'].strip().strip('"').replace('\\', '/'), waits()
+        w.pop('path_' + f, None)
+        if p and p != v['settings'].get(f):
+            waits(dict(w, **{'path_' + f: {'value': p, 'at': int(time.time())}}))
+            return '%s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks. Browse… picks it there at once.' % (LABEL[f], PORT or 8787)
+        waits(w)
+        s = portal('/api/settings', {f: p})['settings'] if not p else v['settings']   # emptying it needs no OK
+        return '%s: %s' % (LABEL[f], SAID[found(f, s[f])])
     if cmd == 'browse':
-        return lambda: browse(a['field'], a['pub'])   # the picker waits for you: tick answers when it closes
+        if time.time() - PICKED[0] < 60:   # a stolen sign-in can't keep a picker in front of you
+            raise ValueError('Browse opens the picker on your PC once a minute at most: try again in %d s' % (61 - (time.time() - PICKED[0])))
+        PICKED[0] = time.time()
+        return lambda: browse(a['field'])   # the picker waits for you: tick answers when it closes
     if cmd == 'key':
         if ag['connect'].endswith('-cli') or v['presets'].get(ag.get('preset'), {}).get('nokey'):
             raise ValueError('%s takes no key' % ag['name'])
         o = unseal(a['kid'], a['ct'])
         if not isinstance(o, dict) or o.get('agent') != ag['name'] or not isinstance(o.get('key'), str) or not 8 <= len(o['key'].strip()) <= 4000:
             raise ValueError('that key did not open: type it again')
+        if o['key'].strip().lower().startswith('env:'):   # env:NAME would send this PC's variable NAME as the key
+            raise ValueError("a key from the map can't be env:NAME: paste the key itself (env:NAME works on this PC's own page)")
         if o.get('to') != dest(ag):
             raise ValueError("%s's address changed since you typed the key: type it again" % ag['name'])
         fresh(o, a['ct'])
@@ -472,20 +561,15 @@ def run(cmd, a):
             raise ValueError('%s has no key %s' % (ag['name'], a['key']))
         portal('/api/key', {'agent': ag['name'], 'drop': a['key']})
         return 'removed %s from %s and from keys.json' % (a['key'], ag['name'])
-    new = [dict(x) for x in ags]   # add, remove, set: the agents, saved as the settings page saves them
+    new, held_cli = [dict(x) for x in ags], None   # add, remove, set: the agents, saved as the settings page saves them
     if cmd == 'add':
-        p, names = v['presets'].get(a['preset']), {x['name'] for x in ags}
+        p = v['presets'].get(a['preset'])
         if not p:
             raise ValueError('no provider %s on this PC' % a['preset'])
-        name = base = re.sub(r'[^a-z0-9]', '', a['preset'])[:13]
-        for n in range(2, 999):   # muse, muse2, muse3 ...
-            if name not in names:
-                break
-            name = base + str(n)
-        cli = p['connect'].endswith('-cli')
-        new.append({k: x for k, x in dict(name=name, preset=a['preset'], connect=p['connect'], base_url=p.get('base_url', ''), api_model=p.get('api_model', ''),
-                    litellm_model=p.get('litellm_model'), litellm_params=p.get('litellm_params'), jobs=1 if cli else 3, batch=20 if cli else 60,
-                    enabled=True).items() if x is not None})
+        if p['connect'].endswith('-cli'):   # an AI app on this PC (Claude, Codex, OpenCode): only with an OK here
+            waits(dict(waits(), **{'add_' + a['preset']: {'preset': a['preset'], 'label': p['label'], 'at': int(time.time())}}))
+            return 'adding %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (p['label'], PORT or 8787)
+        new, name = add_agent(ags, v['presets'], a['preset'])
         out = 'added %s (%s). Fill in its card, then Save.' % (name, p['label'])
     elif cmd == 'remove':
         new = [x for x in new if x['name'] != a['agent']]
@@ -496,18 +580,28 @@ def run(cmd, a):
         ch = {k: x for k, x in a.items() if k != 'agent' and ag.get(k, '') != x}
         # a new address that isn't this PC or a provider's own waits for an OK here (an agent with keys: guard refuses it)
         held = ch.pop('base_url') if 'base_url' in ch and not ag.get('keys') and not near(ch['base_url'], v['presets']) else None
+        # an AI app on this PC (a *-cli connection) can use tools here: switching to one waits for an OK on this PC
+        held_cli = ch.pop('connect') if str(ch.get('connect', '')).endswith('-cli') else None
         b = next(x for x in new if x['name'] == ag['name'])
         b.update(ch)
         out = 'saved %s: %s. It takes effect when %s restarts.' % (ag['name'], ', '.join('%s %s -> %s' % (k, ag.get(k, '') if ag.get(k, '') != '' else '(empty)',
-              x if x != '' else '(empty)') for k, x in ch.items()) or ('nothing else changed' if held else 'nothing changed'), b['name'])
-        if held:
-            out += ' Its new address %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (held, PORT or 8787)
+              x if x != '' else '(empty)') for k, x in ch.items()) or ('nothing else changed' if held or held_cli else 'nothing changed'), b['name'])
+        for what, x in (('address', held), ('connection', held_cli)):
+            if x:
+                out += ' Its new %s %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (what, x, PORT or 8787)
     guard(ags, new)
     portal('/api/settings', {'agents': new})
-    if cmd == 'set' and ('base_url' in a or 'name' in a) and ag['name'] in waits():   # a newer address, or a new name: the old ask goes
-        w = waits(); w.pop(ag['name']); waits(w)
-    if cmd == 'set' and held:
-        waits(dict(waits(), **{b['name']: {'base_url': held, 'at': int(time.time())}}))
+    if cmd == 'set':   # a newer ask, or a new name: the older asks for this agent go
+        w = waits()
+        if 'base_url' in a or 'name' in a:
+            w.pop(ag['name'], None)
+        if 'connect' in a or 'name' in a:
+            w.pop('cli_' + ag['name'], None)
+        if held:
+            w[b['name']] = {'base_url': held, 'at': int(time.time())}
+        if held_cli:
+            w['cli_' + b['name']] = {'connect': held_cli, 'at': int(time.time())}
+        waits(w)
     return out
 
 
@@ -524,8 +618,8 @@ def tick():
     as often as the board's state says (LAST['next']), and runs what it is handed."""
     if not config.load().get('report_to_map'):
         return 'off'
-    if paired().get('out'):
-        return 'signed out of the map: sign this PC in again on its settings page'
+    if unpaired(paired()):
+        return unpaired(paired())
     t, nx = time.time(), LAST['next']
     if t - LAST['ask'] < nx - 1:
         return 'waiting'
@@ -547,16 +641,15 @@ def tick():
 
 
 def answer(cid, fn):
-    """Runs one command and posts its answer; one that waits for you (Browse) answers from its own thread when done.
-    The answer is scrubbed of paths and keys; a line locked to the board page's own key goes after it as it is."""
+    """Runs one command and posts its answer, scrubbed of paths and keys; one that waits for you (Browse) answers from its
+    own thread when done."""
     try:
         ok, out = True, fn()
         if callable(out):
             return threading.Thread(target=answer, args=(cid, out), daemon=True).start()
     except Exception as e:
         ok, out = False, str(e) or type(e).__name__
-    text, locked = out if isinstance(out, tuple) else (out, None)
-    call('/done', json.dumps({'id': cid, 'ok': ok, 'result': config.scrub(clean(text))[:1400] + ('\nlocked:' + locked if locked else '')}))
+    call('/done', json.dumps({'id': cid, 'ok': ok, 'result': config.scrub(clean(out))[:1400]}))
     LAST['ask'] = LAST['post'] = 0   # the board sees what changed at the next tick, 3 s on
 
 
@@ -574,12 +667,12 @@ def selftest():
     for cmd, args in (('set', {'agent': 'claude', 'jobs': 3, 'enabled': False, 'api_model': 'gpt-6-luna', 'max_tokens': ''}),
                       ('set', {'agent': 'local', 'base_url': 'http://127.0.0.1:11434/v1', 'connect': 'direct'}), ('add', {'preset': 'custom'}),
                       ('files', {'cpp_repo': 'a/b', 'max_prs': 3}), ('path', {'kid': '0123456789abcdef', 'ct': ['A' * 512]}),
-                      ('browse', {'field': 'xdk', 'pub': 'A' * 512}), ('job', {'kind': 'check'}), ('job', {'kind': 'test', 'agent': 'a'}),
+                      ('browse', {'field': 'xdk'}), ('job', {'kind': 'check'}), ('job', {'kind': 'test', 'agent': 'a'}),
                       ('dropkey', {'agent': 'muse', 'key': 'muse_1'}), ('key', {'agent': 'a', 'kid': '0123456789abcdef', 'ct': ['A' * 512]})):
         assert check(cmd, args), (cmd, args)
     for cmd, args in (('rm', {}), ('start', {'x': 1}), ('set', {'agent': 'Claude', 'jobs': 1}), ('set', {'agent': 'a', 'jobs': 0}),
                       ('set', {'agent': 'a', 'jobs': True}), ('set', {'agent': 'a', 'model': 'x; rm -rf'}), ('restart', {}), ('stop', []),
-                      ('set', {'agent': 'a'}), ('set', {'agent': 'a', 'base_url': 'file:///c:/x'}), ('files', {'xdk': 'C:/x'}), ('browse', {'field': 'xdk'}),
+                      ('set', {'agent': 'a'}), ('set', {'agent': 'a', 'base_url': 'file:///c:/x'}), ('files', {'xdk': 'C:/x'}), ('browse', {'field': 'xdk', 'pub': 'A' * 512}),
                       ('browse', {'field': 'cl', 'pub': 'A' * 512}), ('files', {'cpp_repo': 'a/b c'}), ('job', {'kind': 'test'}), ('job', {'kind': 'rm'}),
                       ('job', {'kind': 'check', 'agent': 'a'}), ('key', {'agent': 'a', 'kid': 'x', 'ct': ['A' * 512]}), ('dropkey', {'agent': 'a', 'key': '../k'})):
         try:
@@ -598,6 +691,7 @@ def selftest():
         ct = [lock(n.to_bytes(384, 'big'), msg[i:i + 318]) for i in range(0, len(msg), 318)]   # as the browser locks: 318-byte blocks
         assert len(ct) == 2 and check('key', {'agent': 'a', 'kid': public()['kid'], 'ct': ct})
         assert unseal(public()['kid'], ct)['key'] == 'sk-' + 'k' * 400
+        assert fingerprint().replace(' ', '').lower()[:16] == public()['kid'] and len(fingerprint()) == 24   # what the board compares
         bad = unb64u(ct[0])
         for c in (b64u(bad[:-1] + bytes([bad[-1] ^ 1])), b64u(bad[:383])):
             try:
@@ -618,6 +712,7 @@ def selftest():
     selftest_wait()
     selftest_found()
     selftest_pair()
+    selftest_tools()
     print('report selftest ok')
 
 
@@ -638,24 +733,74 @@ def selftest_found():
         assert found(k, q) == 'wrong', (k, q)   # there or not: the same answer
 
 
+def selftest_tools():
+    """The tools/ line: nothing until tools/ changes on main after Start fleet; then its commits, newest first."""
+    import shutil, tempfile
+    global SEEN
+    d, old = tempfile.mkdtemp(), (config.WT, SEEN)
+    def commit(path, text, msg):
+        os.makedirs(os.path.dirname(d + '/' + path), exist_ok=True)
+        open(d + '/' + path, 'w').write(text)
+        for a in (['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', msg], ['update-ref', 'refs/remotes/origin/main', 'HEAD']):
+            subprocess.run(['git', '-C', d, *a], capture_output=True, check=True)
+    try:
+        config.WT, SEEN = d, d + '/seen.json'
+        subprocess.run(['git', 'init', '-q', d], capture_output=True, check=True)
+        commit('tools/match.py', 'a', 'first')
+        TOOLS.clear()
+        assert tools_change({}) == {}   # never started here: nothing to compare with
+        tools_seen()
+        assert tools_change({}) == {}
+        commit('src/x.cpp', 'b', 'not tools')
+        assert tools_change({}) == {}
+        commit('tools/match.py', 'c', 'match.py: runs more')
+        commit('tools/sub/y.py', 'd', 'y.py added')
+        t = tools_change({'cpp_repo': 'a/b'})
+        assert [c[2] for c in t['commits']] == ['y.py added', 'match.py: runs more'] and t['repo'] == 'a/b' and t['since'] > 0, t
+        tools_seen()   # Start fleet again: seen
+        assert tools_change({}) == {}
+    finally:
+        config.WT, SEEN = old
+        TOOLS.clear()
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def selftest_pair():
-    """The gh token goes to the mailbox once (/pair); after that only this PC's own token; signed out, nothing."""
-    global send, PAIRED, gh_token
+    """Pairing: only the board's one-time code goes, never gh's token; then only this PC's own token; signed out or not
+    paired, nothing at all."""
+    global send, PAIRED
     import tempfile, io
-    keep, sent = (send, PAIRED, gh_token), []
-    PAIRED, gh_token = tempfile.mkdtemp() + '/pc.json', lambda: 'gh_secret'
-    def fake(path, body, tok):
-        sent.append((path, tok))
+    keep, sent = (send, PAIRED), []
+    PAIRED = tempfile.mkdtemp() + '/pc.json'
+    def fake(path, body, tok=None):
+        sent.append((path, body, tok))
         if path == '/pair':
+            if json.loads(body) != {'code': 'K7QF3XPM'}:
+                raise urllib.error.HTTPError(URL + path, 401, 'no', {}, io.BytesIO(b'{"error":"that pairing code is wrong, used or expired"}'))
             return {'token': 'lsc4pc_' + 'a' * 43, 'login': 'alice'}
         if tok == 'lsc4pc_dead':
             raise urllib.error.HTTPError(URL + path, 401, 'out', {}, io.BytesIO(b'{"error":"signed out","out":true}'))
         return {'login': 'alice', 'cmds': [], 'next': 30}
     send = fake
     try:
-        call('/pending'); call('/pending'); call('/report', '{}')
-        assert [t for _, t in sent] == ['gh_secret'] + ['lsc4pc_' + 'a' * 43] * 3 and sent[0][0] == '/pair', sent
-        assert map_state() == {'login': 'alice', 'paired': True, 'out': None, 'legacy': False}
+        for c in ('', 'K7QF', 'K7QF-3XP0', 'gho_' + 'x' * 36):   # not a code: nothing goes out
+            try:
+                pair(c); assert False, c
+            except ValueError:
+                pass
+        assert not sent
+        try:
+            call('/pending'); assert False
+        except RuntimeError as e:
+            assert 'not paired' in str(e) and not sent   # not paired: nothing is sent at all
+        try:
+            pair('ZZZZ-ZZZZ'); assert False
+        except ValueError as e:
+            assert 'wrong, used or expired' in str(e) and not paired()
+        assert pair(' k7qf-3xpm ') == 'alice' and sent[-1] == ('/pair', '{"code": "K7QF3XPM"}', None)   # no Authorization at all
+        call('/pending'); call('/report', '{}')
+        assert [t for _, _, t in sent[-2:]] == ['lsc4pc_' + 'a' * 43] * 2
+        assert map_state()['paired'] and map_state()['login'] == 'alice' and 'token' not in map_state()
         paired({'token': 'lsc4pc_dead', 'login': 'alice'})   # "Sign out all my PCs" on the board
         try:
             call('/pending'); assert False
@@ -667,33 +812,28 @@ def selftest_pair():
             call('/pending'); assert False
         except RuntimeError as e:
             assert 'signed out' in str(e) and len(sent) == n   # signed out: nothing is sent at all
-        sign_in(); call('/pending')
-        assert sent[n][0] == '/pair' and paired()['token']
-        sign_out()
-        assert sent[-1] == ('/unpair', 'lsc4pc_' + 'a' * 43) and paired()['out'] == 'signed out on this PC'
-        def old(path, body, tok):   # LEGACY: a mailbox with no /pair still takes the gh token, and is asked again daily
-            sent.append((path, tok))
-            if path == '/pair':
-                raise urllib.error.HTTPError(URL + path, 404, 'nf', {}, io.BytesIO(b'{}'))
-            return {'login': 'alice'}
-        send = old
-        sign_in(); call('/pending'); call('/pending')
-        assert sent[-3:] == [('/pair', 'gh_secret'), ('/pending', 'gh_secret'), ('/pending', 'gh_secret')] and paired()['legacy']
+        pair('K7QF3XPM'); sign_out()
+        assert sent[-1][0] == '/unpair' and sent[-1][2] == 'lsc4pc_' + 'a' * 43 and paired()['out'] == 'signed out on this PC'
     finally:
-        send, PAIRED, gh_token = keep
+        send, PAIRED = keep
 
 
 def selftest_wait():
-    """The map's new address: none, this PC's or a provider preset's goes through; any other waits for an OK on this PC."""
-    global portal, WAIT
-    P = {'openai': {'base_url': 'https://api.openai.com/v1'}, 'custom': {'base_url': ''}}
-    assert near('', P) and near('http://127.0.0.1:11434/v1', P) and near('http://localhost:8000', P) and near('https://api.openai.com/v1/', P)
+    """From the map, what could send the work elsewhere or run tools here waits for an OK on this PC: an address that
+    isn't a model port here or a provider's own, a repo that isn't the project's, the XDK folder or game image, and an
+    AI app on this PC (*-cli). A key can't be env:NAME. Browse opens once a minute. Only the fleet's cards are posted."""
+    global portal, WAIT, unseal
+    P = {'openai': {'base_url': 'https://api.openai.com/v1', 'connect': 'direct', 'label': 'OpenAI'}, 'custom': {'base_url': '', 'connect': 'direct', 'label': 'Custom'},
+         'opencode-free': {'connect': 'opencode-cli', 'label': 'OpenCode free models'}}
+    assert near('', P) and near('http://127.0.0.1:11434/v1', P) and near('http://localhost:1234/v1', P) and near('http://127.0.0.1:4101/v1', P)
+    assert near('https://api.openai.com/v1/', P)
     for u in ('https://evil.example/v1', 'http://127.0.0.1@evil.example/v1', 'http://127.0.0.1.evil.example/v1', 'http://localhost#@evil/v1',
-              'https://api.openai.com.evil/v1', 'http://localhost:80@evil/v1', 'http://[::1]@evil/v1'):
+              'https://api.openai.com.evil/v1', 'http://localhost:80@evil/v1', 'http://[::1]@evil/v1',
+              'http://localhost:8000', 'http://127.0.0.1:8787/api', 'http://127.0.0.1/v1', 'http://127.0.0.1:6379'):   # other services here
         assert not near(u, P), u
     import tempfile
-    keep, saved, ags = (portal, WAIT), [], [{'name': 'b', 'connect': 'direct', 'base_url': '', 'keys': []}]
-    cfg = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4'}
+    keep, saved, ags = (portal, WAIT, unseal), [], [{'name': 'b', 'connect': 'direct', 'base_url': '', 'keys': []}]
+    cfg = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4', 'xdk': 'C:/xdk', 'image': ''}
     portal = lambda path, body=None: (body and saved.append(body)) or {'settings': dict(cfg, agents=ags), 'presets': P}
     WAIT = tempfile.mkdtemp() + '/w.json'
     try:
@@ -708,13 +848,66 @@ def selftest_wait():
         run('files', {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp'})   # back to the project's own: no ask, and the old ask goes
         assert saved[-1] == {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp'}
         assert 'cpp_repo' not in waits(), waits()
+        # an AI app on this PC: adding one, or switching an agent to one, waits; the rest of that save goes through
+        n = len(saved)
+        out = run('add', {'preset': 'opencode-free'})
+        assert 'waits for OK' in out and len(saved) == n and waits()['add_opencode-free']['preset'] == 'opencode-free', out
+        out = run('set', {'agent': 'b', 'connect': 'codex-cli', 'api_model': 'gpt-5', 'jobs': 3})
+        assert 'waits for OK' in out and saved[-1]['agents'][0]['connect'] == 'direct' and saved[-1]['agents'][0]['jobs'] == 3, out
+        assert waits()['cli_b']['connect'] == 'codex-cli'
+        run('set', {'agent': 'b', 'connect': 'direct'})   # a newer choice: the old ask goes
+        assert 'cli_b' not in waits()
+        assert add_agent(ags, P, 'opencode-free')[1] == 'opencodefree' and add_agent(ags, P, 'opencode-free')[0][-1]['connect'] == 'opencode-cli'
+        # paths: typed on the map they wait; the board learns only that one waits, never the path
+        opened = {}
+        unseal = lambda k, ct: opened['o']
+        globals()['USED'].clear()
+        opened['o'] = {'f': 'image', 'p': 'D:\\x\\image.bin', 't': time.time()}
+        n = len(saved)
+        out = run('path', {'kid': '0' * 16, 'ct': ['B' * 512]})
+        assert 'waits for OK' in out and len(saved) == n and waits()['path_image']['value'] == 'D:/x/image.bin', out
+        v = {'settings': dict(cfg, agents=ags), 'presets': P, 'wait': waits()}
+        globals()['portal'] = lambda path, body=None: v if path == '/api/settings' and body is None else (body and saved.append(body)) or v
+        assert setup()['wait']['path_image'] == '' and 'D:' not in json.dumps(setup())
+        tc, globals()['tools_change'] = tools_change, lambda s: {'commits': [['abc1234', '2026-12-13', 'match.py: x']]}
+        assert setup()['tools']['commits'][0][2] == 'match.py: x'   # the board's tools/ line
+        globals()['tools_change'] = tc
+        globals()['portal'] = lambda path, body=None: (body and saved.append(body)) or {'settings': dict(cfg, agents=ags), 'presets': P}
+        opened['o'] = {'f': 'xdk', 'p': '', 't': time.time()}   # emptying a path needs no OK
+        run('path', {'kid': '0' * 16, 'ct': ['C' * 512]})
+        assert saved[-1] == {'xdk': ''}
+        # a key from the map is never env:NAME
+        ags[0].update(base_url='https://api.openai.com/v1')
+        opened['o'] = {'agent': 'b', 'to': dest(ags[0]), 'key': 'env:GH_TOKEN', 't': time.time()}
+        try:
+            run('key', {'agent': 'b', 'kid': '0' * 16, 'ct': ['D' * 512]}); assert False
+        except ValueError as e:
+            assert 'env:NAME' in str(e) and not any(x.get('value') == 'env:GH_TOKEN' for x in saved)
+        opened['o'] = dict(opened['o'], key=' ENV:aws_secret_access_key ')
+        try:
+            run('key', {'agent': 'b', 'kid': '0' * 16, 'ct': ['E' * 512]}); assert False
+        except ValueError:
+            pass
+        # Browse: once a minute at most; the path stays on this PC
+        PICKED[0] = 0
+        assert callable(run('browse', {'field': 'xdk'}))
+        try:
+            run('browse', {'field': 'image'}); assert False
+        except ValueError as e:
+            assert 'once a minute' in str(e)
         ags[0]['keys'] = [{'name': 'b_1', 'set': True}]   # an agent with keys: never held, refused (guard)
         try:
             run('set', {'agent': 'b', 'base_url': 'https://evil.example/v1'}); assert False
         except ValueError as e:
             assert 'has keys' in str(e)
     finally:
-        portal, WAIT = keep
+        portal, WAIT, unseal = keep
+        PICKED[0] = 0
+    # only the fleet's own agent cards go to the map: never another Codex or Claude session's text
+    st = {'agents': [{'kind': 'harness', 'name': 'muse'}, {'kind': 'codex', 'name': 'Codex', 'threads': [{'said': 'the prod DB password is Hunter2Prod'}]},
+                     {'kind': 'claude', 'name': 'Claude', 'said': 'x'}]}
+    body = payload(st)[0]
+    assert json.loads(body)['agents'] == [{'kind': 'harness', 'name': 'muse'}] and 'Hunter2Prod' not in body
 
 
 if __name__ == '__main__':

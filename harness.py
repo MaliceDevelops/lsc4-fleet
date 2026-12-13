@@ -16,7 +16,16 @@ import config
 
 TOOLS, PY, HERE = config.STATE, config.PY, config.HERE
 BACKENDS = config.workers()   # worker -> its agent's settings, one worker per API key (settings.json, keys.json)
-BANNED = re.compile(r'__asm|__declspec\s*\(\s*naked|__emit\s*\(|__gregister_(get|set)|#\s*pragma\s+optimize')
+# __pragma and _Pragma are #pragma inside a macro: they could carry include_alias past the #include check below
+BANNED = re.compile(r'__asm|__declspec\s*\(\s*naked|__emit\s*\(|__gregister_(get|set)|#\s*pragma\s+optimize|__pragma|_Pragma')
+# The AI apps run with no tools that reach this PC: Codex with these features off and no user config (its MCP servers,
+# rules); OpenCode with these permissions denied (OpenCode 1.19 hangs if read, glob, grep or list is denied, and its
+# outside-folder rule doesn't stop reads, so its agent can still read files: commit() never commits a key it saw)
+CODEX_OFF = ('shell_tool', 'unified_exec', 'code_mode_host', 'apps', 'plugins', 'browser_use', 'browser_use_external', 'computer_use',
+             'image_generation', 'view_image', 'in_app_browser', 'multi_agent', 'hooks', 'goals', 'tool_suggest', 'sleep_tool', 'memories',
+             'skill_mcp_dependency_install')
+OPENCODE_DENY = json.dumps({k: 'deny' for k in ('bash', 'edit', 'webfetch', 'websearch', 'task', 'external_directory', 'todowrite', 'lsp',
+                                                'skill', 'question', 'doom_loop')})
 # A model's #include is one of what the C++ repo's own sources use: an XDK header by bare name in <>, "common.h", or
 # another source by its address ("8221CA08.cpp"). Nothing else: no path, and nothing else that reads a file (#import,
 # include_alias); else a made-up "AI" could include keys.json and read it back from the compiler's errors. Trigraphs,
@@ -108,7 +117,7 @@ def ask(worker, messages, usage):
     body = {'model': b['api_model'], 'messages': messages}
     if b.get('max_tokens', MAX_TOKENS):   # some providers cap it lower (settings: max_tokens, 0 = don't send)
         body['max_tokens'] = b.get('max_tokens', MAX_TOKENS)
-    key = b['key'] if b['connect'] == 'direct' else 'sk-local'   # a LiteLLM proxy holds the real key itself
+    key = b['key'] if b['connect'] == 'direct' else config.proxy_key(worker)   # a LiteLLM proxy holds the real key itself
     for attempt in range(4):
         try:
             req = urllib.request.Request(b['url'], json.dumps(body).encode(), {'Content-Type': 'application/json',
@@ -135,9 +144,8 @@ def transcript(messages):
             '\n\n'.join('=== %s ===\n%s' % (m['role'].upper(), m['content']) for m in messages) + '\n\n=== ASSISTANT ===\n')
 
 
-def opencode_reply(out, tmp, usage):
-    """The reply in opencode run --format json output (one event per line). Its agent may write the file with a tool
-    instead of answering in text: then the source files it left in tmp are the code."""
+def opencode_reply(out, usage):
+    """The reply in opencode run --format json output (one event per line)."""
     text, err = [], ''
     for l in out.splitlines():
         try:
@@ -153,9 +161,6 @@ def opencode_reply(out, tmp, usage):
         elif e.get('type') == 'error':
             err = (e.get('error') or {}).get('message') or str(e.get('error'))
     reply = '\n'.join(text)
-    if '```' not in reply:
-        for f in sorted(glob.glob(tmp + '/**/*.cpp', recursive=True) + glob.glob(tmp + '/**/*.c', recursive=True)):
-            reply += '\n```cpp\n%s\n```\n' % open(f, encoding='utf-8', errors='replace').read()
     if err or not reply.strip():   # e.g. the free daily limit: the fleet pauses this worker and retries later
         raise RuntimeError('opencode: %s' % (err or out)[-300:])
     return reply
@@ -165,13 +170,14 @@ def ask_cli(b, messages, usage):
     """One reply from your Claude or ChatGPT subscription, or OpenCode's free models, through its CLI, run in an empty folder."""
     tmp = tempfile.mkdtemp(prefix='lsc4-')
     try:
-        run = lambda cmd, pre='': subprocess.run(cmd, input=pre + transcript(messages), cwd=tmp, capture_output=True, text=True,
-                                                 encoding='utf-8', errors='replace', timeout=1800, creationflags=config.NOWIN)
+        run = lambda cmd, pre='', env=None: subprocess.run(cmd, input=pre + transcript(messages), cwd=tmp, capture_output=True, text=True,
+                                                           encoding='utf-8', errors='replace', timeout=1800, creationflags=config.NOWIN, env=env)
         if b['connect'] == 'opencode-cli':
-            # OpenCode serves its free models only to its stock agent, which has tools; ask it not to use them.
+            # OpenCode serves its free models only to its stock agent, which has tools: they are denied (OPENCODE_DENY)
             r = run([config.opencode_exe(), 'run', '--format', 'json', '--archived', '-m', b['api_model'] or 'opencode/muse-ember-1.1-free'],
-                    'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n')
-            return opencode_reply(r.stdout + r.stderr[-300:] * (not r.stdout.strip()), tmp, usage)
+                    'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n',
+                    dict(os.environ, OPENCODE_PERMISSION=OPENCODE_DENY, OPENCODE_DISABLE_PROJECT_CONFIG='1'))
+            return opencode_reply(r.stdout + r.stderr[-300:] * (not r.stdout.strip()), usage)
         if b['connect'] == 'claude-cli':
             r = run([shutil.which('claude') or 'claude', '-p', '--output-format', 'json', '--tools', '', '--no-session-persistence',
                      '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
@@ -183,7 +189,8 @@ def ask_cli(b, messages, usage):
             usage[0] += u.get('input_tokens', 0) + u.get('cache_read_input_tokens', 0) + u.get('cache_creation_input_tokens', 0)
             usage[1] += u.get('output_tokens', 0)
             return o['result']
-        r = run([shutil.which('codex') or 'codex', 'exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '-C', tmp,
+        r = run([shutil.which('codex') or 'codex', 'exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
+                 '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', tmp,
                  '--json', '-o', tmp + '/reply.txt', *(['-m', b['api_model']] if b['api_model'] else []), '-'])
         for l in r.stdout.splitlines():   # JSONL events; the turn's usage comes on turn.completed
             try:
@@ -312,7 +319,7 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
     elif not src or not sym:
         note, what = 'I need one ```cpp block and a `symbol:` line.', 'format'
     elif BANNED.search(src):
-        note, what = ('Inline asm, naked functions, __emit, __gregister_get/set and #pragma optimize are not allowed. '
+        note, what = ('Inline asm, naked functions, __emit, __gregister_get/set, #pragma optimize, __pragma and _Pragma are not allowed. '
                       'Write it in plain C++ only.'), 'banned'
     elif not includes_ok(src):
         note, what = ('Only plain #include <name.h> or #include "name.h" lines, for the XDK headers and the files under src/: '
@@ -350,12 +357,25 @@ def readme_insert(text, addr, src, flags):
     return '\n'.join(rows)
 
 
+def keyish(src):
+    """A saved key, or anything shaped like a key or token, in a model's source (config.scrub would blank it)."""
+    return config.scrub(src) != src
+
+
+def image_ok():
+    """The game image the compiles read: the TU8 image.bin (config.is_image), or the harness stops."""
+    if not config.is_image(config.load()['image']):
+        raise SystemExit("the game image in Settings is not the TU8 image.bin (%d bytes, starting MZ): fix it there" % config.IMAGE_SIZE)
+
+
 def commit(args, results):
     wt, agent = args.wt, config.line(args.worker, BACKENDS[args.worker])
     git = lambda *a: subprocess.run(['git', '-C', wt, *a], capture_output=True, text=True)
     assert 'noreply.github.com' in git('config', 'user.email').stdout, 'set your GitHub noreply address first (Set up repos does it)'
     assert not git('status', '--porcelain').stdout.strip(), 'worktree is not clean'
     for r in sorted((r for r in results if r['exact']), key=lambda r: int(r['addr'], 16)):
+        if keyish(r['src']):   # a model that read a key on this PC could hide it in a comment: never committed
+            print('row %s (%s): its source holds a saved key or something shaped like one: not committed' % (r['n'], r['addr'])); continue
         open('%s/src/%s.cpp' % (wt, r['addr']), 'w', encoding='utf-8', newline='\n').write(r['src'])
         rows = open(wt + '/matches.csv', newline='').read().splitlines()
         line = '%s,%s,%s' % (r['addr'], r['sym'], r['flags'])
@@ -382,6 +402,8 @@ def selftest():
     assert BANNED.search('__declspec( naked ) void f') and not BANNED.search('__emitted')
     assert BANNED.search('x = __gregister_get(2);') and BANNED.search('#pragma optimize("", off)')
     assert not BANNED.search('#pragma intrinsic(__mftb)')
+    for bad in ('#define J(a,b) a##b\n__pragma(J(include,_alias)("x.h", "C:/Users/me/keys.json"))\n#include <x.h>', '_Pragma("include_alias(\\"a\\", \\"k\\")")'):
+        assert BANNED.search(bad), bad   # #pragma in a macro: refused before the include check
     assert includes_ok('#include <ppcintrinsics.h>\n #  include "common.h" // ok\n#include <new>\n#include "8221CA08.cpp"\nint f() { return 1; }\n')
     assert includes_ok('int important;') and not includes_ok('#include "gx/types.h"') and not includes_ok('#include <sys/x.h>')
     assert includes_ok('// grows the box to include a room\n// the import table\nint x; /* include */')
@@ -393,9 +415,10 @@ def selftest():
     src = os.environ.get('LSC4_CPP_SRC') or config.WT + '/src'   # every source the C++ repo has passes it: none is blocked
     if os.path.isdir(src):
         fs = glob.glob(src + '/*.cpp')
-        stuck = [f for f in fs if not includes_ok(open(f, encoding='utf-8', errors='replace').read())]
+        read = lambda f: open(f, encoding='utf-8', errors='replace').read()
+        stuck = [f for f in fs if not includes_ok(read(f)) or re.search(r'__pragma|_Pragma', read(f))]   # nor the new BANNED words
         assert not stuck, stuck[:5]
-        print('include check: all %d sources in %s pass' % (len(fs), src))
+        print('include check: all %d sources in %s pass (and none uses __pragma or _Pragma)' % (len(fs), src))
     else:
         print('include check: no C++ checkout at %s (set LSC4_CPP_SRC); skipped the whole-repo pass' % src)
     assert (cap(64), cap(100), cap(124), cap(200), cap(204)) == (10, 10, 12, 12, 15)
@@ -411,18 +434,47 @@ def selftest():
     e = json.loads(open(TOOLS + '/w/harness/events.jsonl', encoding='utf-8').read())
     assert (e['what'], e['eq'], e['tot'], e['best'], e['tok'], e['exact'], e['round']) == ('compile', 3, 8, 0.5, [10, 5], False, 2)
     TOOLS = keep
-    u, e0 = [0, 0], tempfile.mkdtemp()
+    u = [0, 0]
     ev = '{"type":"step_start"}\n{"type":"text","part":{"text":"a"}}\n{"type":"step_finish","part":{"tokens":{"input":5,"output":2,"cache":{"read":3}}}}\n'
-    assert opencode_reply(ev, e0, u) == 'a' and u == [8, 2]
-    d = tempfile.mkdtemp()
-    open(d + '/f.cpp', 'w').write('int f();')
-    assert opencode_reply('{"type":"text","part":{"text":"symbol: f"}}', d, u) == 'symbol: f\n```cpp\nint f();\n```\n'
+    assert opencode_reply(ev, u) == 'a' and u == [8, 2]
     for bad in ('{"type":"error","error":{"type":"provider.free-limit","message":"Free usage limit reached"}}', ''):
         try:
-            opencode_reply(bad, e0, u); assert False
+            opencode_reply(bad, u); assert False
         except RuntimeError as e:
             assert 'opencode' in str(e)
+    selftest_lockdown()
     print('selftest ok')
+
+
+def selftest_lockdown():
+    """The AI apps start with their tools off; a source holding a key is never committed; a wrong game image stops it."""
+    import types
+    got, keep = [], subprocess.run
+    def fake(cmd, **k):
+        got.append((cmd, k.get('env')))
+        if '-o' in cmd:
+            open(cmd[cmd.index('-o') + 1], 'w').write('reply')
+        return types.SimpleNamespace(stdout='{"type":"text","part":{"text":"reply"}}', stderr='', returncode=0)
+    subprocess.run = fake
+    try:
+        for c in ('opencode-cli', 'codex-cli'):
+            assert ask_cli({'connect': c, 'api_model': ''}, [{'role': 'user', 'content': 'x'}], [0, 0]) == 'reply'
+    finally:
+        subprocess.run = keep
+    (oc, oc_env), (cx, cx_env) = got
+    deny = json.loads(oc_env['OPENCODE_PERMISSION'])
+    assert all(deny[k] == 'deny' for k in ('bash', 'edit', 'webfetch', 'external_directory', 'task')), deny
+    assert '--ignore-user-config' in cx and all(cx[cx.index(f) - 1] == '--disable' for f in ('shell_tool', 'code_mode_host', 'apps', 'plugins'))
+    assert cx_env is None and '--dangerously-bypass-approvals-and-sandbox' not in cx
+    assert keyish('int f(); // sk-proj-abcdefghijklmnopqrstuvwx') and keyish('// ghp_' + 'a' * 36) and not keyish('int f() { return 0x82000000; }')
+    keep = config.load
+    config.load = lambda: {'image': 'C:/Windows/notepad.exe'}
+    try:
+        image_ok(); assert False
+    except SystemExit as e:
+        assert 'not the TU8 image' in str(e)
+    finally:
+        config.load = keep
 
 
 def main():
@@ -438,6 +490,7 @@ def main():
     MAX_TOKENS = args.max_tokens
     if args.selftest:
         return selftest()
+    image_ok()
     args.wt = args.wt.replace('\\', '/')
     rows = []
     for l in open(args.rows, encoding='utf-8'):
