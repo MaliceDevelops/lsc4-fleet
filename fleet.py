@@ -825,7 +825,8 @@ def claim_rows(ag):
             open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src.replace(
                 slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:'))
         p = subprocess.run([PY, '-I', RN + '/' + tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,   # (from this app's folder)
-                            '--model=' + ag.model], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS)
+                            '--model=' + ag.model], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS,
+                           env=config.tool_env())   # (it runs gh and git by name: PATH holds only theirs and Windows' folders)
     out = p.stdout + p.stderr
     m, iss = re.search(r'^claim: \S+ \(\S+\) (.+)$', out, re.M), re.search(r'from #(\d+)', out)
     held = re.search(r'still holds \d+ claimed row\(s\) on C\+\+ #(\d+) .*?\(([0-9A-F]{8})', out)
@@ -937,6 +938,7 @@ def selftest_claim_lock():
     def nextbatch(argv, **k):   # what nextbatch sees while it reads the claims and posts its own
         seen.append((RN_LOCK.locked(), os.path.exists(T + '/fleet-rn.lock'), k.get('timeout')))
         where.append((argv[2], k.get('cwd')))   # the review's case: run from this app's folder, never the clone (its git.exe)
+        assert k['env']['PATH'] == config.safe_path() and 'OpenSSH' not in k['env']['PATH']   # and git and gh only where you OK'd them
         return types.SimpleNamespace(stdout='nothing to claim', stderr='')
     subprocess.run = nextbatch
     kh, said = config.tools_held, []
@@ -1005,6 +1007,7 @@ def selftest_r7():
         ran = []   # the full check: its tools/ are OK'd, but the checked-out matches.csv has rows that wait
         config.tools_tree, config.tools_seen = lambda d, rev='origin/main': 'same', lambda: {'cpp': {'tree': 'same'}}
         config.flags_held, g['git'] = (lambda wt: "matches.csv has 1 row(s) whose compiler flags aren't /O1"), (lambda *a: ran.append(a) or '')
+        config.compiler_changed = lambda s=None: ''   # (the compiler's copy is fine: the flags alone hold it)
         subprocess.run = config.run_tree = lambda *a, **k: (_ for _ in ()).throw(AssertionError('ran match.py --all'))
         full_check('e' * 40)
         assert ran == [('checkout', '-q', '--detach', 'e' * 40)] and 'e' * 40 in HELD_SHAS and 'e' * 40 not in CHECKED
@@ -1196,7 +1199,8 @@ def main():
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     os.makedirs(T, exist_ok=True)
     if a.selftest:
-        return selftest()
+        with config.scratch():
+            return selftest()
     if a.up:
         return up()
     if a.portal:

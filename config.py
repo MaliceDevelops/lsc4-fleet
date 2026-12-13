@@ -7,12 +7,19 @@ state/ holds the fleet's own clones (state/cpp, state/rust), each worker's harne
 
   python -I config.py --selftest
 """
-import csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+import contextlib, csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
 
 # Windows runs a program named without a folder (git, gh, ...) from the working folder first, before PATH, unless this is
 # set; nextbatch.py and match.py are run with a clone as theirs, so a git.exe the team merged there would run. Their
 # children (and ours) inherit it.
 os.environ['NoDefaultCurrentDirectoryInExePath'] = '1'
+# What this runs by name, and what it starts runs so, comes only from Windows' own folders and those of the programs you
+# OK'd (safe_path, PATH from when the record of them loads, below): a folder early on PATH may be one another account on
+# this PC can swap (Downloads\OpenSSH-Win64 here). The PATH it started with is kept apart, only to find a program the first
+# time (find).
+FIND_PATH = os.environ.setdefault('LSC4_FIND_PATH', os.environ.get('PATH', ''))
+WINDIR = os.environ.get('SystemRoot') or 'C:\\Windows'
+SYS_PATH = [WINDIR + '\\System32', WINDIR, WINDIR + '\\System32\\Wbem', WINDIR + '\\System32\\WindowsPowerShell\\v1.0']
 
 HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/')
 STATE = HERE + '/state'
@@ -121,9 +128,23 @@ def ours(port):
 
 
 def write(path, obj):
-    with open(path + '.tmp', 'w', encoding='utf-8') as f:
-        json.dump(obj, f, indent=1)
-    os.replace(path + '.tmp', path)
+    """obj as JSON at path, whole or not at all: by a temp file of its own beside it (two writers never share one). Windows
+    refuses a replace while another is replacing or reading the file: tried again for up to a second."""
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + '.', suffix='.tmp', dir=os.path.dirname(path) or '.')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(obj, f, indent=1)
+        for i in range(50):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if i == 49:
+                    raise
+                time.sleep(0.02)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def env(name):
@@ -326,16 +347,47 @@ def run_tree(argv, secs, **kw):
     """subprocess.run with text output that, past secs, ends argv's whole process tree (cl.exe under match.py too),
     then returns what it printed, with a line saying so; returncode is then not 0."""
     with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace', creationflags=NOWIN, **kw) as p:
+        job = job_of(p)
         try:
             out, err = p.communicate(timeout=secs)
         except subprocess.TimeoutExpired:
-            try:
-                subprocess.run([exe('taskkill'), '/PID', str(p.pid), '/T', '/F'], capture_output=True, timeout=60, creationflags=NOWIN)
-            finally:
-                p.kill()
+            stop_tree(p, job)
             out, err = p.communicate()
             err += '\nerror: stopped after %d s: it ran too long\n' % secs
+        finally:
+            if job:
+                import ctypes
+                ctypes.WinDLL('kernel32').CloseHandle(ctypes.c_void_p(job))
         return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
+def job_of(p):
+    """A Windows job holding p, so all it starts from then on can be ended with it (stop_tree); None if there's none."""
+    if os.name != 'nt':
+        return None
+    import ctypes
+    k32 = ctypes.WinDLL('kernel32')
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    job = k32.CreateJobObjectW(None, None)
+    if job and k32.AssignProcessToJobObject(ctypes.c_void_p(job), ctypes.c_void_p(int(p._handle))):
+        return job
+    if job:
+        k32.CloseHandle(ctypes.c_void_p(job))
+    return None
+
+
+def stop_tree(p, job=None):
+    """End p and all it started: taskkill /T, and its job as well (job_of), so that a taskkill that can't run (changed
+    since you OK'd it, or gone) still leaves nothing of it running; p itself last."""
+    try:
+        subprocess.run([exe('taskkill'), '/PID', str(p.pid), '/T', '/F'], capture_output=True, timeout=60, creationflags=NOWIN)
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        if job:
+            import ctypes
+            ctypes.WinDLL('kernel32').TerminateJobObject(ctypes.c_void_p(job), 1)
+        p.kill()
 
 
 def launch(argv, cwd, logpath, env=None):
@@ -350,90 +402,256 @@ def xdk(s=None):
 
 
 def compile_env(s=None):
-    """match.py's environment. INCLUDE is the XDK's headers only, as the C++ repo's SETUP.md has it: with src/ on it too, an
-    XDK header that asks for one the XDK doesn't ship (xbcrash.h for <xboxdbg.h>) would read a src/ file no check saw."""
-    s = s or load()
-    return dict(os.environ, XBOX_CL=xdk(s) + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'), INCLUDE=xdk(s) + '/include/xbox')
+    """match.py's environment: the compiler and headers from their copy (copy_xdk, checked by compiler_changed first),
+    INCLUDE the headers only, as the C++ repo's SETUP.md has it (with src/ on it too, an XDK header that asks for one the
+    XDK doesn't ship, xbcrash.h for <xboxdbg.h>, would read a src/ file no check saw), and PATH safe_path."""
+    s, c = s or load(), pins()['cl']
+    return dict(os.environ, XBOX_CL=c + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'), INCLUDE=c + '/include/xbox',
+                PATH=safe_path())
 
 
 # ---- the programs it runs: by full path, each checked against its hash as you OK'd it, before every run ------------
 
-PINS = STATE + '/pins.json'   # {'exe': name -> full path, 'sha': path -> sha256}: as first used, or as you last OK'd them
-EXES = ('git', 'gh', 'uv', 'powershell', 'taskkill')
+PINS = STATE + '/pins.json'   # what you OK'd (or what was first used): each program's path and where it came from, every
+# file's hash, and the XDK the compiler's copy came from
+RUN = STATE + '/run'   # the copies it runs: made at your OK (or first use), where only this app's folder's accounts may write
+EXES = ('git', 'gh', 'powershell', 'taskkill')   # run where they're installed (Program Files, Windows: admins only there)
+COPY = ('uv', 'claude', 'codex', 'opencode')   # run from a copy (copy_in): where these are installed (.local\bin, ...)
+# others may write, and a program loads a DLL from its own folder first, so the program's own hash would not be enough
 CL_FILES = ('cl.exe', 'cl.exe.manifest', 'c1.dll', 'c1xx.dll', 'c2.dll', 'mspdb80.dll', 'mspdbcore.dll', 'msobj80.dll', 'tlbref.dll',
-            '1033/clui.dll', 'Microsoft.VC80.CRT.manifest', 'msvcr80.dll', 'msvcp80.dll')   # (as a compile loads them; the
-# manifests say how Windows starts cl.exe and where it may take its C runtime from: this folder's copy among them)
+            '1033/clui.dll', 'Microsoft.VC80.CRT.manifest', 'msvcr80.dll', 'msvcp80.dll', 'atl80.dll', 'Microsoft.VC80.ATL.manifest',
+            'msdisXXX.dll', 'msdis150.dll', 'pgodb80.dll')   # the XDK's compiler as a compile loads it: only these go in its
+# copy (copy_xdk), so a DLL put beside cl.exe in the XDK (VERSION.dll) is never copied, and Windows loads its own
+SEEN = {}   # (path, size, times) -> hash, for the settings page only (changed)
 
 
-def sha(p):
+@contextlib.contextmanager
+def locked(path, secs=300):
+    """One process at a time through this, by a lock file beside path, waiting up to secs for another to finish."""
+    import msvcrt
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.lock', 'a') as f:
+        end = time.time() + secs
+        while True:
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.time() > end:
+                    raise RuntimeError('%s: another fleet process kept it busy for %d s' % (path, secs)) from None
+                time.sleep(0.2)
+        try:
+            yield
+        finally:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def sha(p, seen=None):
+    """p's sha256, '' when it can't be read. With seen (a dict), a hash taken before of p with the same size and times is
+    reused: the settings page asks every 10 s. What runs is always hashed in full."""
     try:
+        st = os.stat(p)
+        k = (p, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        if seen is not None and k in seen:
+            return seen[k]
         with open(p, 'rb') as f:
-            return hashlib.file_digest(f, 'sha256').hexdigest()
+            h = hashlib.file_digest(f, 'sha256').hexdigest()
+        if seen is not None:
+            seen[k] = h
+        return h
     except OSError:
         return ''
 
 
 def pins():
+    """The record as pin last wrote it; empty at first use (no file yet). A file that's there but can't be read stops
+    whatever asked, as a changed program would, until your OK writes it again."""
     try:
-        p = json.load(open(PINS, encoding='utf-8'))
-        return {'exe': dict(p['exe']), 'sha': dict(p['sha'])}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {'exe': {}, 'sha': {}}
+        with open(PINS, encoding='utf-8') as f:
+            p = json.load(f)
+        return {'exe': dict(p['exe']), 'src': dict(p.get('src') or {}), 'sha': dict(p['sha']), 'xdk': str(p.get('xdk') or ''),
+                'cl': str(p.get('cl') or '')}
+    except FileNotFoundError:
+        return {'exe': {}, 'src': {}, 'sha': {}, 'xdk': '', 'cl': ''}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise RuntimeError("%s, the record of the programs you OK'd, can't be read (%s), so the fleet runs none of them: press "
+                           "OK at the top of this PC's settings page" % (PINS, type(e).__name__)) from None
 
 
-def cl_files(s=None):
-    """The XDK compiler's files that a compile loads (cl.exe and its manifest, its front and back ends, their DLLs and messages)."""
-    x = xdk(s)
-    return [x + '/bin/win32/' + f for f in CL_FILES if x and os.path.isfile(x + '/bin/win32/' + f)]
+def find(name):
+    """Where Windows finds name on the PATH this started with (never in the working folder: see the top); opencode, else
+    as the OpenCode desktop app ships it."""
+    p = shutil.which(name, path=FIND_PATH)
+    oc = os.path.expandvars(r'%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe')
+    return (p or (oc if name == 'opencode' and os.path.isfile(oc) else '')).replace('\\', '/')
 
 
-def pin(names=EXES, files=None, fresh=True):
-    """Record each named program's full path where Windows finds it now (never in the working folder: see the top), and the
-    hash of it and of the compiler's files: once at first use (fresh False: only what isn't recorded yet), and again on
-    the settings page's OK."""
-    p = {'exe': {}, 'sha': {}} if fresh else pins()
-    for n in names:
-        if fresh or not p['exe'].get(n):
-            p['exe'][n] = (shutil.which(n) or '').replace('\\', '/')
-    for f in [x for x in p['exe'].values() if x] + (cl_files() if files is None else files):
-        if fresh or f not in p['sha']:
-            p['sha'][f] = sha(f)
-    write(PINS, p)
-    return p
+def files(w):
+    """w if it's a file (or gone), else every file in the folder w."""
+    return [os.path.join(r, f).replace('\\', '/') for r, _, fs in os.walk(w) for f in fs] if os.path.isdir(w) else [w]
+
+
+def copy_in(name, src):
+    """A new folder in RUN with src in it, and for codex its helpers beside it (codex-*.exe): nothing else a program there
+    could load from its own folder."""
+    d = tempfile.mkdtemp(prefix=name + '-', dir=RUN).replace('\\', '/')
+    base = os.path.dirname(src)
+    for f in [os.path.basename(src)] + [f for f in os.listdir(base) if re.fullmatch(re.escape(name) + r'-[\w.-]+\.exe', f, re.I)]:
+        shutil.copyfile(base + '/' + f, d + '/' + f)
+    return d + '/' + os.path.basename(src)
+
+
+ASINVOKER = (b'\n <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">\n  <security>\n   <requestedPrivileges>\n'
+             b'    <requestedExecutionLevel level="asInvoker" uiAccess="false"/>\n   </requestedPrivileges>\n  </security>\n </trustInfo>\n')
+
+
+def copy_xdk(x):
+    """A new folder in RUN with the XDK's compiler (CL_FILES, from bin/win32) and headers (include/xbox). cl.exe's manifest
+    there asks to run as invoker, as the C++ repo's tools/xdk_asinvoker.py makes it, so match.py changes nothing in it."""
+    d = tempfile.mkdtemp(prefix='xdk-', dir=RUN).replace('\\', '/')
+    for f in CL_FILES:
+        if os.path.isfile(x + '/bin/win32/' + f):
+            os.makedirs(os.path.dirname(d + '/bin/win32/' + f), exist_ok=True)
+            shutil.copyfile(x + '/bin/win32/' + f, d + '/bin/win32/' + f)
+    shutil.copytree(x + '/include/xbox', d + '/include/xbox')
+    m = d + '/bin/win32/cl.exe.manifest'
+    if os.path.isfile(m) and b'requestedExecutionLevel' not in (b := open(m, 'rb').read()) and b'</assembly>' in b:
+        i = b.rindex(b'</assembly>')
+        open(m, 'wb').write(b[:i] + ASINVOKER.replace(b'\n', b'\r\n' if b'\r\n' in b else b'\n') + b[i:])
+    return d
+
+
+def wheres(p):
+    """What the record p runs, each as its hash check covers it: a program where it's installed (its file), a copy (its
+    whole folder: a file added there counts too), the compiler's copy (its folder)."""
+    return [os.path.dirname(e) if n in COPY else e for n, e in p['exe'].items() if e] + ([p['cl']] if p['cl'] else [])
+
+
+def unlike(p, w, seen=None):
+    """The files at w (one of wheres) whose hash isn't the one p has for it: changed, gone, or added to a copy since."""
+    fs = set(files(w)) | {f for f in p['sha'] if f == w or f.startswith(w + '/')}
+    return sorted(f for f in fs if sha(f, seen) != p['sha'].get(f))
+
+
+def pin(names=EXES + COPY, cl=True, fresh=True, s=None):
+    """Record where each named program is (find), copying those of COPY (copy_in), and with cl a copy of the XDK's compiler
+    and headers (copy_xdk), with the hash of every file: all of it on the settings page's OK (fresh), else (first use)
+    only what's asked, keeping the rest as it was. Returns the record; PATH is safe_path of it from then on."""
+    with locked(PINS):   # (two fleet processes at first use: each sees what the other recorded)
+        try:
+            old = pins()
+        except RuntimeError:   # can't be read: only an OK writes it anew
+            if not fresh:
+                raise
+            old = {'exe': {}, 'src': {}, 'sha': {}, 'xdk': '', 'cl': ''}
+        p = {'exe': {}, 'src': {}, 'sha': {}, 'xdk': '', 'cl': ''} if fresh else json.loads(json.dumps(old))
+        os.makedirs(RUN, exist_ok=True)
+        made = []   # what this found or copied now: hashed now; the rest keeps the hashes it had
+        for n in names:
+            src = find(n)
+            p['exe'][n], p['src'][n] = copy_in(n, src) if src and n in COPY else src, src
+            made += [os.path.dirname(p['exe'][n]) if n in COPY else src] if src else []
+        if cl and os.path.isfile(xdk(s) + '/bin/win32/cl.exe'):
+            p['xdk'], p['cl'] = xdk(s), copy_xdk(xdk(s))
+            made.append(p['cl'])
+        live = [w for w in wheres(p) if w not in made]
+        p['sha'] = {f: h for f, h in p['sha'].items() if any(f == w or f.startswith(w + '/') for w in live)}
+        p['sha'].update({f: sha(f) for w in made for f in files(w)})
+        write(PINS, p)
+        os.environ['PATH'] = safe_path(p)
+        keep = {os.path.normcase(w) for q in (p, old) for w in wheres(q)}   # (the copies just replaced go next time: one may run now)
+        for e in os.scandir(RUN):
+            if os.path.normcase(e.path) not in keep:
+                shutil.rmtree(e.path, ignore_errors=True)
+        return p
 
 
 def exe(name):
-    """name's full path as recorded (pin), once its file still has the hash it had then; else it isn't run."""
+    """name's full path as recorded (pin): the program, or its copy, once its files (all of the copy's folder) have the
+    hashes they had then; else it isn't run."""
     p = pins()
-    if not p['exe'].get(name) or p['exe'][name] not in p['sha']:
-        p = pin([name], [], fresh=False)
+    if not p['exe'].get(name):
+        p = pin([name], cl=False, fresh=False)
     path = p['exe'][name]
     if not path:
         raise RuntimeError('%s: not found on PATH' % name)
-    if sha(path) != p['sha'][path]:
+    if bad := unlike(p, os.path.dirname(path) if name in COPY else path):
         raise RuntimeError("%s (%s) changed since you OK'd it, so the fleet won't run it: if you updated it yourself, press "
-                           "OK at the top of this PC's settings page" % (name, path))
+                           "OK at the top of this PC's settings page" % (name, ', '.join(bad)))
     return path
 
 
 def argv(cmd):
-    """cmd with a program of EXES named by its checked full path (exe)."""
-    return [exe(cmd[0]), *cmd[1:]] if cmd and cmd[0] in EXES else list(cmd)
+    """cmd with a program of EXES or COPY named by its checked full path (exe)."""
+    return [exe(cmd[0]), *cmd[1:]] if cmd and cmd[0] in EXES + COPY else list(cmd)
+
+
+def safe_path(p=None):
+    """PATH for this and all it starts: the folders of the programs it runs (their copies' for COPY), then Windows' own."""
+    if p is None:
+        try:
+            p = pins()
+        except RuntimeError:
+            p = {'exe': {}}
+    return os.pathsep.join(dict.fromkeys([os.path.dirname(e).replace('/', '\\') for e in p['exe'].values() if e] + SYS_PATH))
+
+
+os.environ['PATH'] = safe_path()   # (as this loads, before it runs anything)
+
+
+def tool_env():
+    """nextbatch.py's environment: it runs git and gh by name, so they're checked first (exe), and PATH is safe_path."""
+    exe('git'), exe('gh')
+    return dict(os.environ, PATH=safe_path())
 
 
 def compiler_changed(s=None):
-    """'' when each of the XDK compiler's files has the hash it had when first used or OK'd, else why not to compile."""
-    files, p = cl_files(s), pins()
-    if new := [f for f in files if f not in p['sha']]:
-        p = pin([], new, fresh=False)
-    bad = [f for f in files if sha(f) != p['sha'][f]]
-    return ("the XDK compiler's %s changed since you OK'd it: if you changed it yourself, press OK at the top of this PC's "
-            "settings page" % ', '.join(os.path.basename(f) for f in bad)) if bad else ''
+    """'' when the copy of the XDK's compiler and headers that compiles run (copy_xdk) is as it was made, else why not to
+    compile. It's made from the XDK in Settings at your OK, or at first use, or when Settings names another XDK."""
+    try:
+        p, x = pins(), xdk(s)
+        if p['xdk'] != x or not p['cl']:
+            if not os.path.isfile(x + '/bin/win32/cl.exe'):
+                return 'the XDK folder in Settings has no bin/win32/cl.exe'
+            p = pin([], cl=True, fresh=False, s=s)
+    except RuntimeError as e:
+        return str(e)
+    bad = unlike(p, p['cl'])
+    return ("the copy of the XDK compiler the fleet runs (%s) changed since it was made: %s. If you didn't change it, find out "
+            "who did; to copy it again, press OK at the top of this PC's settings page" % (
+                p['cl'], ', '.join(f[len(p['cl']) + 1:] for f in bad))) if bad else ''
 
 
 def changed():
-    """[(path, why)]: each recorded program or compiler file whose hash isn't what you OK'd."""
-    return [(f, ["(changed since you OK'd it)" if os.path.exists(f) else "(gone since you OK'd it)"]) for f, h in pins()['sha'].items() if sha(f) != h]
+    """[(path, why)]: each file of what the fleet runs (wheres) whose hash isn't as you OK'd it: changed, gone, or added to
+    a copy. For the settings page, so a hash is reused while a file's size and times stay the same (SEEN)."""
+    try:
+        p = pins()
+    except RuntimeError:
+        return [(PINS, ["(can't be read: OK records the programs again)"])]
+    return [(f, ["(gone since you OK'd it)" if not os.path.exists(f) else "(added since you OK'd it)" if f not in p['sha']
+                 else "(changed since you OK'd it)"]) for w in wheres(p) for f in unlike(p, w, SEEN)]
+
+
+def gh_login():
+    """start.cmd: gh, found and checked (exe), signed in to GitHub, or its sign-in run now; 1 when it can't be."""
+    try:
+        exe('git')   # (gh's sign-in sets git up to use it, when git is there)
+    except RuntimeError:
+        pass
+    try:
+        g = exe('gh')
+    except RuntimeError as e:
+        print(e if 'changed' in str(e) else 'Install the GitHub CLI first: winget install GitHub.cli  then run this again.')
+        return 1
+    if subprocess.run([g, 'auth', 'status'], capture_output=True).returncode == 0:
+        return 0
+    print('Sign in to GitHub:')
+    if subprocess.run([g, 'auth', 'login', '--web', '--git-protocol', 'https', '--hostname', 'github.com']).returncode:
+        print('gh could not sign in')
+        return 1
+    return 0
 
 
 # ---- setup ---------------------------------------------------------------------------------------------------------
@@ -472,7 +690,6 @@ def setup_repos(say=print):
         say("the C++ repo's tools/ changed since you OK'd it: OK it on this PC's settings page, then Set up repos again")
     elif os.path.exists(xdk(s) + '/bin/win32/cl.exe'):   # SETUP.md: once per XDK copy, stops a kernel memory leak on Windows 11
         subprocess.run([PY, '-I', WT + '/tools/xdk_asinvoker.py', xdk(s) + '/bin/win32/cl.exe'], capture_output=True, creationflags=NOWIN)
-        p = pins(); p['sha'].update({f: sha(f) for f in cl_files(s)}); write(PINS, p)   # (it may change cl.exe.manifest: as it is now, OK'd)
     say('repos ready')
 
 
@@ -618,9 +835,9 @@ ACL_OK = STATE + '/acl_ok.json'   # you OK'd running the fleet from a folder oth
 def programs():
     """Each program the fleet starts by name (uv, git, gh, claude, codex, opencode) where Windows finds it, with every PATH
     folder searched before it: whoever can write one of those can put a program of their own in its place."""
-    dirs, out = [d for d in os.environ.get('PATH', '').split(os.pathsep) if d], []
+    dirs, out = [d for d in FIND_PATH.split(os.pathsep) if d], []   # (where your OK finds them: find)
     key = lambda p: os.path.normcase(os.path.abspath(p))
-    for p in [shutil.which(n) for n in ('uv', 'git', 'gh', 'claude', 'codex', 'powershell', 'taskkill')] + [opencode_exe()]:
+    for p in [find(n) for n in EXES + COPY]:
         if p and os.path.exists(p):
             k = next((i for i, d in enumerate(dirs) if key(d) == key(os.path.dirname(p))), 0)
             out += dirs[:k] + [os.path.dirname(p), p]
@@ -639,7 +856,7 @@ def guarded():
         glob.glob(x + '/bin/win32/*.exe') + glob.glob(x + '/bin/win32/*.dll')) if x else []
     py += [s['image']] if s.get('image') else []
     py += [LITELLM_VENV + d for d in ('', '/Scripts', '/Scripts/litellm.exe', '/Scripts/python.exe', '/Lib/site-packages')] + programs()
-    return [HERE, HERE + '/portal', KEYS_FILE, SETTINGS_FILE, STATE] + [STATE + '/' + f for f in (
+    return [HERE, HERE + '/portal', KEYS_FILE, SETTINGS_FILE, STATE, RUN] + [STATE + '/' + f for f in (
         'map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json', 'acl_ok.json')] + [
         d + s for d in (WT, RN) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')] + sorted(
         p.replace('\\', '/') for g in ('*.py', '*.cmd', 'requirements.txt', 'portal/*', 'state/*/litellm.yaml') for p in glob.glob(HERE + '/' + g)) + [
@@ -775,11 +992,11 @@ def check():
         add('Python packages', True, sys.version.split()[0])
     except ImportError:
         add('Python packages', False, '', 'run start.cmd again (it installs requirements.txt)')
-    add('git', shutil.which('git'), '', 'install Git for Windows')
+    add('git', find('git'), '', 'install Git for Windows')
     try:
         add('GitHub sign-in (gh)', True, me())
     except Exception as e:
-        add('GitHub sign-in (gh)', False, '', str(e) if shutil.which('gh') else 'install the GitHub CLI, then gh auth login')
+        add('GitHub sign-in (gh)', False, '', str(e) if find('gh') else 'install the GitHub CLI, then gh auth login')
     try:
         ok, fix = all(os.path.exists(d + '/.git') and 'gh auth' in subprocess.run([exe('git'), 'config', '--get-all', 'credential.helper'],
                       cwd=d, capture_output=True, text=True, creationflags=NOWIN).stdout for d in (WT, RN)), 'press "Set up repos"'
@@ -802,19 +1019,14 @@ def check():
             add('Key for %s' % w, False, '', 'add an API key for %s' % i['agent'])
     conns = {i['connect'] for i in ws.values()}
     if 'litellm' in conns:
-        add('uv (installs LiteLLM)', shutil.which('uv'), '', 'install uv: winget install astral-sh.uv')
+        add('uv (installs LiteLLM)', find('uv'), '', 'install uv: winget install astral-sh.uv')
     if 'claude-cli' in conns:
-        add('claude CLI', shutil.which('claude'), '', 'install Claude Code and sign in')
+        add('claude CLI', find('claude'), '', 'install Claude Code and sign in')
     if 'codex-cli' in conns:
-        add('codex CLI', shutil.which('codex'), '', 'install Codex and sign in: codex login')
+        add('codex CLI', find('codex'), '', 'install Codex and sign in: codex login')
     if 'opencode-cli' in conns:
-        add('OpenCode CLI', os.path.exists(opencode_exe()), opencode_exe(), 'install the OpenCode app (opencode.ai/download)')
+        add('OpenCode CLI', find('opencode'), find('opencode'), 'install the OpenCode app (opencode.ai/download)')
     return out
-
-
-def opencode_exe():
-    """opencode on PATH, else the CLI the OpenCode desktop app ships."""
-    return shutil.which('opencode') or os.path.expandvars(r'%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe')
 
 
 def test_compile(s, ready):
@@ -843,6 +1055,40 @@ def smoke(s):
     return ok, '%s EXACT' % a if ok else (r.stdout + r.stderr).strip()[-300:]
 
 
+def force(f, p, e):
+    """shutil.rmtree's onexc: a read-only file (git's objects) made writable and taken too; one still in use stays."""
+    try:
+        os.chmod(p, 0o700)
+        f(p)
+    except OSError:
+        pass
+
+
+@contextlib.contextmanager
+def scratch():
+    """For the self-tests: every temp file and folder they make, and what they start makes, goes in one folder that's
+    deleted after (with git's read-only objects: force)."""
+    global PINS, RUN
+    d = tempfile.mkdtemp(prefix='lsc4-selftest-')
+    keep = tempfile.tempdir, {k: os.environ.get(k) for k in ('TMP', 'TEMP')}, PINS, RUN
+    tempfile.tempdir = os.environ['TMP'] = os.environ['TEMP'] = d
+    PINS, RUN = d + '/pins.json', d.replace('\\', '/') + '/run'   # (and never this PC's own record and copies)
+    try:
+        yield d
+    finally:
+        tempfile.tempdir, PINS, RUN = keep[0], keep[2], keep[3]
+        for k, v in keep[1].items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(d, onexc=force)
+
+
+BASE_PY = getattr(sys, '_base_executable', sys.executable)   # the self-tests' Python itself: a venv's python.exe is a
+# launcher that, ended, ends all under it, so a test of ending a tree would pass with no tree ending done
+
+
 def selftest_r10():
     """Round 10: programs by checked full path, never from the working folder; a compile's whole process tree ends at its
     limit; folders above a guarded one and its owner count; a place on this PC is found in any spelling."""
@@ -853,16 +1099,17 @@ def selftest_r10():
                         'print(os.environ.get("NoDefaultCurrentDirectoryInExePath"))' % HERE],
                        env=env, cwd=tempfile.gettempdir(), capture_output=True, text=True)
     assert r.stdout.strip() == '1', r.stderr[-300:]   # importing config sets it, whatever started the app
-    d, cwd, kp = tempfile.mkdtemp(), os.getcwd(), os.environ['PATH']
+    global FIND_PATH
+    d, cwd, kp = tempfile.mkdtemp(), os.getcwd(), FIND_PATH
     shutil.copyfile(sys.executable, d + '/lsc4probe.exe')
     os.chdir(d)
     try:   # the review's case: a program in the working folder, not on PATH, is never found
-        assert shutil.which('lsc4probe') is None
+        assert shutil.which('lsc4probe') is None and find('lsc4probe') == ''
         try:
             exe('lsc4probe'); assert False
         except RuntimeError as e:
             assert 'not found on PATH' in str(e)
-        os.environ['PATH'] = d + os.pathsep + kp
+        FIND_PATH = d + os.pathsep + kp
         p = exe('lsc4probe')   # found on PATH: recorded with its hash at first use
         assert os.path.normcase(p) == os.path.normcase(d.replace('\\', '/') + '/lsc4probe.exe') and argv(['lsc4probe', 'x']) == ['lsc4probe', 'x']
         open(d + '/lsc4probe.exe', 'ab').write(b'changed')   # someone changed it: not run, and the settings page lists it
@@ -871,18 +1118,18 @@ def selftest_r10():
         except RuntimeError as e:
             assert "changed since you OK'd it" in str(e)
         assert changed() == [(p, ["(changed since you OK'd it)"])]
-        pin(names=('lsc4probe',), files=[])   # the settings page's OK: as it is now
+        pin(('lsc4probe',), cl=False)   # the settings page's OK: as it is now
         assert exe('lsc4probe') == p and changed() == []
         open(d + '/lsc4probe.exe', 'ab').write(b'again')
         assert (p, ["(changed since you OK'd it)"]) in acl_open()   # what the settings page lists, with its OK
-        pin(names=('lsc4probe',), files=[])
+        pin(('lsc4probe',), cl=False)
         assert argv(['git', '-C', 'x'])[0] == exe('git') and os.path.isabs(exe('git'))
     finally:
-        os.chdir(cwd); os.environ['PATH'] = kp; shutil.rmtree(d)
+        os.chdir(cwd); FIND_PATH = kp; shutil.rmtree(d)
     # the review's timeout case: past the limit the whole tree goes (cl.exe under match.py), not only the first process
     d = tempfile.mkdtemp().replace('\\', '/')
     t = time.time()
-    r = run_tree([sys.executable, '-c', 'import subprocess, sys; subprocess.run([sys.executable, "-c", "import os, time; '
+    r = run_tree([BASE_PY, '-c', 'import subprocess, sys; subprocess.run([sys.executable, "-c", "import os, time; '
                   'open(%r, \'w\').write(str(os.getpid())); time.sleep(60)"])' % (d + '/pid')], 3)
     pid = int(open(d + '/pid').read())
     import ctypes
@@ -918,11 +1165,165 @@ def selftest_r10():
         shutil.rmtree(os.path.dirname(f))
 
 
+def selftest_r11():
+    """Round 11: a PATH folder another account may swap never supplies what runs; uv and the AI apps, and the XDK's
+    compiler and headers, run from copies with nothing beside them; the record of them fails closed; a compile's tree
+    ends even when taskkill can't run; the self-tests leave nothing in the temp folder."""
+    global FIND_PATH, exe, job_of
+    import socket, threading
+    kp, ke = FIND_PATH, exe
+    # the review's PATH case: whatever started it, once config loads a program named without a folder comes only from
+    # Windows' folders and those of the programs OK'd: never a folder put first on PATH (Downloads\OpenSSH-Win64 here)
+    host = WINDIR + '\\System32\\hostname.exe'   # (a program that runs from any folder, and says this PC's name)
+    fake = tempfile.mkdtemp()
+    shutil.copyfile(host, fake + '/git.exe')   # a "git" that prints this PC's name
+    env = {k: v for k, v in os.environ.items() if k not in ('LSC4_FIND_PATH', 'PATH')}
+    env['PATH'] = fake + os.pathsep + FIND_PATH
+    r = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, %r); import config, os, subprocess\n'
+                        'print(%r in os.environ["PATH"], os.environ["LSC4_FIND_PATH"].split(os.pathsep)[0] == %r)\n'
+                        'try:\n print(subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip())\n'
+                        'except FileNotFoundError:\n print("no git")' % (HERE, fake, fake)], env=env, cwd=tempfile.gettempdir(),
+                       capture_output=True, text=True)
+    assert r.stdout.split('\n')[0] == 'False True' and socket.gethostname() not in r.stdout, (r.stdout, r.stderr[-300:])
+    # start.cmd: Windows' folders only, before it runs anything by name; your PATH kept apart for config.py
+    lines = [l.strip() for l in open(HERE + '/start.cmd', encoding='utf-8').read().splitlines() if l.strip() and not l.strip().startswith('rem ')]
+    at = next(i for i, l in enumerate(lines) if l.startswith('set "PATH=%SystemRoot%\\System32;'))
+    assert all(re.fullmatch(r'@echo off|cd /d "%~dp0"|set NoDefaultCurrentDirectoryInExePath=1|if not defined LSC4_FIND_PATH set "LSC4_FIND_PATH=%PATH%"', l)
+               for l in lines[:at]), lines[:at]
+    assert not [l for l in lines[at:] if re.match(r'\(?\s*(py|python|gh|git|where|uv)\b', l)], lines
+    # the review's DLL case: uv (each of COPY) runs from a copy of its own, made at first use or OK: a DLL put beside it
+    # where it's installed isn't there, and a file added to the copy, or a change in it, stops it
+    src = tempfile.mkdtemp().replace('\\', '/')
+    for f in ('uv.exe', 'uv-helper.exe', 'uvx.exe'):
+        shutil.copyfile(host, src + '/' + f)
+    open(src + '/userenv.dll', 'wb').write(b'MZ planted')
+    FIND_PATH = src + os.pathsep + kp
+    try:
+        p = exe('uv')
+        assert p.startswith(RUN + '/uv-') and sorted(f.lower() for f in os.listdir(os.path.dirname(p))) == ['uv-helper.exe', 'uv.exe'], p
+        assert subprocess.run([p], capture_output=True, text=True).stdout.strip() == socket.gethostname()   # it runs from there
+        assert os.path.dirname(p).replace('/', '\\') in os.environ['PATH'].split(os.pathsep) and src.replace('/', '\\') not in os.environ['PATH']
+        open(src + '/uv.exe', 'ab').write(b'new')   # an update where it's installed: the copy runs till your OK
+        assert exe('uv') == p
+        open(os.path.dirname(p) + '/userenv.dll', 'wb').write(b'MZ planted')
+        try:
+            exe('uv'); assert False
+        except RuntimeError as e:
+            assert "changed since you OK'd it" in str(e) and 'userenv.dll' in str(e)
+        assert (os.path.dirname(p) + '/userenv.dll', ["(added since you OK'd it)"]) in changed()
+        p2 = pin(('uv',), cl=False)['exe']['uv']   # the OK: a new copy, of the uv installed now
+        assert p2 != p and exe('uv') == p2 and open(p2, 'rb').read().endswith(b'new') and changed() == []
+        os.remove(os.path.dirname(p2) + '/uv-helper.exe')   # a file gone from a copy counts too
+        try:
+            exe('uv'); assert False
+        except RuntimeError as e:
+            assert 'uv-helper.exe' in str(e)
+        assert changed() == [(os.path.dirname(p2) + '/uv-helper.exe', ["(gone since you OK'd it)"])], changed()
+        pin(('uv',), cl=False)
+        assert not os.path.exists(os.path.dirname(p)) and os.path.exists(os.path.dirname(p2))   # (the one before last: gone)
+        # two fleet processes at first use: each sees what the other recorded (locked)
+        for n in ('lsc4a', 'lsc4b'):
+            shutil.copyfile(sys.executable, src + '/%s.exe' % n)
+        ts = [threading.Thread(target=exe, args=(n,)) for n in ('lsc4a', 'lsc4b')]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        assert {'lsc4a', 'lsc4b', 'uv'} <= set(pins()['exe']), pins()['exe']
+        assert exe('lsc4a').lower().endswith('lsc4a.exe') and exe('lsc4b').lower().endswith('lsc4b.exe')   # each kept the other's hash too
+    finally:
+        FIND_PATH = kp
+    # the review's XDK case: compiles run a copy of the compiler (its files only: a DLL beside cl.exe in the XDK isn't
+    # copied) and headers, checked right before each compile; its manifest asks to run as invoker (match.py changes nothing)
+    x = tempfile.mkdtemp().replace('\\', '/')
+    os.makedirs(x + '/bin/win32/1033'); os.makedirs(x + '/include/xbox/sub')
+    for f in ('cl.exe', 'c1xx.dll', 'c2.dll', 'VERSION.dll', '1033/clui.dll'):
+        open(x + '/bin/win32/' + f, 'wb').write(b'MZ ' + f.encode())
+    open(x + '/bin/win32/cl.exe.manifest', 'wb').write(b'<assembly>\r\n</assembly>\r\n')
+    open(x + '/include/xbox/xtl.h', 'w').write('int x;'); open(x + '/include/xbox/sub/a.h', 'w').write('int a;')
+    s = {'xdk': x, 'image': 'C:/img.bin'}
+    assert compiler_changed(s) == ''   # first use: copied now
+    c = pins()['cl']
+    assert c.startswith(RUN + '/xdk-') and pins()['xdk'] == x
+    assert sorted(files(c)) == sorted(c + f for f in ('/bin/win32/cl.exe', '/bin/win32/c1xx.dll', '/bin/win32/c2.dll', '/bin/win32/1033/clui.dll',
+                                                      '/bin/win32/cl.exe.manifest', '/include/xbox/xtl.h', '/include/xbox/sub/a.h'))
+    assert b'level="asInvoker"' in open(c + '/bin/win32/cl.exe.manifest', 'rb').read() and b'\r\n </trustInfo>\r\n</assembly>' in open(c + '/bin/win32/cl.exe.manifest', 'rb').read()
+    ce = compile_env(s)
+    assert (ce['XBOX_CL'], ce['INCLUDE'], ce['PATH']) == (c + '/bin/win32/cl.exe', c + '/include/xbox', safe_path())
+    kpath, called = os.environ['PATH'], []   # match.py and nextbatch.py get the safe PATH whatever this process has; git and gh are checked first
+    try:
+        os.environ['PATH'], exe = 'C:\\elsewhere', lambda n: called.append(n)
+        assert compile_env(s)['PATH'] == safe_path() == tool_env()['PATH'] and called == ['git', 'gh'], called
+    finally:
+        os.environ['PATH'], exe = kpath, ke
+    open(c + '/bin/win32/VERSION.dll', 'wb').write(b'MZ')   # added to the copy, or a file of it changed: no compile
+    assert 'VERSION.dll' in compiler_changed(s) and 'changed since it was made' in compiler_changed(s)
+    os.remove(c + '/bin/win32/VERSION.dll'); open(c + '/include/xbox/sub/a.h', 'a').write(' ')
+    assert 'include/xbox/sub/a.h' in compiler_changed(s)
+    x2 = tempfile.mkdtemp().replace('\\', '/') + '/XDK'
+    shutil.copytree(x, x2)   # Settings names another XDK: a copy of that one
+    assert compiler_changed(dict(s, xdk=x2)) == '' and pins()['xdk'] == x2 and pins()['cl'] != c
+    assert compiler_changed({'xdk': x + '/nope', 'image': ''}) == 'the XDK folder in Settings has no bin/win32/cl.exe'
+    # the review's fail-open case: a record that can't be read stops what asks, until the OK writes it anew
+    open(PINS, 'w').write('{"exe": [1')
+    try:
+        exe('git'); assert False
+    except RuntimeError as e:
+        assert "can't be read" in str(e)
+    assert "can't be read" in compiler_changed(s) and changed() == [(PINS, ["(can't be read: OK records the programs again)"])]
+    assert safe_path() == os.pathsep.join(SYS_PATH)
+    try:
+        pin(('git',), cl=False, fresh=False); assert False
+    except RuntimeError as e:
+        assert "can't be read" in str(e)
+    pin(('git',), cl=False)   # the OK
+    assert os.path.isabs(exe('git'))
+    os.remove(PINS)   # no record yet: first use
+    assert os.path.isabs(exe('git'))
+    # two writers at once: each through a temp file of its own, so the file is always whole, and none is left
+    w = tempfile.mkdtemp() + '/w.json'
+    errs = []
+    def writes(n):
+        for i in range(60):
+            try:
+                write(w, {'n': n, 'i': i, 'pad': 'x' * 5000})
+            except OSError as e:
+                errs.append(e)
+    ts = [threading.Thread(target=writes, args=(n,)) for n in range(3)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert not errs and json.load(open(w))['i'] == 59 and os.listdir(os.path.dirname(w)) == ['w.json'], (errs[:2], os.listdir(os.path.dirname(w)))
+    # the review's taskkill case: when it can't run (changed since you OK'd it), the compile's tree still ends (its job);
+    # and with no job (Windows wouldn't make one), taskkill ends it
+    import ctypes
+    kj = job_of
+    for broken in ('taskkill', 'job'):
+        d = tempfile.mkdtemp().replace('\\', '/')
+        if broken == 'taskkill':
+            exe = lambda n: (_ for _ in ()).throw(RuntimeError("taskkill changed since you OK'd it"))
+        else:
+            job_of = lambda p: None
+        try:
+            t = time.time()
+            r = run_tree([BASE_PY, '-c', 'import subprocess, sys; subprocess.run([sys.executable, "-c", "import os, time; '
+                          'open(%r, \'w\').write(str(os.getpid())); time.sleep(60)"])' % (d + '/pid')], 3)
+        finally:
+            exe, job_of = ke, kj
+        h = ctypes.WinDLL('kernel32').OpenProcess(0x1000, False, int(open(d + '/pid').read()))
+        code = ctypes.c_ulong()
+        alive = h and ctypes.WinDLL('kernel32').GetExitCodeProcess(h, ctypes.byref(code)) and code.value == 259
+        assert time.time() - t < 30 and 'stopped after 3 s' in r.stderr and not alive, (broken, r.stderr, alive)
+    # the self-tests' own temp folders: all in one (scratch), gone after, git's read-only files too
+    kp = PINS
+    with scratch() as d:
+        assert tempfile.gettempdir() == d and os.environ['TMP'] == d and tempfile.mkdtemp().startswith(d) and PINS == d + '/pins.json'
+        assert RUN.startswith(d.replace('\\', '/'))
+        open(d + '/ro', 'w').close(); os.chmod(d + '/ro', 0o400)
+    assert not os.path.exists(d) and tempfile.gettempdir() != d and os.environ['TMP'] != d and PINS == kp
+
+
 def selftest():
     import tempfile
-    global SETTINGS_FILE, KEYS_FILE, STATE, PINS
-    PINS = tempfile.mkdtemp() + '/pins.json'   # (never this PC's own)
+    global SETTINGS_FILE, KEYS_FILE, STATE, PINS, RUN
+    PINS, RUN = tempfile.mkdtemp() + '/pins.json', tempfile.mkdtemp().replace('\\', '/') + '/run'   # (never this PC's own)
     selftest_r10()
+    selftest_r11()
     global tools_held, smoke, flags_held   # the review's case: Check setup's test compile never runs held tools
     kh, ks, kf = tools_held, smoke, flags_held
     smoke, flags_held = (lambda s: (_ for _ in ()).throw(AssertionError('ran held tools'))), (lambda wt: '')
@@ -951,23 +1352,24 @@ def selftest():
         assert all(p in g for p in (SETTINGS_FILE, STATE, STATE + '/tools_seen.json', STATE + '/map_pc.json', WT + '/tools', RN + '/.git/hooks', PY))
         # the review's case: the XDK's compiler and headers, the image, LiteLLM, and each program the fleet starts from PATH
         # with the PATH folders searched before it (whoever can write one can put a program of theirs there)
-        x, kl, kp = tempfile.mkdtemp().replace('\\', '/'), globals()['load'], os.environ['PATH']
+        global FIND_PATH   # (the PATH it started with: where your OK finds them)
+        x, kl, kp = tempfile.mkdtemp().replace('\\', '/'), globals()['load'], FIND_PATH
         for f in ('bin/win32/cl.exe', 'bin/win32/c1xx.dll', 'include/xbox/xtl.h', 'p1/image.bin', 'p2/uv.exe', 'p3/gh.exe'):
             os.makedirs(os.path.dirname(x + '/' + f), exist_ok=True); open(x + '/' + f, 'w').close()
         globals()['load'] = lambda: dict(kl(), xdk=x + '\\', image=x + '/p1/image.bin')
-        os.environ['PATH'] = os.pathsep.join(x + p for p in ('/p1', '/p2', '/p0', '/p3'))
+        FIND_PATH = os.pathsep.join(x + p for p in ('/p1', '/p2', '/p0', '/p3'))
         try:
             g = [p.lower() for p in guarded()]   # (which() names it uv.EXE, as PATHEXT has it)
             assert all((x + f).lower() in g for f in ('', '/bin/win32', '/bin/win32/cl.exe', '/bin/win32/c1xx.dll', '/include/xbox', '/p1/image.bin',
                                              '/p1', '/p2', '/p2/uv.exe', '/p0', '/p3', '/p3/gh.exe')), g
             assert (LITELLM_VENV + '/Scripts/litellm.exe').lower() in g and '/bin/win32' not in g
-            os.environ['PATH'] = os.pathsep.join(x + p for p in ('/p2', '/p1'))   # after the last program found: not checked
+            FIND_PATH = os.pathsep.join(x + p for p in ('/p2', '/p1'))   # after the last program found: not checked
             g = [p.lower() for p in guarded()]
             assert (x + '/p1').lower() not in g and (x + '/p2/uv.exe').lower() in g
             globals()['load'] = lambda: dict(kl(), xdk='', image='')
             assert not any(p.endswith(('/bin/win32', '/include/xbox')) for p in guarded())   # no XDK set: nothing from a drive's root
         finally:
-            globals()['load'], os.environ['PATH'] = kl, kp
+            globals()['load'], FIND_PATH = kl, kp
             shutil.rmtree(x)
         me = my_sid()
         assert me.startswith('S-1-5-21-')
@@ -1015,7 +1417,7 @@ def selftest():
         try:
             assert smoke(s0) == (False, "the XDK compiler's c2.dll changed") and not os.path.exists(wt + '/argv.json')
         finally:
-            globals()['compiler_changed'] = kc
+            globals()['compiler_changed'] = lambda s=None: ''   # (no XDK here: the rest runs as if its copy were checked)
         assert smoke(s0) == (True, '82000010 EXACT') and json.load(open(wt + '/argv.json')) == [[wt + '/src/82000010.cpp'], HERE.replace('/', os.sep)]
         os.remove(wt + '/argv.json')
         open(wt + '/matches.csv', 'wb').write(b'address,symbol,flags,"n\n82000010,b,/X_UNCHECKED /O2"\n82000000,a,/O2\n')
@@ -1023,6 +1425,7 @@ def selftest():
         open(wt + '/matches.csv', 'w').write('address,symbol,flags\n82000000,a,/Od\n')
         assert smoke(s0)[0] is False and not os.path.exists(wt + '/argv.json')
     finally:
+        globals()['compiler_changed'] = kc
         globals()['WT'] = kw
     # the review's mention case: what a model or the map chose goes into GitHub text inert
     assert plain('fixes #1 and closes #2, see https://evil.example/x cc @octocat') == 'fixes 1 and closes 2, see link cc octocat'
@@ -1130,7 +1533,10 @@ def selftest():
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--selftest']:
-        selftest()
+        with scratch():
+            selftest()
+    elif sys.argv[1:] == ['--gh-login']:   # start.cmd
+        sys.exit(gh_login())
     elif sys.argv[1:] == ['--setup']:
         setup_repos()
     else:

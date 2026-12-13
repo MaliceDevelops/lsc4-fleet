@@ -23,7 +23,6 @@ REPOS = {'cpp': config.load()['cpp_repo'], 'rust': config.load()['rust_repo']}
 FEED = 'https://api.github.com/repos/PVCPC/lsc4-lb-5280d8db0d/contents/feed.json?ref=live'
 # One Codex home per ChatGPT account. The desktop app and the CLI share ~/.codex; a second account signs in with
 CODEX_HOMES = {'Codex': HOME + '/.codex'}
-CODEX_EXE = shutil.which('codex') or 'codex'
 CLAUDE_HOMES = {'Claude': (HOME + '/.claude', HOME + '/.claude.json')}
 # Claude Code keeps a folder's sessions under projects/<the folder's path, every other character a dash>: this folder's
 CLAUDE_PROJECT = '/projects/' + re.sub(r'[^A-Za-z0-9]', '-', config.HERE)
@@ -546,8 +545,7 @@ def near_misses():
 
 def codex_limits(home):
     """Live limits for the account signed in at home, from `codex app-server` (JSON-RPC account/rateLimits/read)."""
-    exe = CODEX_EXE if os.path.exists(CODEX_EXE) else 'codex.cmd'
-    p = subprocess.Popen([exe, 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    p = subprocess.Popen([config.exe('codex'), 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          text=True, encoding='utf-8', env=dict(os.environ, CODEX_HOME=home), creationflags=NOWIN)
     timer = threading.Timer(30, p.kill)
     timer.start()
@@ -869,7 +867,7 @@ def dry_run(name, say):
         config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)
         r = subprocess.run([config.PY, '-I', config.RN + '/tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model=' + i['model'],
                             '--dry-run'], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                           timeout=1200, creationflags=NOWIN)
+                           timeout=1200, creationflags=NOWIN, env=config.tool_env())   # (gh and git by name: see fleet.claim_rows)
     for l in (r.stdout + r.stderr).strip().splitlines()[-40:]:
         say(l)
     return r.returncode == 0
@@ -983,8 +981,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 map_wait(str(body.get('agent')), body.get('ok') is True, body.get('seen'))
                 return self.send_json(settings_view())
             if path == '/api/acl-ok':   # this page's OK, once, to start from a folder others can change; the map can't send this
-                config.pin()   # (and for each program and compiler file as it is now: their hashes are checked before each run)
-                config.write(config.ACL_OK, {'at': int(time.time()), 'open': config.acl_open()})
+                seen = body.get('seen')   # the list as the page showed it: one that changed since is refused, not OK'd
+                if json.loads(json.dumps(config.acl_open())) != seen:
+                    raise ValueError('the list changed since this page showed it: look at it again')
+                config.pin()   # (and each program, the copies it runs and the compiler's copy as they are now: checked before each run)
+                config.write(config.ACL_OK, {'at': int(time.time()), 'open': seen})
                 return self.send_json(settings_view())
             if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this
                 config.tools_record({k: str(v) for k, v in (body.get('trees') or {}).items() if k in ('cpp', 'rust')})
@@ -1113,7 +1114,11 @@ def selftest():
             pins, kp = [], config.pin
             config.pin = lambda *a, **k: pins.append(1)
             try:   # the OK also takes each program and compiler file as it is now (their hashes are checked before each run)
-                assert call('/api/acl-ok', ok, b'{}') == 200 and config.acl_ok() and pins == [1]
+                assert call('/api/acl-ok', ok, b'{}') == 400 and not config.acl_ok() and not pins   # the review's case: an OK is
+                shown = [['C:/x/lsc4-fleet', ['Authenticated Users']], ['C:/x/lsc4-fleet/state', ['INTERACTIVE']]]   # for what the page
+                assert call('/api/acl-ok', ok, json.dumps({'seen': shown}).encode()) == 400 and not config.acl_ok() and not pins   # showed
+                assert call('/api/acl-ok', ok, json.dumps({'seen': shown[:1]}).encode()) == 200 and config.acl_ok() and pins == [1]
+                assert json.load(open(config.ACL_OK))['open'] == shown[:1]
             finally:
                 config.pin = kp
             assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and ran[-1] == ('--up',)
@@ -1323,7 +1328,7 @@ def selftest():
         kw = config.tools_held, config.git, config.workers, subprocess.run   # Dry-run runs the Rust repo's nextbatch: not while its tools/ is held
         said, gits = [], []
         config.tools_held, config.git, config.workers = lambda: ['rust'], lambda *a, **k: gits.append(a) or '', lambda: {'muse': {'agent': 'muse', 'model': 'm'}}
-        subprocess.run = lambda *a, **k: gits.append(a + (k.get('cwd'),)) or types.SimpleNamespace(stdout='', stderr='', returncode=0)
+        subprocess.run = lambda *a, **k: gits.append(a + (k.get('cwd'),) + ((k['env']['PATH'],) if k.get('env') else ())) or types.SimpleNamespace(stdout='', stderr='', returncode=0)
         try:
             assert dry_run('muse', said.append) is False and gits == [('fetch', '-q', 'origin', 'main')] and "OK them at the top" in said[-1], said
             import fleet   # the review's race: Dry run's fetch and checkout wait while a fleet claim holds the Rust clone
@@ -1338,6 +1343,7 @@ def selftest():
             dry_run('muse', said.append)
             nb = [x for x in gits if isinstance(x[0], list)]
             assert len(nb) == 1 and nb[0][0][2] == config.RN + '/tools/nextbatch.py' and nb[0][1] == config.HERE, nb
+            assert nb[0][2] == config.safe_path() and config.SYS_PATH[0] in nb[0][2]   # gh and git by name: only where you OK'd them
         finally:
             config.tools_held, config.git, config.workers, subprocess.run = kw
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
@@ -1379,7 +1385,8 @@ def main():
                     help='raise one test "merged" alert SECS seconds after start: checks the toast and the page end to end')
     args = ap.parse_args()
     if args.selftest:
-        return selftest()
+        with config.scratch():
+            return selftest()
     report.PORT = args.port   # report.py runs the map's commands through this portal, wherever settings.json says it should be
     TOKEN[0] = config.new_token(args.port)   # never printed: fleet.py --open reads it from there
     if args.test_alert is not None:

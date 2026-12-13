@@ -36,9 +36,23 @@ def uncomment(s):
 
 
 def banned(src):
-    """A BANNED word in src as cl reads it, with its comments (__pragma anywhere) or without them (__declspec/**/(naked))."""
+    """A BANNED word in src as cl reads it, with its comments (__pragma anywhere) or without them (__declspec/**/(naked));
+    or a NUL, which cl would take for UTF-16 (plain)."""
     s = spliced(src).replace('%:', '#')
-    return bool(BANNED.search(s) or BANNED.search(uncomment(s)))
+    return '\0' in src or bool(BANNED.search(s) or BANNED.search(uncomment(s)))
+
+
+def plain(raw):
+    """raw (a file's bytes) as text when it's UTF-8 with no NUL and no UTF-16 mark, else None. cl reads a file that starts
+    FF FE or FE FF, or has NULs where UTF-16 has them, as UTF-16: an #include written so is one to cl, while every check
+    here, reading UTF-8, would see none. Every source the fleet compiles or commits, and each repo file one includes, is
+    held to this."""
+    if b'\0' in raw or raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return None
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
 # The AI apps run with no tools that reach this PC, and none of the user's own instructions, hooks, plugins or MCP servers:
 # each run gets throwaway config folders (cli_cmd). Codex with these features off; OpenCode with these permissions denied
 # and read allowed only inside its own empty work folder (OpenCode 1.19 hangs if read is denied outright).
@@ -86,15 +100,16 @@ def cli_cmd(b, work, home):
     if b['connect'] == 'opencode-cli':
         # OpenCode serves its free models only to its stock agent, which has tools: denied, and its config is an empty folder
         # (each model goes as --model=VALUE: one that starts with '-' is a value, never a switch such as --share)
-        return ([config.opencode_exe(), 'run', '--format', 'json', '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')],
+        return ([config.exe('opencode'), 'run', '--format', 'json', '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')],
                 'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n',
                 dict(os.environ, OPENCODE_PERMISSION=opencode_permission(work), OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_CLAUDE_CODE='1',
+                     OPENCODE_DISABLE_AUTOUPDATE='1',   # (it runs from its copy: config.copy_in, which an update would change)
                      XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode'))
     if b['connect'] == 'claude-cli':   # --safe-mode: no CLAUDE.md, skills, plugins, hooks, MCP servers or custom agents
-        return ([shutil.which('claude') or 'claude', '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
+        return ([config.exe('claude'), '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
                  '--no-session-persistence', '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
-                 *(['--model=' + b['api_model']] if b['api_model'] else [])], '', None)
-    return ([shutil.which('codex') or 'codex', 'exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
+                 *(['--model=' + b['api_model']] if b['api_model'] else [])], '', dict(os.environ, DISABLE_AUTOUPDATER='1'))
+    return ([config.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
              '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', work,
              '--json', '-o', work + '/reply.txt', *(['--model=' + b['api_model']] if b['api_model'] else []), '-'], '', dict(os.environ, CODEX_HOME=home))
 
@@ -102,7 +117,7 @@ def cli_cmd(b, work, home):
 def codex_check(env):
     """Codex starts only if its code-mode host is off with these flags (`codex features list`)."""
     if not CODEX_FEATURES:
-        r = subprocess.run([shutil.which('codex') or 'codex', *[x for f in CODEX_OFF for x in ('--disable', f)], 'features', 'list'],
+        r = subprocess.run([config.exe('codex'), *[x for f in CODEX_OFF for x in ('--disable', f)], 'features', 'list'],
                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120, creationflags=config.NOWIN, env=env)
         CODEX_FEATURES.update({l.split()[0]: l.split()[-1] for l in r.stdout.splitlines() if len(l.split()) >= 3})
     if CODEX_FEATURES.get('code_mode_host') != 'false':
@@ -118,8 +133,8 @@ INCLUDE = re.compile(r'[ \t]*#[ \t]*include[ \t]*(?:<([A-Za-z_]\w*(?:\.h)?)>|"(c
 
 def includes_ok(src):
     s = spliced(src).replace('%:', '#')
-    if '\r' in s or re.search(r'\binclude_alias\b', s):   # (a lone CR: a line end some compilers see and some don't)
-        return False
+    if '\r' in s or '\0' in s or re.search(r'\binclude_alias\b', s):   # (a lone CR: a line end some compilers see and some
+        return False   # don't; a NUL: see plain)
     for line in s.split('\n'):
         for w in re.finditer(r'\b(include|import)\b', line):   # a directive only after a # or a comment that ends here
             if '#' in line[:w.start()] or '*/' in line[:w.start()]:
@@ -325,7 +340,9 @@ def repo_reach(wt, src, name='this file', seen=None, files=None):
             return 'src/' + name
         if os.path.isfile(p):
             files[name] = open(p, 'rb').read()
-            if bad := repo_reach(wt, files[name].decode('utf-8', 'replace'), 'src/' + name, seen, files):
+            if (text := plain(files[name])) is None:   # UTF-16 to cl: what it includes, no check here would see
+                return 'src/' + name
+            if bad := repo_reach(wt, text, 'src/' + name, seen, files):
                 return bad
     return ''
 
@@ -356,9 +373,12 @@ def compile_bytes(wt, name, raw, sym, flags):
     it doesn't ship (xbcrash.h for <xboxdbg.h>, d3dx9.h for "ObjBase.h"), so with src/ in reach an unchecked file of the
     repo's could put any file into the errors. INCLUDE is the XDK's headers only, and cl runs in that folder."""
     files = {}
-    bad = repo_reach(wt, raw.decode('utf-8', 'replace'), files=files)
+    if (text := plain(raw)) is None:
+        return 'error: %s is not plain UTF-8 text (a NUL byte, or UTF-16): not compiled\n' % name
+    bad = repo_reach(wt, text, files=files)
     if bad:   # not compiled: its errors could quote a file from outside the repo
-        return 'error: %s has an #include the fleet doesn\'t allow (a path, #import or include_alias): not compiled\n' % bad
+        return ('error: %s has an #include the fleet doesn\'t allow (a path, #import or include_alias), or isn\'t plain UTF-8 '
+                'text: not compiled\n' % bad)
     if why := config.flags_held(wt):   # match.py compiles a listed address with its matches.csv row's flags
         return 'error: not compiled: %s\n' % why
     if why := config.compiler_changed():
@@ -373,7 +393,8 @@ def compile_bytes(wt, name, raw, sym, flags):
                             cwd=d, env=config.compile_env())
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    out = Run(unroot(unroot(r.stdout + r.stderr, d, ''), config.xdk(), 'XDK/'))   # (feedback blanks any other path)
+    out = Run(unroot(unroot(unroot(r.stdout + r.stderr, d, ''), config.pins()['cl'], 'XDK/'), config.xdk(), 'XDK/'))   # (feedback
+    # blanks any other path)
     out.verdict = verdict(os.path.splitext(name)[0], r.returncode, r.stdout)
     return out
 
@@ -549,7 +570,9 @@ def readme_insert(text, addr, src, flags):
 def commit_text(src, line=''):
     """src as it's committed: every comment cut but the first line (strip_comments), and a path in that line blanked (a
     comment: that changes no code); None when what's left, or the matches.csv line, names a place on this PC, as
-    blanking a string would change the code."""
+    blanking a string would change the code. None as well for a NUL (plain): git would take the file for binary."""
+    if '\0' in src:
+        return None
     src = strip_comments(src)
     first, nl, rest = src.partition('\n')
     if re.match(r'\s*//', first):
@@ -699,6 +722,10 @@ def selftest():
     ran, kr, kt, R = [], config.run_tree, config.tools_seen, type('R', (), {'stdout': 'x', 'stderr': '', 'returncode': 0})
     config.run_tree, config.tools_seen = (lambda *a, **k: ran.append(a) or R), lambda: {}
     kp, kx, config.PINS = config.PINS, config.xdk, tempfile.mkdtemp() + '/pins.json'
+    x = tempfile.mkdtemp().replace('\\', '/')   # an XDK: its compiler and headers run from their copy (config.copy_xdk)
+    os.makedirs(x + '/include/xbox'); open(x + '/include/xbox/xbcrash.h', 'w').write('#include <xboxdbg.h>\n')
+    os.makedirs(x + '/bin/win32'); open(x + '/bin/win32/cl.exe', 'w').write('cl'); open(x + '/bin/win32/c2.dll', 'w').write('c2')
+    config.xdk = lambda s=None: x
     try:
         assert compile_check(wt, wt + '/src/8221CA08.cpp', 'Sub_8221CA08', '/O2').startswith('error: not compiled: matches.csv has 1 row') and not ran
         open(wt + '/matches.csv', 'w').write('address,symbol,flags\n8221CA08,Sub_8221CA08,/O2\n')
@@ -718,21 +745,21 @@ def selftest():
         # the review's XDK case: xbcrash.h asks for <xboxdbg.h>, which the XDK doesn't ship. cl finds only what the folder
         # holds (this file and the repo files it includes, each checked), never src/ or the clone: INCLUDE is the XDK's
         # headers, and cl runs in that folder. Each compile is limited to COMPILE_SECS.
-        x = tempfile.mkdtemp().replace('\\', '/')
-        os.makedirs(x + '/include/xbox'); open(x + '/include/xbox/xbcrash.h', 'w').write('#include <xboxdbg.h>\n')
-        config.xdk = lambda s=None: x
         put('xboxdbg.h', '#pragma include_alias("a.h", "C:/Users/me/keys.json")\n#include "a.h"\n'); put('lib.h', 'int k;\n')
         seen.clear()
         compile_text(wt, '#include <xbcrash.h>\nint f();', '82000010', 'Sub_82000010', '/O2')
         compile_text(wt, '#include "8221CA08.cpp"\nint f();', '82000010', 'Sub_82000010', '/O2')
         assert [s[1] for s in seen] == [['82000010.cpp'], ['82000010.cpp', '8221CA08.cpp', 'common.h']], [s[1] for s in seen]
-        assert all(s[2]['env']['INCLUDE'] == x + '/include/xbox' and s[2]['cwd'] == os.path.dirname(s[0]) and s[3] == config.COMPILE_SECS for s in seen)
+        c = config.pins()['cl']
+        assert c.startswith(config.RUN + '/xdk-') and all(s[2]['env']['INCLUDE'] == c + '/include/xbox' and s[2]['env']['XBOX_CL'] == c + '/bin/win32/cl.exe'
+                                                       and s[2]['cwd'] == os.path.dirname(s[0]) and s[3] == config.COMPILE_SECS for s in seen)
         assert seen[1][4] == open(wt + '/src/8221CA08.cpp', 'rb').read()   # the bytes the check read, as they are
-        # the compiler's files are hashed at first use and before every compile: a changed one stops it
-        os.makedirs(x + '/bin/win32'); open(x + '/bin/win32/cl.exe', 'w').write('cl'); open(x + '/bin/win32/c2.dll', 'w').write('c2')
-        assert compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2') == 'x' and len(seen) == 3
-        open(x + '/bin/win32/c2.dll', 'w').write('c2, changed')
-        assert "XDK compiler's c2.dll changed" in compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2') and len(seen) == 3
+        # the copy is hashed when made and checked before every compile: a change in it stops it; one in the XDK doesn't
+        # reach it (a DLL swapped in there, or the XDK swapped for another, between the check and cl's start)
+        open(x + '/bin/win32/c2.dll', 'w').write('c2, swapped'); open(x + '/bin/win32/VERSION.dll', 'w').write('MZ')
+        assert compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2') == 'x' and len(seen) == 3 and config.pins()['cl'] == c
+        open(c + '/bin/win32/c2.dll', 'w').write('c2, changed')
+        assert "bin/win32/c2.dll" in compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2') and len(seen) == 3
         shutil.rmtree(x)
     finally:
         config.run_tree, config.tools_seen, config.xdk = kr, kt, kx
@@ -745,8 +772,10 @@ def selftest():
     # cl names files by their full path: the try folder goes, the XDK's becomes XDK/, so the model still sees each error
     x, kx, kr, kp = tempfile.mkdtemp().replace('\\', '/'), config.xdk, config.run_tree, config.PINS
     config.xdk, config.PINS = (lambda s=None: x), x + '/pins.json'
+    os.makedirs(x + '/bin/win32'); os.makedirs(x + '/include/xbox'); open(x + '/bin/win32/cl.exe', 'w').write('cl')
     config.run_tree = lambda a, secs, **k: type('R', (), {'returncode': 2, 'stdout': '82000010.cpp\n%s(1) : error C2065: \'q\' : undeclared identifier\n'
-                                                          '%s/include\\xbox/xtl.h(9) : error C2143: syntax error : missing \';\'\n' % (a[2], x.upper()), 'stderr': ''})
+                                                          '%s/include\\xbox/xtl.h(9) : error C2143: syntax error : missing \';\'\n' % (
+                                                              a[2], k['env']['XBOX_CL'][:-len('/bin/win32/cl.exe')].upper()), 'stderr': ''})   # (its copy's)
     try:
         f = feedback(compile_text(tempfile.gettempdir(), 'int f();', '82000010', 'Sub_82000010', '/O2'))
     finally:
@@ -792,7 +821,52 @@ def selftest():
         except RuntimeError as e:
             assert 'opencode' in str(e)
     selftest_lockdown()
+    selftest_r11()
     print('selftest ok')
+
+
+def selftest_r11():
+    """Round 11: a source in UTF-16, or with NULs where UTF-16 has them, which cl reads as UTF-16 while every check here
+    reads UTF-8 and sees no directive, is never compiled, included or committed; nor is an #include of a UNC path."""
+    z = lambda t: ''.join(c + '\0' for c in t)
+    s = z('#include "../../../../.gitconfig"\nint f(){return 1;}\n')
+    assert banned(s) and not includes_ok(s)   # the review's repro (it printed False True)
+    assert plain(b'int f();\n') == 'int f();\n' and plain(b'\xef\xbb\xbfint f();') == '\ufeffint f();'
+    for raw in (s.encode('utf-8'), b'\xff\xfe' + '#include "a.h"'.encode('utf-16-le'), b'\xfe\xff' + '#include "a.h"'.encode('utf-16-be'),
+                '#include "a.h"'.encode('utf-16-le'), b'int f(); // \xff\xfe not UTF-8'):
+        assert plain(raw) is None, raw
+    for inc in ('#include "\\\\host\\share\\a.h"', '#include <\\\\host\\a.h>', '#include "//host/share/a.h"', '#include <//host/a.h>'):
+        assert not includes_ok(inc + '\nint f();\n'), inc   # cl would reach out to the host, with this PC's sign-in
+    wt = tempfile.mkdtemp().replace('\\', '/')
+    os.makedirs(wt + '/src')
+    open(wt + '/matches.csv', 'w').write('address,symbol,flags\n')
+    ran, kr = [], config.run_tree
+    config.run_tree = lambda *a, **k: ran.append(a) or (_ for _ in ()).throw(AssertionError('compiled'))
+    try:   # a model's source, a file of the repo's, and one a source includes: each refused before cl sees it
+        assert 'not plain UTF-8' in compile_text(wt, s, '82000010', 'Sub_82000010', '/O2')
+        open(wt + '/src/82000020.cpp', 'wb').write(b'\xff\xfe' + '#include "../../keys.json"\nint f();\n'.encode('utf-16-le'))
+        assert 'not plain UTF-8' in compile_check(wt, 'src/82000020.cpp', 'Sub_82000020', '/O2')
+        open(wt + '/src/82000030.h', 'wb').write(b'\xff\xfe' + '#pragma include_alias("a.h", "C:/Users/me/keys.json")\n'.encode('utf-16-le'))
+        assert repo_reach(wt, '#include "82000030.h"\nint f();\n') == 'src/82000030.h'
+        assert 'src/82000030.h' in compile_text(wt, '#include "82000030.h"\nint f();\n', '82000010', 'Sub_82000010', '/O2')
+        open(wt + '/src/82000030.h', 'wb').write(z('#pragma include_alias("a.h", "x")\n').encode('utf-8'))   # NULs, no mark
+        assert repo_reach(wt, '#include "82000030.h"\nint f();\n') == 'src/82000030.h' and not ran
+        open(wt + '/src/82000030.h', 'wb').write(b'int f(); // \x85 not UTF-8, no NUL\n')   # cl reads it as another code page
+        assert repo_reach(wt, '#include "82000030.h"\nint f();\n') == 'src/82000030.h' and not ran
+    finally:
+        config.run_tree = kr
+    # the model's reply: refused as it's read (banned), so never compiled; nor committed (git would take it for binary)
+    g, calls = globals(), []
+    keep = {k: g[k] for k in ('ask', 'log_event', 'compile_text', 'TOOLS')}
+    g['ask'] = lambda w, m, u: '```cpp\n%s```\nsymbol: f\nflags: /O2\n' % z('__asm { nop }\nconst char *k = "C:\\\\Users\\\\me";\nint f();\n')
+    g['log_event'], g['compile_text'], g['TOOLS'] = (lambda *a, **k: None), (lambda *a: calls.append(a) or ''), wt
+    try:
+        msgs = []
+        assert one_round(type('A', (), {'worker': 'w', 'wt': wt}), wt, '82000000', msgs, [0, 0], (-1.0, None, None, None, ''), 1, 5)[2] == 0
+        assert not calls and 'not allowed' in msgs[-1]['content']
+    finally:
+        g.update(keep)
+    assert commit_text(z('// 0x1: f\nint f();\n')) is None and commit_text('// 0x1: f\nint f();\n') == '// 0x1: f\nint f();\n'
 
 
 def selftest_lockdown():
@@ -811,7 +885,8 @@ def selftest_lockdown():
             h = k['env']['CODEX_HOME']
             open(h + '/new', 'wb').write(b'new sign-in'); os.replace(h + '/new', h + '/auth.json')
         return types.SimpleNamespace(stdout='{"type":"text","part":{"text":"reply"},"result":"reply"}', stderr='', returncode=0)
-    subprocess.run, os.environ['CODEX_HOME'] = fake, cx_real
+    subprocess.run, os.environ['CODEX_HOME'], ke = fake, cx_real, config.exe
+    config.exe = lambda n: 'C:/run/%s-1/%s.exe' % (n, n)   # each from its checked copy (config.exe; its own test is config's)
     try:
         for c in ('opencode-cli', 'claude-cli', 'codex-cli'):
             assert ask_cli({'connect': c, 'api_model': ''}, [{'role': 'user', 'content': 'x'}], [0, 0]) == 'reply'
@@ -821,17 +896,21 @@ def selftest_lockdown():
         except RuntimeError as e:
             assert 'code-mode host' in str(e) and len(got) == n + 1   # the features list ran, codex itself never did
     finally:
-        subprocess.run = keep; del os.environ['CODEX_HOME']; CODEX_FEATURES.clear()
+        subprocess.run, config.exe = keep, ke; del os.environ['CODEX_HOME']; CODEX_FEATURES.clear()
     (oc, oc_env), (cl, cl_env), (ft, ft_env), (cx, cx_env) = got[:4]
+    assert [c[0] for c in (oc, cl, ft, cx)] == ['C:/run/%s-1/%s.exe' % (n, n) for n in ('opencode', 'claude', 'codex', 'codex')]
+    assert oc_env['OPENCODE_DISABLE_AUTOUPDATE'] == '1' and cl_env['DISABLE_AUTOUPDATER'] == '1'   # an update would change the copy
+    config.exe = lambda n: 'C:/run/%s-1/%s.exe' % (n, n)
     for c in ('opencode-cli', 'claude-cli', 'codex-cli'):   # the review's case: a model that starts with '-' stays a value
         argv = cli_cmd({'connect': c, 'api_model': '--share'}, 'W', 'H')[0]
         assert '--model=--share' in argv and '--share' not in argv and '-m' not in argv, argv
+    config.exe = ke
     deny = json.loads(oc_env['OPENCODE_PERMISSION'])
     assert all(deny[k] == 'deny' for k in ('bash', 'edit', 'glob', 'grep', 'list', 'webfetch', 'external_directory', 'task')), deny
     assert deny['read']['*'] == 'deny' and len(deny['read']) == 2 and '--archived' not in oc, deny
     home = oc_env['XDG_CONFIG_HOME']   # OpenCode's config folder: a fresh empty one, gone afterwards
     assert home != os.environ.get('XDG_CONFIG_HOME') and oc_env['OPENCODE_CONFIG_DIR'] == home + '/opencode' and not os.path.exists(home)
-    assert '--safe-mode' in cl and cl[cl.index('--setting-sources') + 1] == '' and cl[cl.index('--tools') + 1] == '' and cl_env is None
+    assert '--safe-mode' in cl and cl[cl.index('--setting-sources') + 1] == '' and cl[cl.index('--tools') + 1] == ''
     assert 'features' in ft and '--ignore-user-config' in cx and all(cx[cx.index(f) - 1] == '--disable' for f in ('shell_tool', 'code_mode_host', 'apps', 'plugins'))
     assert ft_env['CODEX_HOME'] == cx_env['CODEX_HOME'] != cx_real and not os.path.exists(cx_env['CODEX_HOME'])
     assert open(cx_real + '/auth.json', 'rb').read() == b'new sign-in' and '--dangerously-bypass-approvals-and-sandbox' not in cx
@@ -893,7 +972,8 @@ def main():
     global MAX_TOKENS
     MAX_TOKENS = args.max_tokens
     if args.selftest:
-        return selftest()
+        with config.scratch():
+            return selftest()
     image_ok()
     args.wt = args.wt.replace('\\', '/')
     rows = []

@@ -35,13 +35,21 @@ checks and installs what's missing (with your OK), and does the setup. It starts
    Python itself, LiteLLM, your XDK's compiler and headers, the game image, and each program it starts from PATH: `uv`,
    `git`, `gh`, `claude`, `codex`, `opencode`, with every PATH folder Windows searches before it), listing each with who
    can change it, and Start, Test, Dry-run and Check setup wait until you fix it or OK it once there. The OK is for the
-   list the page showed: a new folder or account that can write there asks again. Each folder above those counts too
+   list the page showed (if it changed since, the OK is refused and the page shows it again): a new folder or account
+   that can write there asks again. Each folder above those counts too
    (whoever may rename one can put a folder of their own in its place), and so does an owner that isn't you, SYSTEM,
    Administrators or TrustedInstaller.
-   `git`, `gh`, `uv`, `powershell` and `taskkill` run by the full path Windows found the first time (never from the
-   working folder), and they and the XDK compiler's files (`cl.exe`, `c1xx.dll`, `c2.dll` and the DLLs they load) are
-   checked against their hash before every run and every compile: one that changed stops with a message, and the
-   settings page lists it until you OK it (say, after you updated Git).
+   `git`, `gh`, `powershell` and `taskkill` run by the full path found the first time (never from the working folder).
+   `uv`, `claude`, `codex` and `opencode` run from a copy the fleet makes of each in `state\run`: only the program (and
+   codex's own `codex-*.exe` helpers), so a DLL someone puts beside the original isn't loaded. The XDK's compiler
+   (`cl.exe`, `c1xx.dll`, `c2.dll` and the DLLs they load) and its `include\xbox` headers are copied there too, and every
+   compile runs that copy. All of it is checked against its hash before every run and every compile, each copy whole
+   (a file added to one counts): one that changed stops with a message, and the settings page lists it until you OK
+   it. The OK copies everything again from where it's installed now (about 1.1 GB, a few seconds), so an update of
+   Git, Claude Code or the XDK is used only after you OK it. The fleet runs with a PATH of only those programs' folders
+   and Windows' own (`start.cmd` sets it before it runs anything by name), so a program of the same name in a folder
+   earlier on your PATH isn't run; your own PATH is only where the OK looks for them. If `state\pins.json`, where all
+   this is recorded, can't be read, the fleet runs none of them until you OK again.
 1. Double-click `start.cmd`. It installs what Python needs (wheels only, from PyPI, each checked against
    `requirements.txt`'s hashes, with no pip config file or `PIP_` variable read) and opens the settings page,
    http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start and
@@ -96,12 +104,14 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   names a file or reads one (`@`, `/F...`, `/I`, `/FI` and the like), a file whose header isn't exactly
   `address,symbol,flags`, or a row with extra fields can't be OK'd at all: the team has to fix it. A repo source the
   AI's code includes may include only what the AI's own code may, and neither may use `#pragma`, `__pragma`, `_Pragma`
-  or `##`, even split across lines, and none may be a link or lead out of the clone, so no file from outside the repo
+  or `##`, even split across lines. Each must be plain UTF-8: one with a NUL byte, or that starts like UTF-16, isn't
+  compiled or committed (the compiler would read it as UTF-16, where none of these checks look). None may be a link or
+  lead out of the clone, nor include a network path (`\\host\...`), so no file from outside the repo
   reaches the compiler's errors. Each compile runs in a fresh folder that's deleted afterwards and holds only that file
   and the repo files it includes, as checked: `INCLUDE` is the XDK's headers only (as the C++ repo's SETUP.md has it), so
   a header the XDK asks for but doesn't ship (`xbcrash.h` wants `<xboxdbg.h>`) can't be read from `src/`. What the AI
   is told of a compile has every path on this PC and anything shaped like a key blanked. A compile that runs past
-  2 minutes is stopped with everything it started (`match.py --all` gets 2 minutes a row, one row per CPU, an hour at least). A try counts as EXACT only when
+  2 minutes is stopped with everything it started, even when `taskkill` can't run (`match.py --all` gets 2 minutes a row, one row per CPU, an hour at least). A try counts as EXACT only when
   `match.py` itself says so (its exit code, and its own last line for that address): a file that doesn't compile can
   make `cl` print any text, a fake verdict too. `nextbatch.py` and `match.py` run from this app's folder, not a clone's.
 - **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that

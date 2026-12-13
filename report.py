@@ -1177,7 +1177,8 @@ def selftest_wait():
 
 if __name__ == '__main__':
     if '--selftest' in sys.argv:
-        selftest()
+        with config.scratch():
+            selftest()
     elif '--pick' in sys.argv:   # browse(): in its own process, so a picker nobody answers can be closed
         print(pick(sys.argv[-1]))
     else:

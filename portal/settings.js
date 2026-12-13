@@ -159,11 +159,12 @@ function drawTools(t) {
     The fleet runs those tools on this PC and tells the AI what HOW-TO-MATCH.md says: look at the changes on GitHub, and OK them only if they're the team's own work.
     ${held.some(([, x]) => x.never.length) ? '' : `<span class="btns"><button class="primary" data-tools="${esc(JSON.stringify(Object.fromEntries(held.map(([w, x]) => [w, x.tree]))))}">${held.every(([, x]) => x.flags_only) ? 'OK, use these flags' : 'OK, run the new tools'}</button></span>`}</div>` : '';
 }
-let aclWas = '';
+let aclWas = '', aclShown = [];
 function drawAcl(a) {   // this app's folder, code or keys that other accounts on this PC can change (read only: you fix it)
   const k = JSON.stringify(a || {});
   if (k === aclWas) return;
   aclWas = k;
+  aclShown = a?.open || [];   // what an OK is for: the server refuses it if the list changed since
   const o = a?.open || [], who = [...new Set(o.flatMap(x => x[1]).filter(w => !w.startsWith('(')).map(w => w.replace(/ \(owner\)$/, '')))];
   const changed = o.some(x => x[1].some(w => w.startsWith('(')));   // a program or compiler file whose hash changed
   $('#aclwarn').hidden = !o.length;
@@ -178,7 +179,15 @@ function drawAcl(a) {   // this app's folder, code or keys that other accounts o
     ${a.ok ? '<span class="muted">You OK\'d starting anyway.</span>' : '<span class="btns"><button data-acl>OK, start anyway (asks once)</button></span>'}</div>` : '';
 }
 $('#aclwarn').onclick = async e => {
-  if (e.target.closest('button[data-acl]')) draw(await api('/api/acl-ok', {}).catch(() => V));
+  if (!e.target.closest('button[data-acl]')) return;
+  try {
+    draw(await api('/api/acl-ok', { seen: aclShown }));
+  } catch (err) {   // refused: the list changed since it was shown. The list as it is now, with why, to look at again
+    const o = await api('/api/settings').catch(() => null);
+    if (o) drawAcl(o.acl);
+    $('#err').hidden = false;
+    $('#err').textContent = err.message;
+  }
 };
 $('#toolswait').onclick = async e => {
   const b = e.target.closest('button[data-tools]');
