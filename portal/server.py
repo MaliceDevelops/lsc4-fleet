@@ -478,9 +478,13 @@ def fleet_timeline(path=None, setup=None):
                  res[r[1]].get('score') if r[1] in res else None] for r in rows]  # addr, bytes, key, score
         act = (whole.get('_activity') or {}).get(ag)
         # the batch's clock, from the keys' harness events: its first row starting, and once it is final, its last row ending
-        addrs = {r[1] for r in b['rows']}
-        ts = [(e['t'], e['what']) for ev in list(EVENTS.values()) for e in ev
-              if e.get('what') in ('start', 'done') and e.get('addr') in addrs]
+        # only rows begun in this batch, at their latest start: a retried row's first try (days back) is a past batch's
+        here, last = set(res) | set(run), {}
+        for ev in list(EVENTS.values()):
+            for e in ev:
+                if e.get('what') in ('start', 'done') and e.get('addr') in here:
+                    last[e['addr'], e['what']] = max(last.get((e['addr'], e['what']), 0), e['t'])
+        ts = [(t, w) for (a, w), t in last.items()]
         su = setup.get(ag) or {}
         done = [e for w in su.get('workers', []) for e in list(EVENTS.get(w, [])) if e.get('what') == 'done' and now - e['t'] < 1800]
         out.append({'keys': su.get('keys'), 'jobs': su.get('jobs'), 'claim': su.get('claim'), 'stop_at': su.get('stop_at'),
@@ -1012,7 +1016,8 @@ def selftest():
         {'total': 4, 'done': 1, 'exact': 0, 'running': 1, 'mine': True, 'cells': 'mr', 'rowof': {'C': 3}, 'rounds': 8, 'passes': 2, 'batch': 2}
     assert fleet_progress(fc, 'muse', d + '/fl.json') == \
         {'total': 4, 'done': 1, 'exact': 1, 'running': 0, 'mine': True, 'cells': 'e', 'rowof': {}, 'rounds': 8, 'passes': 2, 'batch': 2}
-    EVENTS['t-muse'] = [{'t': 5.0, 'addr': 'A', 'what': 'start'}, {'t': 9.0, 'addr': 'A', 'what': 'done'},
+    EVENTS['t-muse'] = [{'t': 1.0, 'addr': 'A', 'what': 'start'}, {'t': 2.0, 'addr': 'D', 'what': 'start'},   # batch 1's tries: not this clock
+                        {'t': 5.0, 'addr': 'A', 'what': 'start'}, {'t': 9.0, 'addr': 'A', 'what': 'done'},
                         {'t': 3.0, 'addr': 'Z', 'what': 'start'},   # Z: not in the batch
                         {'t': time.time() - 60, 'addr': 'Y', 'what': 'done', 'exact': True}]   # Y: an earlier batch's, 1 min ago
     setup = {'muse': dict(keys=2, jobs=4, claim=200, stop_at=9e9, workers=['t-muse'])}
