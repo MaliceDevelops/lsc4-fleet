@@ -721,9 +721,11 @@ def open_pr(ag, b, ex):
             return 'full'
         git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
         b['tip'], b['pushed'] = tip, [r['addr'] for r in kept]
+        with LOCK:   # rows still running: a draft, which can't merge and leave them held in no open PR (settle marks it ready)
+            b['draft'] = bool(b['running'] or b['queue'])
         url = gh_body(['pr', 'create', '-R', CPP, '--head', b['branch'], '--base', 'main', '--title',
-                       '%s: %s batch %d matches %d of %d rows' % (b['issue'], ag.name.capitalize(), b['num'], len(kept), len(b['rows']))],
-                      pr_body(ag, b))
+                       '%s: %s batch %d matches %d of %d rows' % (b['issue'], ag.name.capitalize(), b['num'], len(kept), len(b['rows'])),
+                       *(['--draft'] if b['draft'] else [])], pr_body(ag, b))
     b['pr'] = int(url.rstrip('/').split('/')[-1])
     with LOCK:
         save()
@@ -732,7 +734,9 @@ def open_pr(ag, b, ex):
 
 
 def open_prs():
-    return int(sh(['gh', 'pr', 'list', '-R', CPP, '--author', '@me', '--state', 'open', '--json', 'number', '-q', 'length']).strip() or 0)
+    """Your open C++ PRs as JOIN.md counts them: one draft is free."""
+    return int(sh(['gh', 'pr', 'list', '-R', CPP, '--author', '@me', '--state', 'open', '--json', 'isDraft', '-q',
+                   'length - ([.[] | select(.isDraft)] | if length > 0 then 1 else 0 end)']).strip() or 0)
 
 
 def pr_wait(ag, b, n):
@@ -819,6 +823,12 @@ def settle(ag, b):
                 b['pushed'].append(r['addr'])
     release(ag, b, [r for r in b['results'].values() if not r['exact'] and r['addr'] not in b['released']] +
             [r for r in new if r['addr'] not in b['pushed']])
+    if b.get('draft') and b['pr']:   # its last rows are done: the draft may merge now
+        try:
+            sh(['gh', 'pr', 'ready', str(b['pr']), '-R', CPP])
+            b['draft'] = False
+        except RuntimeError as e:   # closed or merged by hand meanwhile
+            log('%s batch %d: #%d not marked ready: %s' % (ag.name, b['num'], b['pr'], str(e)[:150]))
     with LOCK:
         b['settled'] = True
         save()
@@ -1222,6 +1232,16 @@ def selftest():
     finally:
         config.load, f1, f2, f3, f4 = kept
         globals().update(release=f1, finalize=f2, claim=f3, save=f4, settle=keep_settle, push_late=keep_push)
+    # a PR opened while rows still run is a draft (merged, it would leave them held in no open PR and nextbatch would
+    # refuse the next claim); it is marked ready once they are done
+    ran, keep = [], (sh, release, save)
+    globals().update(sh=lambda cmd, **k: ran.append(cmd[:3]) or '', release=lambda *a, **k: None, save=lambda: None)
+    try:
+        settle(Agent('muse=muse:200:3'), dict(num=7, issue='105', rows=[], queue=[], running={}, results={}, final=True,
+                                              settled=False, pr=900, draft=True, released=[], pushed=[]))
+        assert ['gh', 'pr', 'ready'] in ran
+    finally:
+        globals().update(sh=keep[0], release=keep[1], save=keep[2])
     # a restart puts running rows back in the queue, but not ones already handed back
     keep_load = (STATE, shared_checks, AGENTS)
     tmp = os.path.join(tempfile.mkdtemp(), 's.json')
