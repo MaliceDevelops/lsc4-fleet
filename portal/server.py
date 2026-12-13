@@ -715,7 +715,7 @@ def save_settings(new):
     for k in ('portal_port', 'max_prs'):
         if str(new.get(k, '')).strip():
             s[k] = int(new[k])
-    if 'report_to_map' in new:   # report.py reads it every 10 s: no restart
+    if 'report_to_map' in new:   # report.py reads it every 3 s: no restart
         s['report_to_map'] = new['report_to_map'] is True
     if 'agents' in new:
         agents, seen = [], set()
@@ -1040,10 +1040,11 @@ def main():
     args = ap.parse_args()
     if args.selftest:
         return selftest()
+    report.PORT = args.port   # report.py runs the map's commands through this portal, wherever settings.json says it should be
     if args.test_alert is not None:
         threading.Timer(args.test_alert, alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('feed', 60, feed), ('prs', 60, prs), ('usage', 60, usage),
-                           ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses), ('report', 10, report.tick)):
+                           ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses), ('report', 3, report.tick)):
         every(name, secs, fn)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     print('Agent portal on http://127.0.0.1:%d  (Ctrl+C stops it)' % args.port, flush=True)

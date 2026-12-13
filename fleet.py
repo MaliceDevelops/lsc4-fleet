@@ -7,7 +7,8 @@ its branch (or carried into the next batch's PR if it has closed) and misses are
   python -I fleet.py --up              start every enabled agent's fleet that is not running (settings.json)
   python -I fleet.py --stop [agent]     stop one fleet, or all of them
   python -I fleet.py --restart <agent>  stop it and start it again (after changing its settings)
-  python -I fleet.py --portal [--open]  start only the portal, http://127.0.0.1:8787 (start.cmd does this, and opens it)
+  python -I fleet.py --portal [--open]  start only the portal, http://127.0.0.1:8787 (start.cmd does this, and opens the
+                                        map's Fleet tab; with "Show my board on the LSC4 map" off, the settings page)
   python -I fleet.py --status           one look: processes, proxies, batches, what it is doing
   python -I fleet.py --selftest
 
@@ -317,9 +318,9 @@ def portal(open_page=False):
             if port_up(PORTAL[1]):
                 break
             time.sleep(0.25)
-    if open_page:
-        import webbrowser
-        webbrowser.open(url + '/settings.html')
+    if open_page:   # the map's Fleet tab, where you set it all up and drive it; this PC's own settings page if the map is off
+        import webbrowser, report
+        webbrowser.open(report.MAP + '#fleet' if config.load().get('report_to_map') else url + '/settings.html')
 
 
 def restart(name):

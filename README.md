@@ -31,6 +31,8 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 
 1. Double-click `start.cmd`. It installs what Python needs and opens the settings page:
    http://127.0.0.1:8787/settings.html.
+   With **Show my board on the LSC4 map** on, it opens the map's Fleet tab instead: sign in there and every step
+   below works the same from the map. The local page stays as the fallback.
 2. Under **You and your files**, fill in your XDK folder and game image, then press **Save settings**.
 3. Under **Setup check**, press **Set up repos**, then **Check setup** until every line has a green tick.
 4. Under **Agents**, pick your provider in **Add an agent**, then press **Save settings**. Paste a key and press
