@@ -943,10 +943,21 @@ def claim_rows(ag):
 
 
 def drop_tail(ag, addrs):
-    """nextbatch refuses the next claim over rows still running in a batch whose PR has already merged: hand them back,
-    so one slow row never holds the fleet up. If one of them matches later, it is not used (it was handed back)."""
+    """nextbatch refuses the next claim over tail rows held in no open PR: ones still running in a batch whose PR has
+    already merged, and ones that finished between the tick's releases and the claim's read. Hand them back (a match
+    goes in its open PR), so one slow row never holds the fleet up. A row handed back that matches later is not used."""
     hit = False
     for b in ag.batches:
+        # a tail row that finished after this tick's releases and before nextbatch read the claims: settle it now
+        missed = [b['results'][a] for a in addrs if b['final'] and a in b['results'] and not b['results'][a]['exact']
+                  and a not in b['released']]
+        if missed:
+            release(ag, b, missed)
+            hit = True
+        if b['final'] and b.get('pr') and {r['addr'] for r in late(b)} & set(addrs):
+            n = len(b['pushed'])
+            push_late(ag, b)
+            hit |= len(b['pushed']) > n   # a PR no longer open pushes nothing: no claim again over it
         rows = [a for a in addrs if b['final'] and (a in b['running'] or a in b['queue']) and a not in b['released']]
         if rows:
             with LOCK:   # one still queued (a restart puts running rows back) is never started
@@ -1242,6 +1253,21 @@ def selftest():
         assert ['gh', 'pr', 'ready'] in ran
     finally:
         globals().update(sh=keep[0], release=keep[1], save=keep[2])
+    # nextbatch refuses over a tail row that finished between the tick's releases and the claim's read: a miss is
+    # released and a match pushed now, so the fleet claims again at once instead of waiting 10 minutes; once only
+    rel, keep = [], (release, save, push_late)
+    def fake_push(ag, b):
+        b['pushed'] += [r['addr'] for r in late(b)]
+    globals().update(release=lambda ag, b, m, why=None: rel.append(([r['addr'] for r in m], why)) or b['released'].extend(r['addr'] for r in m),
+                     save=lambda: None, push_late=fake_push)
+    try:
+        ag = Agent('muse=muse:200:3')
+        ag.batches = [dict(num=7, final=True, pr=900, queue=[], running={'R': 'muse'}, released=[], pushed=[],
+                           results={'M': dict(addr='M', exact=False), 'X': dict(addr='X', exact=True)})]
+        assert drop_tail(ag, ['M', 'X']) and rel == [(['M'], None)] and ag.batches[0]['pushed'] == ['X']
+        assert not drop_tail(ag, ['M', 'X'])   # the second refusal over them waits as before
+    finally:
+        globals().update(release=keep[0], save=keep[1], push_late=keep[2])
     # a restart puts running rows back in the queue, but not ones already handed back
     keep_load = (STATE, shared_checks, AGENTS)
     tmp = os.path.join(tempfile.mkdtemp(), 's.json')
