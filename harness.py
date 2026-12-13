@@ -15,6 +15,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves thi
 import config
 
 TOOLS, PY, HERE = config.STATE, config.PY, config.HERE
+MAPLE = os.path.dirname(HERE) + '/maple-tools/nearmiss'   # shortcut: this PC's layout (maple-tools beside the fleet
+# folder, where Codex saves its near misses); make it a setting if another member keeps theirs elsewhere
 BACKENDS = config.workers()   # worker -> its agent's settings, one worker per API key (settings.json, keys.json)
 BANNED = re.compile(r'__asm|__declspec\s*\(\s*naked|__emit\s*\(|__gregister_(get|set)|#\s*pragma\s+optimize')
 
@@ -300,6 +302,12 @@ def feedback(out):
     if not summ:  # compile error: cl's own messages
         return 'It did not compile:\n' + '\n'.join(out.strip().splitlines()[-25:])
     a, at, diff = aligned(out)
+    rows = [l for l in out.splitlines() if ROW.match(l)]
+    if not diff and rows and not score(out)[2]:   # all lined up yet not EXACT: a branch goes elsewhere; show match.py's marks
+        diff = ['+0x%X: yours `%s` | the game\'s `%s`' % ((4 * k,) + tuple(x.strip() for x in l[13:].partition(' | ')[::2]))
+                for k, l in enumerate(rows) if l[:2] == '**']
+        diff[:0] = ['(Lined up they look the same, so a branch goes somewhere else. Your branch targets are relative, the '
+                    'game\'s are addresses; this function starts at 0x%s.)' % rows[0][3:11]] if diff else []
     more = '\n(%d more not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
     return '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (summ[-1], a, at, '\n'.join(diff[:40]), more)
 
@@ -339,7 +347,7 @@ def work_row(args, guide, matched, row):
     start = best[0]
     first = packet(args.wt, n, addr, size, hint, matched)
     log_event(args, 'start', addr, n, best=best, out=best[4])
-    rnd, total = 0, 0
+    rnd, total, seen = 0, 0, {}   # seen: what this row already compiled, across its passes (one_round)
     for _ in range(args.passes):  # each pass is a fresh conversation that starts from the best source so far
         if best[1] is not None and score(best[4])[2]:
             break
@@ -352,7 +360,7 @@ def work_row(args, guide, matched, row):
                     rnd -= 1   # this round never ran
                     break
                 extra += 1
-            best, exact, used, blank = one_round(args, d, addr, msgs, usage, best, rnd, max(limit - runs, 1))
+            best, exact, used, blank = one_round(args, d, addr, msgs, usage, best, rnd, max(limit - runs, 1), seen)
             runs += used
             if used:
                 hist.append(best[0])
@@ -372,16 +380,22 @@ def work_row(args, guide, matched, row):
 
 
 def seed(args, addr):
-    """The best earlier source for addr (any worker's, or one dropped in state/nearmiss/<ADDR>-*best.cpp), compiled now:
-    (ratio, src, sym, flags, out)."""
-    best = (-1.0, None, None, None, '')
-    cands = glob.glob('%s/nearmiss/%s-*best.cpp' % (TOOLS, addr)) + glob.glob('%s/*/harness/%s.cpp' % (TOOLS, addr))
+    """The best earlier source for addr (any worker's, or a saved near miss: state/nearmiss/<ADDR>-*best.cpp and
+    maple-tools/nearmiss/<ADDR>-*.cpp, Codex's included), compiled now: (ratio, src, sym, flags, out). Each is compiled as
+    <ADDR>.cpp, since match.py reads the address from the file name (a near miss under its own name never compiled)."""
+    best, done = (-1.0, None, None, None, ''), set()
+    cands = (glob.glob('%s/nearmiss/%s-*best.cpp' % (TOOLS, addr)) + glob.glob('%s/%s-*.cpp' % (MAPLE, addr))
+             + glob.glob('%s/*/harness/%s.cpp' % (TOOLS, addr)))
+    tmp = '%s/%s/harness/seed/%s.cpp' % (TOOLS, args.worker, addr)
+    os.makedirs(os.path.dirname(tmp), exist_ok=True)
     for p in cands:
         src = open(p, encoding='utf-8', errors='replace').read()
-        if BANNED.search(src):
+        if BANNED.search(src) or src in done:
             continue
+        done.add(src)
+        open(tmp, 'w', encoding='utf-8').write(src)
         for flags in ('/O2', '/O1'):
-            out = compile_check(args.wt, p, 'Sub_' + addr, flags)
+            out = compile_check(args.wt, tmp, 'Sub_' + addr, flags)
             eq, tot, _ = score(out)
             if tot and rank(out) > best[0]:
                 best = (rank(out), src, 'Sub_' + addr, flags, out)
@@ -397,8 +411,11 @@ def seed_note(best):
             % (m.group(0) if m else '', best[1], best[2], best[3], feedback(best[4])))
 
 
-def one_round(args, d, addr, msgs, usage, best, rnd, left):
-    """Ask once, compile the reply, keep it if it beats best. Returns (best, exact, compiles used, reply was empty)."""
+def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
+    """Ask once, compile the reply, keep it if it beats best. Returns (best, exact, compiles used, reply was empty).
+    seen: the row's files already compiled ('src': key -> (out, flags)) and how often each listing came out ('lst')."""
+    seen = {} if seen is None else seen
+    files, lists, mine = seen.setdefault('src', {}), seen.setdefault('lst', {}), ()
     reply = ask(args.worker, msgs, usage)
     msgs.append({'role': 'assistant', 'content': reply})
     src, sym, flags = parse_reply(reply)
@@ -410,8 +427,12 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
     elif BANNED.search(src):
         note, what = ('Inline asm, naked functions, __emit, __gregister_get/set and #pragma optimize are not allowed. '
                       'Write it in plain C++ only.'), 'banned'
+    elif (src.strip(), sym, flags) in files:   # the same file again: its result again, no compile
+        what, (out, flags) = 'repeat', files[src.strip(), sym, flags]
+        eq, tot, exact = score(out)
+        note = 'This is the exact file you sent before, so here is its result again. Change something.\n' + feedback(out)
     else:
-        what = 'compile'
+        what, key = 'compile', (src.strip(), sym, flags)
         tmp = '%s/try/%s.cpp' % (d, addr)
         os.makedirs(os.path.dirname(tmp), exist_ok=True)
         open(tmp, 'w', encoding='utf-8').write(src)
@@ -422,11 +443,19 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
             used += 1
             if score(o1)[2]:
                 out, flags = o1, '/O1'
+        files[key] = (out, flags)
+        mine = tuple(l[13:].partition(' | ')[0].strip() for l in out.splitlines() if ROW.match(l))
+        lists[mine] = lists.get(mine, 0) + 1 if mine else 0
         eq, tot, exact = score(out)
         if tot and rank(out) > best[0]:
             best = (rank(out), src, sym, flags, out)
             open('%s/%s.cpp' % (d, addr), 'w', encoding='utf-8').write(src)
         note = feedback(out)
+        if mine and lists[mine] >= 3 and not exact:
+            note += ('\nYour code has now compiled to exactly this listing %d times: the edits since then changed nothing '
+                     'the compiler emits. Write the differing part another way (another loop form, a member function, a '
+                     'struct copy, reading the value again, a temporary, the operands in the other order) instead of '
+                     'moving the same lines.' % lists[mine])
     log_event(args, what, addr, rnd=rnd, out=out, best=best, usage=usage, flags=flags if used else '')
     if not exact:
         msgs.append({'role': 'user', 'content': 'Round %d: %s\nSend the whole corrected file.' % (rnd, note)})
@@ -548,10 +577,36 @@ def selftest():
     a = types.SimpleNamespace(worker='w', seed=False, passes=1, rounds=8, wt='', issue='105')
     try:
         for step, want in ((0.05, 13), (0.0, 8)):
-            g['one_round'] = lambda ar, d, addr, msgs, u, best, rnd, left: (
+            g['one_round'] = lambda ar, d, addr, msgs, u, best, rnd, left, seen=None: (
                 (min(0.9, max(best[0], 0) + step), 'int x;', 'Sub_82000000', '/O2', 'x: 1/9 equal, mine 9, theirs 9'), False, 1, False)
             r = work_row(a, '', {}, ['-', '82000000', 64, ''])
             assert (r['runs'], r['rounds']) == (want, want), (step, r['runs'], r['rounds'])
+    finally:
+        g.update(keep)
+    # a failed compile never reads "no differences": a branch to another block lines up equal, so show match.py's marks
+    br = L([('li r3, 0', 'li r3, 0'), ('bgt cr6, 0x84', 'bgt cr6, 0x8200007c')]) + '\nx: 1/2 equal, mine 2, theirs 2, same order 100% -> NOT EXACT'
+    assert aligned(br)[2] == [] and "+0x4: yours `bgt cr6, 0x84` | the game's `bgt cr6, 0x8200007c`" in feedback(br), feedback(br)
+    # the same file again costs no compile; the same listing a third time asks for another way to write it
+    keep = {k: g[k] for k in ('ask', 'compile_check', 'log_event', 'TOOLS', 'MAPLE')}
+    rep = lambda s: '```cpp\n%s\n```\nsymbol: Sub_82000000' % s
+    replies, names = iter([rep('int a;'), rep('int b;'), rep('int a;'), rep('int c;')]), []
+    g['ask'], g['log_event'] = (lambda w, m, u: next(replies)), (lambda *x, **k: None)
+    g['compile_check'] = lambda wt, p, sym, fl: names.append(os.path.basename(p)) or two
+    try:
+        seen, msgs, best = {}, [], (-1.0, None, None, None, '')
+        for rnd in (1, 2, 3, 4):
+            best = one_round(a, d, '82000000', msgs, [0, 0], best, rnd, 9, seen)[0]
+        assert len(names) == 3 and 'exact file you sent before' in msgs[5]['content'], msgs[5]
+        assert 'exactly this listing 3 times' in msgs[7]['content'] and 'exactly this listing' not in msgs[3]['content'], msgs[7]
+        # a retry starts from any saved near miss, Codex's included, each compiled as <ADDR>.cpp (match.py reads the address
+        # from the file name)
+        g['TOOLS'], g['MAPLE'], names[:] = tempfile.mkdtemp(), tempfile.mkdtemp(), []
+        os.makedirs(g['TOOLS'] + '/nearmiss')
+        open(g['TOOLS'] + '/nearmiss/82000000-muse-best.cpp', 'w').write('int a;')
+        open(g['MAPLE'] + '/82000000-codex-tricks.cpp', 'w').write('int b;')
+        g['compile_check'] = lambda wt, p, sym, fl: names.append(os.path.basename(p)) or (ins if 'int b' in open(p).read() else two)
+        got = seed(types.SimpleNamespace(worker='w', wt=''), '82000000')
+        assert names == ['82000000.cpp'] * 4 and got[1] == 'int b;', (names, got[1])
     finally:
         g.update(keep)
     print('selftest ok')
