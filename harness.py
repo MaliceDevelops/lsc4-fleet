@@ -141,7 +141,7 @@ def parse_reply(text):
     """(source, symbol, flags) from a model reply; source or symbol None when missing."""
     blocks = re.findall(r'```(?:cpp|c\+\+|c)?[ \t]*\n(.*?)```', text, re.S)
     sym = re.search(r'symbol:\s*`?([A-Za-z_][\w:~]*)`?', text)
-    fl = re.search(r'flags:\s*`?(/O[12](?: /GR)?)`?', text)
+    fl = re.search(r'flags:\s*`?(%s)`?' % config.FLAGS.pattern, text)
     return (blocks[-1] if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2')
 
 
@@ -291,10 +291,24 @@ def compile_check(wt, path, sym, flags):
     bad = repo_reach(wt, open(path if os.path.isabs(path) else wt + '/' + path, encoding='utf-8', errors='replace').read())
     if bad:   # not compiled: its errors could quote a file from outside the repo
         return 'error: %s has an #include the fleet doesn\'t allow (a path, #import or include_alias): not compiled\n' % bad
+    if why := config.flags_held(wt):   # match.py compiles a listed address with its matches.csv row's flags
+        return 'error: not compiled: %s\n' % why
     env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + wt + '/src')
     r = subprocess.run([PY, 'tools/match.py', path, sym, *flags.split()], cwd=wt, env=env, capture_output=True, text=True,
                        creationflags=config.NOWIN)
     return r.stdout + r.stderr
+
+
+def compile_text(wt, src, addr, sym, flags):
+    """src compiled alone in a fresh, empty folder that's deleted afterwards: cl looks in the file's own folder first,
+    so an #include "x.cpp" there could reach an earlier try (one the include check refused) or another row's file."""
+    d = tempfile.mkdtemp(prefix='lsc4-try-')
+    try:
+        p = os.path.join(d, addr + '.cpp')   # match.py takes the address from the file's name
+        open(p, 'w', encoding='utf-8', newline='\n').write(src)
+        return compile_check(wt, p, sym, flags)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def feedback(out):
@@ -377,7 +391,7 @@ def seed(args, addr):
         if BANNED.search(src) or not includes_ok(src):
             continue
         for flags in ('/O2', '/O1'):
-            out = compile_check(args.wt, p, 'Sub_' + addr, flags)
+            out = compile_text(args.wt, src, addr, 'Sub_' + addr, flags)
             eq, tot, _ = score(out)
             if tot and eq / tot > best[0]:
                 best = (eq / tot, src, 'Sub_' + addr, flags, out)
@@ -411,13 +425,10 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
                       'no paths out of those folders, no #import, and no other line that says include.'), 'banned'
     else:
         what = 'compile'
-        tmp = '%s/try/%s.cpp' % (d, addr)
-        os.makedirs(os.path.dirname(tmp), exist_ok=True)
-        open(tmp, 'w', encoding='utf-8').write(src)
-        out = compile_check(args.wt, tmp, sym, flags)
+        out = compile_text(args.wt, src, addr, sym, flags)
         used = 1
         if flags == '/O2' and not score(out)[2] and used < left:  # second try: XDK-range code is often /O1
-            o1 = compile_check(args.wt, tmp, sym, '/O1')
+            o1 = compile_text(args.wt, src, addr, sym, '/O1')
             used += 1
             if score(o1)[2]:
                 out, flags = o1, '/O1'
@@ -521,6 +532,23 @@ def selftest():
     assert repo_reach(wt, '#include "C:/k"\n') == 'this file'
     put('lib.h', '#include "8221CA08.cpp"\n'); put('common.h', '#include <lib.h>\n')
     assert repo_reach(wt, me) == ''   # includes in a ring end
+    put('common.h', 'int g;\n'); put('lib.h', 'int k;\n')
+    # the review's flags case: a matches.csv row's flags go on cl's command line, so odd ones wait for this PC's OK
+    open(wt + '/matches.csv', 'w').write('address,symbol,flags\n8221CA08,Sub_8221CA08,/O2 /FA /Fa..\\..\\start.cmd\n')
+    ran, kr, kt, R = [], subprocess.run, config.tools_seen, type('R', (), {'stdout': 'x', 'stderr': ''})
+    subprocess.run, config.tools_seen = (lambda *a, **k: ran.append(a) or R), lambda: {}
+    try:
+        assert compile_check(wt, wt + '/src/8221CA08.cpp', 'Sub_8221CA08', '/O2').startswith('error: not compiled: matches.csv has 1 row') and not ran
+        open(wt + '/matches.csv', 'w').write('address,symbol,flags\n8221CA08,Sub_8221CA08,/O2\n')
+        assert compile_check(wt, wt + '/src/8221CA08.cpp', 'Sub_8221CA08', '/O2') == 'x' and len(ran) == 1
+        # the review's try case: each try compiles alone in a fresh folder, deleted afterwards (cl looks there first)
+        seen = []
+        subprocess.run = lambda a, **k: seen.append((a[2], sorted(os.listdir(os.path.dirname(a[2]))))) or R
+        compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2'); compile_text(wt, 'int g();', '82000020', 'Sub_82000020', '/O1')
+        assert [s[1] for s in seen] == [['82000010.cpp'], ['82000020.cpp']] and len({os.path.dirname(s[0]) for s in seen}) == 2
+        assert not any(os.path.exists(os.path.dirname(s[0])) for s in seen)
+    finally:
+        subprocess.run, config.tools_seen = kr, kt
     shutil.rmtree(wt, ignore_errors=True)
     for bad in ('#include "C:/x/keys.json"', '#include "../../keys.json"', '#include </etc/passwd>', '#include "a\\..\\b"',
                 '#define K "k.json"\n#include K', '#/**/include "a.h"', '#\\\ninclude "C:/k"', '??=include "C:/k"', '%:include "C:/k"',

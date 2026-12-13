@@ -109,10 +109,12 @@ const ASKS = {
   path: (n, x) => `<b>The LSC4 map asks to set this PC's ${n === 'path_xdk' ? 'XDK folder' : 'game image'} to <span class="mono">${esc(x.value)}</span>.</b>
     ${n === 'path_xdk' ? "The fleet runs that folder's compiler on this PC." : 'The fleet shows the AI words from that file.'} OK it only if you typed that path on the map yourself.`,
   add: (n, x) => `<b>The LSC4 map asks to add ${esc(x.label)}: an AI app that runs on this PC.</b> OK it only if you pressed that on the map yourself.`,
-  lm: (n, x) => `<b>The LSC4 map asks to send ${esc(n.slice(3))}'s work through LiteLLM as <span class="mono">${esc(x.litellm_model || '(its default)')}</span>.</b>
+  lm: (n, x) => `<b>The LSC4 map asks to ${x.connect ? `switch ${esc(n.slice(3))} to LiteLLM, sending its work` : `send ${esc(n.slice(3))}'s work through LiteLLM`}
+    as <span class="mono">${esc(('route' in x ? x.route : x.litellm_model) || '(none)')}</span>.</b>
     That name picks the provider it goes to. OK it only if you typed it on the map yourself.`,
   pair: (n, x) => `<b>Another PC was paired with the map as you at ${esc(new Date(x.at * 1000).toLocaleString())}.</b> It gets nothing until you OK it here.
-    OK it only if you just paired another PC of yours yourself. If you didn't, press No, and press <b>Sign out</b> on the map's board: someone has a copy of your sign-in there.`,
+    ${x.fp ? `Its lock reads <span class="mono">${esc(x.fp)}</span>: the new PC's own settings page shows its lock under <b>Show my board on the LSC4 map</b>. OK it only if
+    they're the same and you just paired that PC yourself.` : 'It sent no lock to compare. OK it only if you just paired another PC of yours yourself.'} If you didn't, press No, and press <b>Sign out</b> on the map's board: someone has a copy of your sign-in there.`,
   cli: (n, x) => `<b>The LSC4 map asks to switch ${esc(n.slice(4))} to ${esc(CONNECT[x.connect] || x.connect)}: an AI app that runs on this PC.</b>
     OK it only if you chose that on the map yourself.`,
   drop: (n, x) => `<b>The LSC4 map asks to remove ${esc(x.agent)}'s key ${esc(x.key)}.</b> It is gone for good from this PC once removed.
@@ -139,12 +141,33 @@ function drawTools(t) {
   const held = Object.entries(t || {});
   $('#toolswait').hidden = !held.length;
   $('#toolswait').innerHTML = held.length ? `<div class="warn mapwait"><b>The fleet has stopped claiming and compiling.</b> ${held.map(([w, x]) =>
-    `The ${w === 'cpp' ? 'C++' : 'Rust'} repo's tools/ folder or HOW-TO-MATCH.md ${x.since ? 'changed since you OK\'d them' : 'is not OK\'d on this PC yet'}${x.commits.length ? ':' : '.'}
+    `The ${w === 'cpp' ? 'C++' : 'Rust'} repo's ${x.flags_only ? 'matches.csv' : 'tools/ folder or HOW-TO-MATCH.md'} ${x.since ? `changed since you OK'd ${x.flags_only ? 'it' : 'them'}` : 'is not OK\'d on this PC yet'}${x.commits.length ? ':' : '.'}
     ${x.commits.length ? `<ul>${x.commits.map(c => `<li><a href="https://github.com/${esc(x.repo || '')}/commit/${esc(c[0])}" target="_blank" rel="noopener"><span class="mono">${esc(c[0])}</span></a>
-      ${esc(c[1])} ${esc(c[2])}</li>`).join('')}${x.commits.length >= 5 ? '<li>and maybe more</li>' : ''}</ul>` : ''}`).join(' ')}
+      ${esc(c[1])} ${esc(c[2])}</li>`).join('')}${x.commits.length >= 5 ? '<li>and maybe more</li>' : ''}</ul>` : ''}
+    ${x.odd_n ? `<p>${x.flags_only ? 'It' : 'Its matches.csv also'} has ${x.odd_n} row${x.odd_n > 1 ? 's' : ''} whose compiler flags aren't /O1, /O2 or /O2 /GR.
+      match.py puts a row's flags on cl's command line on this PC, where they can write or read files anywhere:</p>
+      <ul>${x.odd.map(o => `<li class="mono">${esc(o)}</li>`).join('')}${x.odd_n > x.odd.length ? `<li>and ${x.odd_n - x.odd.length} more</li>` : ''}</ul>` : ''}`).join(' ')}
     The fleet runs those tools on this PC and tells the AI what HOW-TO-MATCH.md says: look at the changes on GitHub, and OK them only if they're the team's own work.
-    <span class="btns"><button class="primary" data-tools="${esc(JSON.stringify(Object.fromEntries(held.map(([w, x]) => [w, x.tree]))))}">OK, run the new tools</button></span></div>` : '';
+    <span class="btns"><button class="primary" data-tools="${esc(JSON.stringify(Object.fromEntries(held.map(([w, x]) => [w, x.tree]))))}">${held.every(([, x]) => x.flags_only) ? 'OK, use these flags' : 'OK, run the new tools'}</button></span></div>` : '';
 }
+let aclWas = '';
+function drawAcl(a) {   // this app's folder, code or keys that other accounts on this PC can change (read only: you fix it)
+  const k = JSON.stringify(a || {});
+  if (k === aclWas) return;
+  aclWas = k;
+  const o = a?.open || [], who = [...new Set(o.flatMap(x => x[1]))];
+  $('#aclwarn').hidden = !o.length;
+  $('#aclwarn').innerHTML = o.length ? `<div class="warn mapwait"><b>Other accounts on this PC can change this app${a.ok ? '' : ': the fleet won\'t start until that\'s fixed or you OK it'}.</b>
+    ${esc(who.join(', '))} may change <span class="mono">${esc(o[0][0])}</span>${o.length > 1 ? ` and ${o.length - 1} more of its files and folders
+    (${esc(o.slice(1, 4).map(x => x[0].split('/').pop()).join(', '))}${o.length > 4 ? ', ...' : ''})` : ''}. Anyone who signs in to this PC could then change
+    what the fleet runs, or your keys.
+    <b>Fix:</b> move the folder under your own profile, for example <span class="mono">${esc(a.home + '\\lsc4-fleet')}</span>, and run start.cmd from
+    there; or, in the folder's Properties &gt; Security, take Modify and Write away from ${esc(who.join(' and '))}. This page checks again by itself.
+    ${a.ok ? '<span class="muted">You OK\'d starting anyway.</span>' : '<span class="btns"><button data-acl>OK, start anyway (asks once)</button></span>'}</div>` : '';
+}
+$('#aclwarn').onclick = async e => {
+  if (e.target.closest('button[data-acl]')) draw(await api('/api/acl-ok', {}).catch(() => V));
+};
 $('#toolswait').onclick = async e => {
   const b = e.target.closest('button[data-tools]');
   if (b) draw(await api('/api/tools-ok', { trees: JSON.parse(b.dataset.tools) }).catch(() => V));
@@ -162,7 +185,7 @@ function drawSign(m) {   // this PC's sign-in to the map: its own token, from a 
   signWas = k;
   $('#mapsign').innerHTML = (m.paired && m.waiting
     ? `<span class="bad">This PC is paired with the map${m.login ? ' as ' + esc(m.login) : ''}, but you have another PC paired there: this one sends and gets
-       nothing until you press OK for it on that PC's own settings page (within a day).</span> <button data-sign="out">Sign this PC out</button>`
+       nothing until you press OK for it on that PC's own settings page (within a day). That page shows this PC's lock, below: check they're the same.</span> <button data-sign="out">Sign this PC out</button>`
     : m.paired
     ? `<span class="muted">This PC is paired with the map${m.login ? ' as ' + esc(m.login) : ''}: it has its own token there, and gh's token stays here.</span>
        <button data-sign="out" title="Its token stops working on the map, and it sends nothing until you pair it again">Sign this PC out</button>`
@@ -183,6 +206,7 @@ $('#mapsign').onclick = async e => {
 function drawLive(o) {
   drawWait(o.wait);
   drawTools(o.tools);
+  drawAcl(o.acl);
   drawSign(o.map);
   V.running = o.running;
   V.jobs = o.jobs;

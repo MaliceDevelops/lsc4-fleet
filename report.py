@@ -41,7 +41,7 @@ URL = os.environ.get('LSC4_SIGNIN') or 'https://lsc4-signin.billy-60b.workers.de
 KEEP = ('me', 'at', 'err', 'now', 'agents', 'fleet', 'usage', 'prs', 'alerts', 'near', 'mycpp', 'setup')
 MAX = 65536   # the mailbox's cap
 DROP = {'cwd'}   # a Codex thread's working folder
-PATH = re.compile(r'(?<![\w/.:])(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|mnt|tmp|[A-Za-z])/)[^\s"\'<>|]*')
+PATH = re.compile(r'(?<![\w/.:])(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home|mnt|tmp|[A-Za-z])/)[^"\'<>|\r\n]*')   # to the end: a path may hold spaces
 PORT = None   # the port this portal runs on (server.py sets it); else settings.json's
 
 
@@ -180,7 +180,8 @@ def unseal(k, ct):
 
 CONNECTS = ('direct', 'litellm', 'claude-cli', 'codex-cli', 'opencode-cli')
 FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'max_tokens', 'jobs', 'batch', 'enabled', 'helps')
-dest = lambda a: ' '.join(str(a.get(k) or '') for k in ('connect', 'base_url', 'litellm_model'))   # where an agent's keys go
+route = lambda a: str(a.get('litellm_model') or a.get('api_model') or '') if a.get('connect') == 'litellm' else ''   # as config.litellm_config
+dest = lambda a: ' '.join(str(x or '') for x in (a.get('connect'), a.get('base_url'), route(a) or a.get('litellm_model')))   # where its keys go
 
 
 def found(k, p):
@@ -239,7 +240,10 @@ def tools_change(s):
             except (KeyError, OSError, RuntimeError):
                 new = []
             TOOLS[key] = [l.split('\t', 2) for l in new if l.count('\t') == 2]
-        out[w] = {'repo': s.get(k), 'tree': t, 'since': was.get('at', 0), 'commits': TOOLS[key]}
+        odd = config.ODD_AT.get((d, 'origin/main')) or [] if ' odd-' in t and not was.get('tree', '').endswith(t[t.index(' odd-'):]) else []
+        out[w] = {'repo': s.get(k), 'tree': t, 'since': was.get('at', 0), 'commits': TOOLS[key],
+                  'odd': [config.plain(o)[:80] for o in odd[:10]], 'odd_n': len(odd),   # matches.csv rows with other flags
+                  'flags_only': bool(was) and t.split(' odd-')[0] == was.get('tree', '').split(' odd-')[0]}   # tools/ and guide as OK'd
     return out
 
 
@@ -285,7 +289,7 @@ def pair(code):
     if not me:
         raise ValueError('sign in to GitHub on this PC first (gh auth login): a PC pairs only with the GitHub account it is signed in to')
     try:
-        r = send('/pair', json.dumps({'code': c}))
+        r = send('/pair', json.dumps({'code': c, 'fp': fingerprint()}))   # its lock: your other PC's OK prompt shows it to compare
     except urllib.error.HTTPError as e:
         said = e.read()[:300].decode(errors='replace')
         try:
@@ -342,11 +346,12 @@ def map_state():
 
 
 ASK_ID = re.compile(r'^[0-9a-f]{12}$')
+FP = re.compile(r'^[0-9A-F]{4}( [0-9A-F]{4}){4}$')   # a lock fingerprint, as fingerprint() writes it
 
 
 def asks(a):
     """PCs paired as you after this one: each counts only once you OK it on this PC's settings page (pair_<id> asks)."""
-    a = {'pair_' + x['id']: {'id': x['id'], 'at': x['at']} for x in (a if isinstance(a, list) else [])[:5]
+    a = {'pair_' + x['id']: {'id': x['id'], 'at': x['at'], 'fp': x['fp'] if FP.match(str(x.get('fp'))) else ''} for x in (a if isinstance(a, list) else [])[:5]
          if isinstance(x, dict) and ASK_ID.match(str(x.get('id'))) and type(x.get('at')) is int}
     w = waits()
     nw = dict({k: x for k, x in w.items() if not k.startswith('pair_') or k in a}, **{k: w.get(k, x) for k, x in a.items()})
@@ -617,13 +622,17 @@ def run(cmd, a):
         held = ch.pop('base_url') if 'base_url' in ch and not ag.get('keys') and not near(ch['base_url'], v['presets']) else None
         # an AI app on this PC (a *-cli connection) can use tools here: switching to one waits for an OK on this PC
         held_cli = ch.pop('connect') if str(ch.get('connect', '')).endswith('-cli') else None
-        # LiteLLM's model picks the provider it goes to (and with a cloud sign-in, whose account): an OK here too
-        held_lm = ch.pop('litellm_model') if 'litellm_model' in ch else None
+        # LiteLLM's route (its litellm_model, else its api_model) picks the provider it goes to, and with a cloud sign-in
+        # whose account: a new one, or a switch to LiteLLM, waits for an OK here too (an agent with keys: guard refuses it)
+        lm = ch.get('connect', ag.get('connect')) == 'litellm'
+        held_lm = {k: ch.pop(k) for k in ('connect', 'litellm_model', 'api_model') if k in ch and not ag.get('keys') and
+                   (k == 'litellm_model' or lm and (k == 'api_model' or ag.get('connect') != 'litellm'))} or None
         b = next(x for x in new if x['name'] == ag['name'])
         b.update(ch)
+        lm_to = held_lm and route(dict(b, **held_lm))
         out = 'saved %s: %s. It takes effect when %s restarts.' % (ag['name'], ', '.join('%s %s -> %s' % (k, ag.get(k, '') if ag.get(k, '') != '' else '(empty)',
-              x if x != '' else '(empty)') for k, x in ch.items()) or ('nothing else changed' if held or held_cli else 'nothing changed'), b['name'])
-        for what, x in (('address', held), ('connection', held_cli), ('LiteLLM model', held_lm)):
+              x if x != '' else '(empty)') for k, x in ch.items()) or ('nothing else changed' if held or held_cli or held_lm else 'nothing changed'), b['name'])
+        for what, x in (('address', held), ('connection', held_cli), ('LiteLLM route', held_lm and (lm_to or '(none)'))):
             if x is not None:
                 out += ' Its new %s %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (what, x, PORT or 8787)
     guard(ags, new)
@@ -634,14 +643,14 @@ def run(cmd, a):
             w.pop(ag['name'], None)
         if 'connect' in a or 'name' in a:
             w.pop('cli_' + ag['name'], None)
-        if 'litellm_model' in a or 'name' in a:
+        if {'litellm_model', 'api_model', 'connect', 'name'} & set(a):
             w.pop('lm_' + ag['name'], None)
         if held:
             w[b['name']] = {'base_url': held, 'at': int(time.time())}
         if held_cli:
             w['cli_' + b['name']] = {'connect': held_cli, 'at': int(time.time())}
-        if held_lm is not None:
-            w['lm_' + b['name']] = {'litellm_model': held_lm, 'at': int(time.time())}
+        if held_lm:   # with the route it gives, which the OK must still give
+            w['lm_' + b['name']] = dict(held_lm, route=lm_to, at=int(time.time()))
         waits(w)
     return out
 
@@ -717,7 +726,8 @@ def answer(cid, fn):
 def selftest():
     got = clean({'cwd': 'C:\\x', 'a': ['ran F:/Users/billy/x.py ok', 'https://github.com/a/b/pull/1', '/c/Users/b/y',
                                        'C:\\Users\\b\\z', 'at \\\\pc\\share\\q', '12:30 / 3:00', 'http://127.0.0.1:11434/v1']})
-    assert got == {'a': ['ran [path] ok', 'https://github.com/a/b/pull/1', '[path]', '[path]', 'at [path]', '12:30 / 3:00', 'http://127.0.0.1:11434/v1']}, got
+    assert clean('cl at C:/Users/Jane Doe/xdk/cl.exe') == 'cl at [path]' and clean('image D:\\My Games\\GTA IV\\a.bin') == 'image [path]'
+    assert got == {'a': ['ran [path]', 'https://github.com/a/b/pull/1', '[path]', '[path]', 'at [path]', '12:30 / 3:00', 'http://127.0.0.1:11434/v1']}, got
     st = {'me': 'x', 'alerts': [{'id': 1, 'kind': 'merged', 'title': 'ran C:\\a\\b'}], 'near': [['82000000', .9, '9/10', 'w', '3']],
           'mycpp': {'fns': 1, 'bytes': 2}, 'prs': {'cpp': {'prs': [{'state': 'MERGED', 'mergedAt': str(i)} for i in range(30)]}}, 'at': {'x': 1}, 'now': 5}
     body, dg = payload(json.loads(json.dumps(st)))
@@ -825,6 +835,7 @@ def selftest_tools():
         assert config.tools_held() == ['cpp', 'rust']
         t = tools_change({'cpp_repo': 'a/b'})
         assert [c[2] for c in t['cpp']['commits']] == ['y.py added', 'match.py: runs more'] and t['cpp']['repo'] == 'a/b' and t['cpp']['since'] > 0, t
+        assert not t['cpp']['flags_only'] and not t['rust']['flags_only']
         config.tools_record()   # Start fleet again (the map can press it): OKs nothing
         assert config.tools_held() == ['cpp', 'rust']
         try:
@@ -842,6 +853,20 @@ def selftest_tools():
         assert config.tools_held() == ['cpp']
         config.tools_record({'cpp': tools_change({})['cpp']['tree']})
         assert config.tools_held() == []
+        # the review's flags case: matches.csv rows with other flags wait for the same OK (match.py puts them on cl's line)
+        commit(d, 'matches.csv', 'address,symbol,flags\n82000000,a,/O2\n82000010,b,/O2 /GR\n', 'rows')
+        assert config.tools_held() == [] and config.flags_held(d) == '' and tools_change({}) == {}
+        commit(d, 'matches.csv', 'address,symbol,flags\r\n82000000,a,/O2\r\n82000010,b,/O2 /FA /Fa..\\..\\start.cmd\r\n', 'odd row')
+        t = tools_change({})
+        assert config.tools_held() == ['cpp'] and t['cpp']['odd'] == ['82000010 /O2 /FA /Fa..\\..\\start.cmd'] and t['cpp']['odd_n'] == 1, t
+        assert t['cpp']['flags_only']   # the page and board say matches.csv, not tools/
+        assert "aren't /O1" in config.flags_held(d)   # the clone's own file, as match.py reads it
+        os.remove(config.TOOLS_SEEN); config.tools_record()   # a first Set up or Start never OKs them
+        assert config.tools_held() == ['cpp'] and config.flags_held(d)
+        config.tools_record({'cpp': t['cpp']['tree']})   # this PC's page OKs what it showed
+        assert config.tools_held() == [] and config.flags_held(d) == '' and tools_change({}) == {}
+        open(d + '/matches.csv', 'a').write('82000020,c,/O1 /FIx.h\n')   # one more in the clone's file: held again
+        assert config.flags_held(d)
     finally:
         config.WT, config.RN, config.TOOLS_SEEN = old
         TOOLS.clear()
@@ -857,12 +882,12 @@ def selftest_pair():
     PAIRED = tempfile.mkdtemp() + '/pc.json'
     def fake(path, body, tok=None):
         sent.append((path, body, tok))
-        if path == '/pair' and json.loads(body) == {'code': 'MAQQRRYX'}:   # a code from someone else's board
+        if path == '/pair' and json.loads(body)['code'] == 'MAQQRRYX':   # a code from someone else's board
             return {'token': 'lsc4pc_' + 'm' * 43, 'login': 'mallory'}
-        if path == '/pair' and json.loads(body) == {'code': 'W8TQ2NNP'}:   # you have a PC paired already: this one waits for its OK
+        if path == '/pair' and json.loads(body)['code'] == 'W8TQ2NNP':   # you have a PC paired already: this one waits for its OK
             return {'token': 'lsc4pc_' + 'w' * 43, 'login': 'alice', 'waiting': True}
         if path == '/pair':
-            if json.loads(body) != {'code': 'K7QF3XPM'}:
+            if json.loads(body) != {'code': 'K7QF3XPM', 'fp': fingerprint()}:
                 raise urllib.error.HTTPError(URL + path, 401, 'no', {}, io.BytesIO(b'{"error":"that pairing code is wrong, used or expired"}'))
             return {'token': 'lsc4pc_' + 'a' * 43, 'login': 'alice'}
         if tok == 'lsc4pc_dead':
@@ -891,7 +916,7 @@ def selftest_pair():
             pair('MAQQ-RRYX'); assert False   # another account's code: refused, and its token dropped at once
         except ValueError as e:
             assert '"mallory"' in str(e) and 'as Alice' in str(e) and not paired() and sent[-1] == ('/unpair', '{}', 'lsc4pc_' + 'm' * 43)
-        assert pair(' k7qf-3xpm ') == 'alice' and sent[-1] == ('/pair', '{"code": "K7QF3XPM"}', None)   # no Authorization at all
+        assert pair(' k7qf-3xpm ') == 'alice' and sent[-1] == ('/pair', json.dumps({'code': 'K7QF3XPM', 'fp': fingerprint()}), None)   # no Authorization at all
         call('/pending'); call('/report', '{}')
         assert [t for _, _, t in sent[-2:]] == ['lsc4pc_' + 'a' * 43] * 2
         assert map_state()['paired'] and map_state()['login'] == 'alice' and 'token' not in map_state()
@@ -918,8 +943,10 @@ def selftest_pair():
         keep_w, WAIT_ = globals()['WAIT'], tempfile.mkdtemp() + '/w.json'
         globals()['WAIT'] = WAIT_
         try:   # the PCs paired as you after this one: each an ask on this PC's page, gone when the map drops it
-            polled({'asks': [{'id': '0123456789ab', 'at': 5}, {'id': '../x', 'at': 1}, {'id': 'abcdefabcdef', 'at': '1'}, 'x']})
-            assert waits() == {'pair_0123456789ab': {'id': '0123456789ab', 'at': 5}}
+            polled({'asks': [{'id': '0123456789ab', 'at': 5, 'fp': 'AB12 CD34 EF56 0789 ABCD'}, {'id': '../x', 'at': 1}, {'id': 'abcdefabcdef', 'at': '1'}, 'x',
+                             {'id': '0123456789ac', 'at': 6, 'fp': '<b>AB12</b>'}]})   # each with the lock its PC sent, to compare
+            assert waits() == {'pair_0123456789ab': {'id': '0123456789ab', 'at': 5, 'fp': 'AB12 CD34 EF56 0789 ABCD'},
+                               'pair_0123456789ac': {'id': '0123456789ac', 'at': 6, 'fp': ''}}, waits()
             polled({'asks': [{'id': '0123456789ab', 'at': 5}]}); assert list(waits()) == ['pair_0123456789ab']
             polled({}); assert waits() == {}
             paired({'token': 'lsc4pc_' + 'a' * 43, 'login': 'alice'})   # (the stand-in mailbox still holds the w token back)
@@ -972,10 +999,38 @@ def selftest_wait():
         run('set', {'agent': 'b', 'connect': 'direct'})   # a newer choice: the old ask goes
         assert 'cli_b' not in waits()
         out = run('set', {'agent': 'b', 'litellm_model': 'openai/x', 'jobs': 4})   # LiteLLM's model picks the provider: waits too
-        assert 'LiteLLM model openai/x waits for OK' in out and saved[-1]['agents'][0].get('litellm_model', '') == '' and saved[-1]['agents'][0]['jobs'] == 4, out
-        assert waits()['lm_b'] == {'litellm_model': 'openai/x', 'at': waits()['lm_b']['at']}
+        assert 'LiteLLM route (none) waits for OK' in out and saved[-1]['agents'][0].get('litellm_model', '') == '' and saved[-1]['agents'][0]['jobs'] == 4, out
+        assert waits()['lm_b'] == {'litellm_model': 'openai/x', 'route': '', 'at': waits()['lm_b']['at']}
         run('set', {'agent': 'b', 'litellm_model': ''})   # a newer ask, for what it has now: the old ask goes
         assert 'lm_b' not in waits()
+        # the review's route case: config.litellm_config routes by api_model when litellm_model is empty. A switch to
+        # LiteLLM waits with its route, and so does a new api_model once it's on LiteLLM; elsewhere api_model is a model name
+        out = run('set', {'agent': 'b', 'connect': 'litellm', 'api_model': 'vertex_ai/gemini-pro', 'jobs': 5})
+        assert 'LiteLLM route vertex_ai/gemini-pro waits for OK' in out and saved[-1]['agents'][0]['connect'] == 'direct', out
+        assert saved[-1]['agents'][0].get('api_model', '') == '' and saved[-1]['agents'][0]['jobs'] == 5
+        assert waits()['lm_b'] == {'connect': 'litellm', 'api_model': 'vertex_ai/gemini-pro', 'route': 'vertex_ai/gemini-pro', 'at': waits()['lm_b']['at']}
+        ags[0]['api_model'] = 'vertex_ai/x'   # set while it was direct, then a bare switch: waits with the route it gives
+        run('set', {'agent': 'b', 'connect': 'litellm'})
+        assert saved[-1]['agents'][0]['connect'] == 'direct' and waits()['lm_b'] == {'connect': 'litellm', 'route': 'vertex_ai/x', 'at': waits()['lm_b']['at']}
+        run('set', {'agent': 'b', 'api_model': 'gpt-5'})   # still direct: a model name, saved; the switch's ask goes
+        assert saved[-1]['agents'][0]['api_model'] == 'gpt-5' and 'lm_b' not in waits()
+        ags[:] = [{'name': 'b', 'connect': 'litellm', 'base_url': '', 'api_model': 'openrouter/x', 'keys': [{'name': 'b_1', 'set': True}]}]
+        for ch in ({'api_model': 'bedrock/converse/y'}, {'litellm_model': 'bedrock/y'}, {'connect': 'direct'}):
+            try:   # with keys: its route is where they go, so the map can't change it
+                run('set', dict(ch, agent='b')); assert False, ch
+            except ValueError as e:
+                assert 'has keys' in str(e)
+        ags[0]['litellm_model'] = 'openrouter/x'
+        run('set', {'agent': 'b', 'api_model': 'y'})   # keys and a route of its own: api_model is only a name, saved
+        assert 'lm_b' not in waits() and saved[-1]['agents'][0]['api_model'] == 'y' and dest(saved[-1]['agents'][0]) == dest(ags[0])
+        del ags[0]['litellm_model']
+        ags[0]['keys'] = []   # on LiteLLM with no keys: a new model id is a new route, and waits
+        run('set', {'agent': 'b', 'api_model': 'bedrock/converse/y'})
+        assert saved[-1]['agents'][0]['api_model'] == 'openrouter/x' and waits()['lm_b']['route'] == 'bedrock/converse/y' and 'connect' not in waits()['lm_b']
+        waits({})
+        assert dest(ags[0]) == 'litellm  openrouter/x' and dest(dict(ags[0], connect='direct')) == 'direct  ' and \
+            dest({'connect': 'direct', 'litellm_model': 'z'}) == 'direct  z'   # unchanged for an agent off LiteLLM
+        ags[:] = [{'name': 'b', 'connect': 'direct', 'base_url': '', 'keys': []}]
         assert add_agent(ags, P, 'opencode-free')[1] == 'opencodefree' and add_agent(ags, P, 'opencode-free')[0][-1]['connect'] == 'opencode-cli'
         # paths: typed on the map they wait; the board learns only that one waits, never the path
         opened = {}

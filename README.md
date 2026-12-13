@@ -29,6 +29,9 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 
 ## By hand
 
+0. Keep this folder under your own profile, for example `C:\Users\<you>\lsc4-fleet`. On another drive's root, or in
+   `C:\ProgramData`, other accounts on this PC can usually change it, and with it what the fleet runs and your keys.
+   The settings page says so if they can, with the fix, and Start waits until you fix it or OK it once there.
 1. Double-click `start.cmd`. It installs what Python needs and opens the settings page,
    http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start and
    answers only calls that carry it, so other programs and other users of this PC can't drive it.
@@ -62,19 +65,23 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   and answers `/api/...` only with it: other programs and other users of this PC can't drive it.
 - **The map gets only what it needs.** The PC pairs with a one-time code and gets its own token for the map; your `gh`
   token never leaves the PC, and a code from another GitHub account than this PC's is refused. Once a PC of yours is
-  paired, another one pairing as you gets nothing until you OK it on this page. A key typed on the map is locked to
+  paired, another one pairing as you gets nothing until you OK it on this page, which shows that PC's lock to compare
+  with its own page; while 3 wait, a 4th is refused rather than one dropped. A key typed on the map is locked to
   this PC's lock: a browser trusts it only once you type all 20 of its characters there, from this page. A path, a new
-  address, a repo that isn't the project's own, a LiteLLM model, a command-line agent or removing a key, sent from the
-  map, waits for **OK, use it** on this page; the OK is for what the page showed, and refused if the map changed it
+  address, a repo that isn't the project's own, a LiteLLM route (its LiteLLM model, or its model id once it goes
+  through LiteLLM), a command-line agent or removing a key, sent from the map, waits for **OK, use it** on this page; the OK is for what the page showed, and refused if the map changed it
   since. The PC runs at most 30 of the map's commands in 10 minutes.
 - **The team's tools wait for your OK.** The fleet runs both repos' `tools/` on your PC and tells the AI what
   `HOW-TO-MATCH.md` says. It records them the first time you set up or start; when either changes on main, it claims
   and compiles nothing (and Dry-run and Check setup's test compile refuse) until you press **OK, run the new tools** on
-  this page, which lists the new commits. The map can't OK it. A repo source the AI's code includes may include only
-  what the AI's own code may, so no file from outside the repo reaches the compiler's errors.
+  this page, which lists the new commits. The map can't OK it. A `matches.csv` row whose compiler flags aren't
+  `/O1`, `/O2` or `/O2 /GR` waits for the same OK, even the first time: `match.py` puts a row's flags on `cl`'s command
+  line, where they could write files anywhere. A repo source the AI's code includes may include only
+  what the AI's own code may, so no file from outside the repo reaches the compiler's errors, and each try compiles
+  alone in a fresh, empty folder that's deleted afterwards.
 - **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
   holds only its sign-in (and not at all if its code-mode host is on), OpenCode with an empty config folder. A
-  committed source keeps only its first comment line. A model name is passed as `--model=NAME`, never as a switch, and
+  committed source keeps only its first comment line, and a PR's "what changed" lines can't open links or mentions. A model name is passed as `--model=NAME`, never as a switch, and
   what a model or the map chose shows up in PRs and claims without @mentions, #numbers or links.
 - **The LiteLLM proxy gets a new random admin key each time it starts** (it was the fixed `sk-local` before), and runs
   one pinned LiteLLM release.

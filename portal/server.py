@@ -690,6 +690,8 @@ def settings_view():
                      or k.startswith(('add_', 'pair_'))
                      or k[5:] in kn and k.startswith('drop_') or k in ('cpp_repo', 'rust_repo', 'path_xdk', 'path_image')},
             'tools': report.tools_change(s),   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
+            # this app's folder, code or keys that other accounts on this PC can change: said plainly, with the fix
+            'acl': {'open': config.acl_open(), 'ok': config.acl_ok(), 'home': os.path.expanduser('~')},
             'map': report.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
 
 
@@ -721,7 +723,10 @@ def map_wait(name, ok, seen=None):
             raise ValueError('%s is gone' % n)
         if a.get('keys'):
             raise ValueError('%s has keys now: change it in its card here' % a['name'])
-        new = {'connect': x['connect']} if name.startswith('cli_') else {'litellm_model': x['litellm_model']} if name.startswith('lm_') else {'base_url': x['base_url']}
+        new = {'connect': x['connect']} if name.startswith('cli_') else {k: x[k] for k in ('connect', 'litellm_model', 'api_model') if k in x} \
+            if name.startswith('lm_') else {'base_url': x['base_url']}
+        if name.startswith('lm_') and 'route' in x and report.route(dict(a, **new)) != x['route']:   # its card changed since
+            raise ValueError("%s's LiteLLM route would not be %s now: look at it again" % (n, x['route'] or '(none)'))
         save_settings({'agents': [dict(b, **new) if b is a else b for b in s['agents']]})
     report.waits(w)
 
@@ -838,7 +843,7 @@ def dry_run(name, say):
         say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (about a minute)')
         config.git('fetch', '-q', 'origin', 'main', cwd=config.RN)
         if held := config.tools_held():   # the team changed tools/: none of it runs until you OK it on this page
-            say("not run: the %s tools/ or HOW-TO-MATCH.md changed since you OK'd them. OK them at the top of this page first." % ' and '.join(
+            say("not run: the %s tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them. OK them at the top of this page first." % ' and '.join(
                 {'cpp': "C++ repo's", 'rust': "Rust repo's"}[w] for w in held))
             return False
         config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)
@@ -933,6 +938,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if act == 'drain':   # state/fleet.stop: each fleet finishes the batches in hand, claims no more, then stops
                     open(STOP, 'w').close()
                     return self.send_json(dict(settings_view(), output='state/fleet.stop is there: each fleet finishes the batches in hand, claims no more and stops. Start fleet takes it away.'))
+                if act in ('up', 'restart') and config.acl_open() and not config.acl_ok():   # the map can press Start too
+                    raise ValueError("not started: other accounts on this PC can change this app's folder, code or keys. "
+                                     "Fix that (the top of this PC's settings page says how), or press OK there once.")
                 if act == 'up' and os.path.exists(STOP):   # Start means claim again
                     os.remove(STOP)
                     out = 'took away state/fleet.stop\n'
@@ -942,6 +950,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json(dict(settings_view(), output=out))
             if path == '/api/map-wait':   # this page's OK (or No) for what the map asked for; the map can't send this
                 map_wait(str(body.get('agent')), body.get('ok') is True, body.get('seen'))
+                return self.send_json(settings_view())
+            if path == '/api/acl-ok':   # this page's OK, once, to start from a folder others can change; the map can't send this
+                config.write(config.ACL_OK, {'at': int(time.time()), 'open': config.acl_open()})
                 return self.send_json(settings_view())
             if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this
                 config.tools_record({k: str(v) for k, v in (body.get('trees') or {}).items() if k in ('cpp', 'rust')})
@@ -1017,6 +1028,24 @@ def selftest():
             assert 'now' in report.portal('/api/state')
         finally:
             report.PORT = kp
+        # the review's folder case: others can change this app's folder, so Start (the page's or the map's) is refused
+        # until it's fixed or this page OKs it once; the check itself only reads the permissions
+        g, ran = globals(), []
+        ka = config.acl_open, config.ACL_OK, g['fleet_cmd'], g['settings_view'], config.tools_record
+        config.acl_open, config.ACL_OK = (lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users'])]), td + '/acl_ok.json'
+        g['fleet_cmd'], g['settings_view'], config.tools_record = (lambda *a: ran.append(a) or 'started'), (lambda: {}), (lambda trees=None: None)
+        try:
+            ok = dict(post, **{'X-Portal-Token': TOKEN[0]})
+            for act in ('up', 'restart'):
+                assert call('/api/fleet', ok, json.dumps({'action': act}).encode()) == 400 and not ran
+            assert call('/api/fleet', ok, b'{"action": "stop"}') == 200 and ran == [('--stop',)]   # stopping is never held
+            assert call('/api/acl-ok', post, b'{}') == 403 and not config.acl_ok()   # the pass, as every /api/*
+            assert call('/api/acl-ok', ok, b'{}') == 200 and config.acl_ok()
+            assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and ran[-1] == ('--up',)
+            os.remove(config.ACL_OK); config.acl_open = lambda paths=None: []   # fixed: no OK needed
+            assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and len(ran) == 3
+        finally:
+            config.acl_open, config.ACL_OK, g['fleet_cmd'], g['settings_view'], config.tools_record = ka
         srv.shutdown()
     finally:
         config.token_file, TOKEN[0] = kt, ''
@@ -1132,6 +1161,17 @@ def selftest():
             ok('cli_opencodefree'); ok('lm_opencodefree')
             assert config.load()['agents'][-1]['litellm_model'] == 'openai/x'
             assert config.load()['agents'][-1]['connect'] == 'codex-cli'
+            # the review's route case: a switch to LiteLLM waits with the route it gives; OK'd only while it still gives it
+            report.waits({'lm_opencodefree': {'connect': 'litellm', 'route': 'openai/x', 'at': 1}})
+            shown = settings_view()['wait']['lm_opencodefree']
+            save_settings({'agents': [dict(b, litellm_model='', api_model='vertex_ai/y') if b['name'] == 'opencodefree' else b for b in config.load()['agents']]})
+            try:
+                map_wait('lm_opencodefree', True, shown); assert False
+            except ValueError as e:
+                assert 'would not be openai/x' in str(e) and config.load()['agents'][-1]['connect'] == 'codex-cli'
+            report.waits({'lm_opencodefree': {'connect': 'litellm', 'api_model': 'openai/x', 'route': 'openai/x', 'at': 1}})
+            ok('lm_opencodefree')
+            assert (config.load()['agents'][-1]['connect'], config.load()['agents'][-1]['api_model']) == ('litellm', 'openai/x')
         finally:
             report.WAIT = keep_w
         assert 'sk-secret' not in json.dumps(settings_view()) and settings_view()['settings']['agents'][0]['keys'] == [{'name': 'muse_1', 'set': True}]

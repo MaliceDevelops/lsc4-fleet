@@ -7,7 +7,7 @@ state/ holds the fleet's own clones (state/cpp, state/rust), each worker's harne
 
   python -I config.py --selftest
 """
-import json, os, re, secrets, shutil, subprocess, sys, time
+import csv, hashlib, io, json, os, re, secrets, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/')
 STATE = HERE + '/state'
@@ -304,12 +304,56 @@ def tools_seen():
 STEER = ('tools', 'HOW-TO-MATCH.md')   # what of a repo runs here (tools/) or steers what the AI is told (the guide)
 
 
+FLAGS = re.compile(r'/O[12](?: /GR)?')   # the compiler flags a matches.csv row may have here (and a model's reply)
+ODD = {}   # a matches.csv's git blob id -> its rows with other flags
+ODD_AT = {}   # (clone, rev) -> those rows, as tools_tree last saw them (for the settings page)
+
+
+def odd_rows(raw, blob=None):
+    """The rows of matches.csv (bytes) whose flags aren't FLAGS, as 'ADDRESS flags'. match.py puts a row's flags on cl's
+    command line, where /Fa or /FI could write or read any file, so those wait for an OK like tools/. Read as match.py
+    reads it (universal newlines; delimiters are ASCII in any encoding)."""
+    blob = blob or hashlib.sha1(b'blob %d\0' % len(raw) + raw).hexdigest()
+    if blob not in ODD:
+        text = raw.decode('utf-8', 'replace').replace('\r\n', '\n').replace('\r', '\n')
+        try:
+            ODD[blob] = ['%s %s' % (r.get('address'), r.get('flags')) for r in csv.DictReader(io.StringIO(text))
+                         if not isinstance(r.get('flags'), str) or not FLAGS.fullmatch(r['flags'])]
+        except csv.Error as e:
+            ODD[blob] = ['(matches.csv does not read as CSV: %s)' % e]
+    return ODD[blob]
+
+
+def odd_id(odd):
+    return ' odd-' + hashlib.sha256('\n'.join(odd).encode('utf-8')).hexdigest()[:16] if odd else ''
+
+
 def tools_tree(d, rev='origin/main'):
-    """The git ids of tools/ and HOW-TO-MATCH.md at rev in the clone d, as one ('' when there's no tools/): a change to
-    either waits for an OK on this PC."""
-    r = subprocess.run(['git', '-C', d, 'ls-tree', rev, '--', *STEER], capture_output=True, text=True, creationflags=NOWIN)
+    """The git ids of tools/ and HOW-TO-MATCH.md at rev in the clone d, as one ('' when there's no tools/), and of
+    matches.csv's rows with odd flags when it has any: a change to any of them waits for an OK on this PC."""
+    r = subprocess.run(['git', '-C', d, 'ls-tree', rev, '--', *STEER, 'matches.csv'], capture_output=True, text=True, creationflags=NOWIN)
     ids = {p: l.split()[2] for l in r.stdout.splitlines() if '\t' in l for p in [l.split('\t', 1)[1]]} if r.returncode == 0 else {}
-    return ' '.join(ids.get(p, '-') for p in STEER) if 'tools' in ids else ''
+    if 'tools' not in ids:
+        return ''
+    odd = []
+    if 'matches.csv' in ids:
+        b = subprocess.run(['git', '-C', d, 'cat-file', 'blob', ids['matches.csv']], capture_output=True, creationflags=NOWIN)
+        odd = odd_rows(b.stdout, ids['matches.csv']) if b.returncode == 0 else ['(matches.csv could not be read)']
+    ODD_AT[d, rev] = odd
+    return ' '.join(ids.get(p, '-') for p in STEER) + odd_id(odd)
+
+
+def flags_held(wt):
+    """'' when every row of the matches.csv match.py reads in wt has FLAGS, or its odd ones are as OK'd on this PC's
+    settings page; else why not. Checked before any compile, since match.py uses a listed row's flags."""
+    try:
+        odd = odd_rows(open(wt + '/matches.csv', 'rb').read())
+    except FileNotFoundError:
+        return ''
+    if not odd or (tools_seen().get('cpp') or {}).get('tree', '').endswith(odd_id(odd)):
+        return ''
+    return ("matches.csv has %d row(s) whose compiler flags aren't /O1, /O2 or /O2 /GR (%s), and they go on cl's command "
+            "line here: OK them at the top of this PC's settings page first" % (len(odd), odd[0][:60]))
 
 
 def tools_held():
@@ -330,8 +374,64 @@ def tools_record(trees=None):
             continue
         if trees is not None and trees[w] != t:
             raise ValueError("the %s repo's tools/ changed again since this page showed it: look again" % ('C++' if w == 'cpp' else 'Rust'))
+        if trees is None:   # odd matches.csv flags are never OK'd for you, even the first time
+            t = t.split(' odd-')[0]
         s[w] = {'commit': git('rev-parse', 'origin/main', cwd=d).strip(), 'tree': t, 'at': int(time.time())}
     write(TOOLS_SEEN, s)
+
+
+WIDE = {'S-1-1-0': 'Everyone', 'S-1-5-32-545': 'Users', 'S-1-5-11': 'Authenticated Users'}   # by SID: any language
+CHANGE = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000   # write, add, delete, ACL, owner, generic
+ACL_OK = STATE + '/acl_ok.json'   # you OK'd running the fleet from a folder others can change (once)
+
+
+def guarded():
+    """What the fleet runs or keeps secret here: the app's folder, its code, keys.json and the map's lock (map_key.json)."""
+    import glob
+    return [HERE, HERE + '/portal', KEYS_FILE, STATE + '/map_key.json'] + sorted(
+        p.replace('\\', '/') for g in ('*.py', '*.cmd', 'requirements.txt', 'portal/*') for p in glob.glob(HERE + '/' + g))
+
+
+def acl_open(paths=None):
+    """[(path, [who])]: those of guarded() that Everyone, Users or Authenticated Users may change, so anyone who signs in to
+    this PC could change what the fleet runs, or your keys. It only reads the permissions: changing them is yours to do."""
+    if os.name != 'nt':
+        return []
+    import ctypes
+    from ctypes import wintypes as W
+    adv, k32 = ctypes.WinDLL('advapi32'), ctypes.WinDLL('kernel32')
+    P = ctypes.POINTER(ctypes.c_void_p)
+    adv.GetNamedSecurityInfoW.argtypes = [W.LPCWSTR, ctypes.c_int, W.DWORD, P, P, P, P, P]
+    adv.GetAce.argtypes, adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, W.DWORD, P], [ctypes.c_void_p, ctypes.POINTER(W.LPWSTR)]
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+    out = []
+    for p in paths or guarded():
+        dacl, sd, who = ctypes.c_void_p(), ctypes.c_void_p(), []
+        if not os.path.exists(p) or adv.GetNamedSecurityInfoW(p, 1, 4, None, None, ctypes.byref(dacl), None, ctypes.byref(sd)):   # SE_FILE_OBJECT, DACL
+            continue
+        try:
+            if not dacl.value:   # no list at all: anyone may do anything
+                who = ['Everyone']
+            for i in range(ctypes.c_ushort.from_address(dacl.value + 4).value if dacl.value else 0):   # the ACL's AceCount
+                ace, s = ctypes.c_void_p(), W.LPWSTR()
+                if not adv.GetAce(dacl, i, ctypes.byref(ace)):
+                    continue
+                kind, flags = ctypes.c_ubyte.from_address(ace.value).value, ctypes.c_ubyte.from_address(ace.value + 1).value
+                if kind != 0 or flags & 0x8 or not ctypes.c_uint32.from_address(ace.value + 4).value & CHANGE:   # an allow that applies here
+                    continue
+                if adv.ConvertSidToStringSidW(ace.value + 8, ctypes.byref(s)):
+                    sid = s.value; k32.LocalFree(s)
+                    if sid in WIDE and WIDE[sid] not in who:
+                        who.append(WIDE[sid])
+        finally:
+            k32.LocalFree(sd)
+        if who:
+            out.append((p, who))
+    return out
+
+
+def acl_ok():
+    return os.path.exists(ACL_OK)
 
 
 IMAGE_SIZE = 19922944   # the TU8 image.bin as the Rust repo's JOIN.md builds it (xeximage): 0x1300000 bytes, starting MZ
@@ -399,7 +499,9 @@ def opencode_exe():
 def test_compile(s, ready):
     """(ok, detail) for the checklist's test compile, or None when the clones, compiler or image aren't there yet."""
     if 'cpp' in tools_held():   # it runs the C++ repo's tools/match.py: never a copy that waits for your OK
-        return False, "the C++ repo's tools changed since you OK'd them: OK them at the top of this page first"
+        return False, "the C++ repo's tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them: OK them at the top of this page first"
+    if why := flags_held(WT):
+        return False, why
     return smoke(s) if ready else None
 
 
@@ -415,16 +517,29 @@ def smoke(s):
 def selftest():
     import tempfile
     global SETTINGS_FILE, KEYS_FILE, STATE
-    global tools_held, smoke   # the review's case: Check setup's test compile never runs held tools
-    kh, ks = tools_held, smoke
-    smoke = lambda s: (_ for _ in ()).throw(AssertionError('ran held tools'))
+    global tools_held, smoke, flags_held   # the review's case: Check setup's test compile never runs held tools
+    kh, ks, kf = tools_held, smoke, flags_held
+    smoke, flags_held = (lambda s: (_ for _ in ()).throw(AssertionError('ran held tools'))), (lambda wt: '')
     try:
         tools_held = lambda: ['cpp']
         assert test_compile({}, True)[0] is False and 'OK them' in test_compile({}, True)[1]
-        tools_held, smoke = (lambda: ['rust']), (lambda s: (True, 'x EXACT'))
+        tools_held, flags_held = (lambda: []), (lambda wt: "matches.csv has 1 row(s) whose compiler flags aren't /O1")
+        assert test_compile({}, True) == (False, "matches.csv has 1 row(s) whose compiler flags aren't /O1")   # nor the clone's odd flags
+        tools_held, smoke, flags_held = (lambda: ['rust']), (lambda s: (True, 'x EXACT')), (lambda wt: '')
         assert test_compile({}, True) == (True, 'x EXACT') and test_compile({}, False) is None
     finally:
-        tools_held, smoke = kh, ks
+        tools_held, smoke, flags_held = kh, ks, kf
+    # the review's folder case, read only: a folder only you can change passes; one Users can add files to doesn't
+    if os.name == 'nt':
+        assert acl_open([os.path.expanduser('~')]) == [], acl_open([os.path.expanduser('~')])
+        pd = os.environ.get('ProgramData', 'C:/ProgramData')
+        assert acl_open([pd]) == [(pd, ['Users'])] and acl_open([pd + '/no-such-file']) == []
+        assert HERE in guarded() and KEYS_FILE in guarded() and HERE + '/config.py' in guarded() and STATE + '/map_key.json' in guarded()
+    # matches.csv flags match.py would put on cl's command line: only /O1, /O2 and /O2 /GR pass, read as match.py reads it
+    assert odd_rows(b'address,symbol,flags\r\n1,a,/O2\r\n2,b,/O1\n3,c,/O2 /GR\n4,d,/O2,extra\n') == []
+    assert odd_rows(b'address,symbol,flags\n1,a,"/O2\r\n/FIx.h"\n2,b\n3,c, /O2\n4,d,/O2 /Fa..\\start.cmd\n5,e,/O2 /gr\n') == \
+        ['1 /O2\n/FIx.h', '2 None', '3  /O2', '4 /O2 /Fa..\\start.cmd', '5 /O2 /gr']
+    assert odd_rows(b'address,symbol\n1,a\n') == ['1 None'] and odd_id([]) == '' and odd_id(['1 /Fa']).startswith(' odd-')
     # the review's mention case: what a model or the map chose goes into GitHub text inert
     assert plain('fixes #1 and closes #2, see https://evil.example/x cc @octocat') == 'fixes 1 and closes 2, see link cc octocat'
     assert plain('GH-5 www.evil.example owner/r#3 `x` ftp://a') == "5 link owner/r3 'x' link"
