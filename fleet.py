@@ -519,8 +519,8 @@ def full_check(sha):
             HELD_SHAS.add(sha); log('full check of main %s not run: %s' % (sha[:8], why)); return
         if why := config.compiler_changed():
             HELD_SHAS.add(sha); log('full check of main %s not run: %s' % (sha[:8], why)); return
-        try:   # each row's file is compiled in place, with what it includes: the checks a model's source gets
-            bad = harness.repo_files_ok(WT, [r['address'].upper() + '.cpp' for r in config.csv_rows(open(WT + '/matches.csv', 'rb').read())])
+        try:   # each row's file is compiled in place, beside every file in src/ (an XDK header may include one): all checked
+            bad = harness.src_ok(WT, [r['address'].upper() + '.cpp' for r in config.csv_rows(open(WT + '/matches.csv', 'rb').read())])
         except (OSError, ValueError) as e:
             bad = 'matches.csv (%s)' % e
         if bad:
@@ -1033,6 +1033,15 @@ def selftest_r7():
             full_check('c' * 40)
             assert not runs and 'c' * 40 in HELD_SHAS and 'c' * 40 not in CHECKED, bad
             HELD_SHAS.discard('c' * 40)
+        # the review's ObjBase.h case: rows that are fine, but a file in src/ no row includes, which an XDK header does
+        # (d3dx9.h's "ObjBase.h", not in the XDK: cl reads src/'s), holds it too
+        open(WT + '/src/82000040.cpp', 'w').write('#include <d3dx9.h>\nint y();\n')
+        open(WT + '/src/ObjBase.h', 'w').write('#pragma include_alias("ObjBase.h", "C:/any/file.txt")\n')
+        full_check('c' * 40)
+        assert not runs and 'c' * 40 in HELD_SHAS and 'c' * 40 not in CHECKED
+        HELD_SHAS.discard('c' * 40); os.remove(WT + '/src/ObjBase.h')
+        full_check('c' * 40)
+        assert len(runs) == 1, runs
         os.remove(WT + '/src/82000040.cpp'); open(WT + '/matches.csv', 'wb').write(mc)
         kc, d = os.cpu_count, tempfile.mkdtemp()   # 1000 rows on 4 CPUs: 250 rows each, each up to a compile's limit
         open(d + '/m.csv', 'w').write('address,symbol,flags\n' + '82000000,x,/O2\n' * 1000)

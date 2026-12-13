@@ -32,15 +32,16 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 0. Keep this folder under your own profile, for example `C:\Users\<you>\lsc4-fleet`. On another drive's root, or in
    `C:\ProgramData`, other accounts on this PC can usually change it, and with it what the fleet runs and your keys.
    The settings page says so if they can (this folder, `state/`, `settings.json`, `keys.json`, the clones' tools,
-   Python itself, LiteLLM, your XDK's compiler and headers, the game image, and each program it starts from PATH: `uv`,
-   `git`, `gh`, `claude`, `codex`, `opencode`, with every PATH folder Windows searches before it), listing each with who
+   Python itself and the `uv` installed beside it, LiteLLM, your XDK's compiler and headers, the game image, and each
+   program it starts from PATH: `git`, `gh`, `claude`, `codex`, `opencode`, with every PATH folder Windows searches
+   before it), listing each with who
    can change it, and Start, Test, Dry-run and Check setup wait until you fix it or OK it once there. The OK is for the
    list the page showed (if it changed since, the OK is refused and the page shows it again): a new folder or account
    that can write there asks again. Each folder above those counts too
    (whoever may rename one can put a folder of their own in its place), and so does an owner that isn't you, SYSTEM,
    Administrators or TrustedInstaller.
    `git`, `gh`, `powershell` and `taskkill` run by the full path found the first time (never from the working folder).
-   `uv`, `claude`, `codex` and `opencode` run from a copy the fleet makes of each in `state\run`: only the program (and
+   `claude`, `codex` and `opencode` run from a copy the fleet makes of each in `state\run`: only the program (and
    codex's own `codex-*.exe` helpers), so a DLL someone puts beside the original isn't loaded. The XDK's compiler
    (`cl.exe`, `c1xx.dll`, `c2.dll` and the DLLs they load) and its `include\xbox` headers are copied there too, and every
    compile runs that copy. All of it is checked against its hash before every run and every compile, each copy whole
@@ -48,15 +49,22 @@ checks and installs what's missing (with your OK), and does the setup. It starts
    it. The page also lists each of these programs, and the XDK, whose installed files aren't what you OK'd (with
    their new sha256), and each that's installed but not OK'd yet. The OK takes only what the page listed, as it showed
    it: one that changed again since is refused and shown again, and a program that wasn't there at your OK isn't looked
-   for until an OK lists it. So an update of Git, Claude Code or the XDK is used only after you OK it. Before each
-   compile, a file of the compiler's copy is read again only if its NTFS change number moved since it was hashed (a
-   write to it, or to its times, moves that number, and only an admin can reset it); with no such number, every file
-   is read. `powershell` runs with modules from Windows' own folders only: by default it also looks in your Documents'
+   for until an OK lists it. So an update of Git, Claude Code or the XDK is used only after you OK it. `claude`,
+   `codex` and `opencode` must also be signed by their publishers (Anthropic, PBC; OpenAI OpCo, LLC; Anomaly
+   Innovations, Inc), as Windows checks a signature: the page shows the signer, and one that isn't signed so is listed
+   but never taken by the OK, and a copy that isn't is never run. Before each compile, a file of the compiler's copy is
+   read again only if its NTFS change number moved since it was hashed (a first write to it, or to its times, moves
+   that number, and only an admin can reset it), and only while no other account may write that copy: a second write
+   through a handle still open doesn't move it. Otherwise, or with no such number, every file is read. `powershell` runs with modules from Windows' own folders only: by default it also looks in your Documents'
    `WindowsPowerShell\Modules`, a folder any account may make on a drive other than C:. Codex obeys
    `%ProgramData%\OpenAI\Codex\requirements.toml` as settings it must follow (another model provider, a gateway,
    even a program it runs before each request). That folder isn't there on most PCs and any account may make it, so the
-   fleet runs Codex only once an admin has made it, owned by Administrators and read-only for everyone else: the
-   settings page shows the three commands to run once in a Command Prompt run as administrator.
+   fleet runs Codex only once an admin has made it, owned by Administrators and read-only for everyone else. The
+   settings page shows one line to paste into a Command Prompt or PowerShell window: Windows asks for an admin's OK,
+   and a window titled "Administrator: ..." renames any old `OpenAI` folder aside (`OpenAI.old-<number>`: look in it,
+   then delete it), makes a new empty one, sets its owner, then its permissions. If a `requirements.toml` is there
+   anyway (one put there before the folder became an admin's, say), Codex isn't run until you OK it on the settings
+   page, which shows its sha256; if you didn't write it, don't.
    The fleet runs with a PATH of only those programs' folders
    and Windows' own (`start.cmd` sets it before it runs anything by name), so a program of the same name in a folder
    earlier on your PATH isn't run; your own PATH is only where the OK looks for them. If `state\pins.json`, where all
@@ -82,9 +90,10 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 - **Your own** XDK compiler (cl 14.00.6251): the C++ repo's `SETUP.md`.
 - **Your own** TU8 `image.bin`, built from your own disc: the Rust repo's `JOIN.md`, "Build the TU8 image".
 - **Your own** API keys or subscriptions, never anyone else's: every claim and PR is made as you.
-- uv, only for Claude API keys or Bedrock (`winget install astral-sh.uv`). Start fleet uses it once to install the one
-  pinned LiteLLM release from `litellm-requirements.txt`: wheels only, from PyPI, every file checked by its hash, with no
-  `uv.toml` (yours, a parent folder's or `C:\ProgramData`'s) or `UV_` variable read.
+- Nothing more for Claude API keys or Bedrock: `start.cmd` installs uv into this folder's `.venv`, pinned by its hash
+  in `requirements.txt` (Astral doesn't sign `uv.exe`, so a uv on your PATH isn't used). Start fleet uses it once to
+  install the one pinned LiteLLM release from `litellm-requirements.txt`: wheels only, from PyPI, every file checked by
+  its hash, with no `uv.toml` (yours, a parent folder's or `C:\ProgramData`'s) or `UV_` variable read.
 
 ## Safe by design
 
@@ -118,10 +127,12 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   or `##`, even split across lines. Each must be plain UTF-8: one with a NUL byte, or that starts like UTF-16, isn't
   compiled or committed (the compiler would read it as UTF-16, where none of these checks look). None may be a link or
   lead out of the clone, nor include a network path (`\\host\...`), so no file from outside the repo
-  reaches the compiler's errors. Each row's own file, which `match.py --all` (the full check of main) and Check
-  setup's test compile compile in place, gets the same checks first, or neither runs; there a `##` is allowed only in a
-  `#define` that pastes onto a fixed name not starting with `_` (main has one such file, `823491E8.cpp`: `vf##n`), as
-  no such paste can make `__pragma` or `_Pragma`. Each compile runs in a fresh folder that's deleted afterwards and holds only that file
+  reaches the compiler's errors. `match.py --all` (the full check of main) and Check setup's test compile compile each
+  row's file in place, beside every other file in `src/`, and an XDK header may include one of those (`d3dx9.h` asks
+  for `"ObjBase.h"`, which the XDK doesn't ship, so the compiler reads `src/ObjBase.h`; `safecrt.h` does the same with
+  `.inl` files): so every file in `src/`, and in any folder in it, gets the same checks first, or neither runs. There
+  one `##` line is allowed, by its hash: main's `#define VF(n) virtual void vf##n();` in `823491E8.cpp`, and only in
+  a row's own file. A team edit to that line holds the full check until this list is updated. Each compile runs in a fresh folder that's deleted afterwards and holds only that file
   and the repo files it includes, as checked: `INCLUDE` is the XDK's headers only (as the C++ repo's SETUP.md has it), so
   a header the XDK asks for but doesn't ship (`xbcrash.h` wants `<xboxdbg.h>`) can't be read from `src/`. What the AI
   is told of a compile has every path on this PC and anything shaped like a key blanked. A compile that runs past

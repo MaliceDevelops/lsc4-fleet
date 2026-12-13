@@ -96,7 +96,6 @@ Check each one. Install only what's missing, and only once they say OK.
 | Git | `git --version` | `winget install Git.Git` |
 | GitHub CLI, signed in | `gh auth status` | `winget install GitHub.cli`, then **them**: `gh auth login` in a browser |
 | Access to both repos | `gh repo view SuperSloppers/large-steal-car-4-cpp` and `gh repo view SuperSloppers/large-steal-car-4` | **Them**: ask in the group's channel for an invite |
-| uv (Claude API key or Bedrock only) | `uv --version` | `winget install astral-sh.uv` |
 | AWS CLI, signed in (Bedrock only) | `aws sts get-caller-identity` | `winget install Amazon.AWSCLI`, then **them**: `aws login` |
 | `claude` CLI (Claude subscription only) | `claude --version` | Claude Code, signed in |
 | `codex` CLI (ChatGPT subscription only) | `codex --version` | Codex, then `codex login` |
@@ -118,16 +117,20 @@ You can't download these. Both come from things they own, and neither may be sha
 0. If this folder isn't under their own profile (`C:\Users\<them>\...`), tell them other accounts on the PC may be able
    to change it, and offer to move it there first (with their OK). The settings page says so too, and Start waits until
    it's fixed or they OK it there once. It also lists their XDK, game image and the programs the fleet starts from PATH
-   (uv, git, gh, claude, codex, opencode) when other accounts can change those, each folder above them that other
-   accounts may rename, and any of git, gh, powershell, taskkill, the fleet's copies of uv, claude, codex and opencode,
+   (git, gh, claude, codex, opencode) when other accounts can change those, each folder above them that other
+   accounts may rename, and any of git, gh, powershell, taskkill, the fleet's copies of claude, codex and opencode,
    or the copy of the XDK compiler and headers, that changed since they OK'd it (until then the fleet won't run that
    one), and each of those whose installed files aren't what they OK'd, or that's installed but not OK'd yet. Their OK
    takes only what the page listed, as it showed it (one that changed again since is shown again first), so after they
-   update or install Git, Claude Code, Codex, OpenCode, uv or the XDK, tell them to press OK at the top of the settings
-   page. If the page says Codex won't run until an admin does a step, show them the three commands it lists; never run
-   them yourself (they need an admin Command Prompt, and they're theirs to decide). Never change any permissions
-   yourself: that's theirs to decide.
-1. Run `start.cmd` in this folder. It makes `.venv`, installs `requirements.txt`, starts the portal with no window,
+   update or install Git, Claude Code, Codex, OpenCode or the XDK, tell them to press OK at the top of the settings
+   page. Claude Code, Codex and OpenCode must be signed by their publishers: one the page says isn't signed so, its OK
+   won't take; tell them to reinstall it from its publisher. If the page says Codex won't run until an admin does a
+   step, show them the one line it lists (it asks Windows for an admin's OK, then runs in a window titled
+   "Administrator: ..."); never run it yourself, it's theirs to decide. If it says Codex's settings file is there and
+   not OK'd, ask them whether they or their admin wrote it; only then may they OK it on the page. Never change any
+   permissions yourself: that's theirs to decide.
+1. Run `start.cmd` in this folder. It makes `.venv`, installs `requirements.txt` (uv among it, which LiteLLM's install
+   uses), starts the portal with no window,
    and opens http://127.0.0.1:8787/settings.html in their browser.
 2. Save the paths:
    `Send-Portal /api/settings @{ xdk = 'C:\...\XDK'; image = 'C:\...\image.bin' } | Out-Null`
@@ -148,7 +151,8 @@ You can't download these. Both come from things they own, and neither may be sha
 | Test compile | the compiler or the image doesn't match the repo: usually the wrong XDK or the wrong image. Read the line |
 | Agents | no agent yet: Step 4 |
 | Key for \<worker\> | that agent has no key yet: Step 4 |
-| uv, claude CLI, codex CLI | install it (Step 1) |
+| uv (installs LiteLLM) | run `start.cmd` again |
+| claude CLI, codex CLI | install it (Step 1) |
 
 ## Step 4: agents
 

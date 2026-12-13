@@ -167,9 +167,9 @@ function drawAcl(a) {   // this app's folder, code or keys that other accounts o
   aclShown = a?.open || [];   // what an OK is for: the server refuses it if the list changed since
   const o = a?.open || [], who = [...new Set(o.flatMap(x => x[1]).filter(w => !w.startsWith('(')).map(w => w.replace(/ \((owner|may make it: .*)\)$/, '')))];
   const changed = o.some(x => x[1].some(w => w.startsWith('(')));   // a program or compiler file whose hash changed
-  const [cx, ...step] = (a?.codex || '').split('\n');   // Codex's settings folder: an admin's step, no OK can stand in for it
+  const [cx, ...step] = (a?.codex || '').split('\n');   // Codex's settings folder (an admin's step) or settings file (your OK)
   $('#aclwarn').hidden = !o.length && !cx;
-  $('#aclwarn').innerHTML = (cx ? `<div class="warn mapwait"><b>Codex won't run on this PC until an admin does this once.</b> ${esc(cx)}
+  $('#aclwarn').innerHTML = (cx ? `<div class="warn mapwait"><b>Codex won't run on this PC yet.</b> ${esc(cx)}
     <pre class="mono" style="white-space:pre-wrap">${esc(step.join('\n'))}</pre></div>` : '') + (o.length ? `<div class="warn mapwait"><b>${who.length ? 'Other accounts on this PC can change this app' : 'A program the fleet runs changed'}${a.ok ? '' : who.length ? ': the fleet won\'t start or run checks until that\'s fixed or you OK it' : ': the fleet won\'t run it, or compile, until you OK it'}.</b>
     Anyone who signs in to this PC could then change what the fleet runs, read your keys, or change what it goes by (settings, state/,
     the Python it runs on, the XDK's compiler and headers, the game image, the programs it starts from PATH). A folder above one counts too:

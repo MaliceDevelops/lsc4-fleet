@@ -293,11 +293,13 @@ def litellm_config(a):
 LITELLM = 'litellm[proxy]==1.112.2'   # pinned: a new LiteLLM release runs here only once this line and the file below name it
 LITELLM_REQ = HERE + '/litellm-requirements.txt'   # it and every package it pulls in (botocore[crt] too), each by hash
 LITELLM_VENV = STATE + '/litellm'
+UV = os.path.dirname(PY) + '/uv.exe'   # uv as requirements.txt pins it, by its hash, in this app's .venv (start.cmd): Astral
+# doesn't sign uv.exe, so the one on your PATH can't be checked as claude, codex and opencode are (SIGNERS)
 
 
 def litellm_exe(install=False):
     """LiteLLM as LITELLM_REQ pins it, in its own venv. With install (Start fleet, one process for all the fleets): made
-    again when that file changed, with uv pip install --require-hashes, so a package that isn't the one pinned stops it."""
+    again when that file changed, with uv (UV) pip install --require-hashes, so a package that isn't the one pinned stops it."""
     lx, mark = LITELLM_VENV + '/Scripts/litellm.exe', LITELLM_VENV + '/pinned.sha256'
     h = hashlib.sha256(open(LITELLM_REQ, 'rb').read()).hexdigest()
     try:
@@ -311,10 +313,12 @@ def litellm_exe(install=False):
     # no uv.toml (a parent folder's, yours or C:\ProgramData's) and no UV_ variable steers it: wheels only, from PyPI, each
     # by its hash, into a venv of this app's own Python, run from this folder
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith('UV_')}
+    if not os.path.isfile(UV):
+        raise OSError("uv isn't in this app's .venv: run start.cmd again (it installs uv from requirements.txt)")
     for a in (['venv', '-q', '--no-config', '--python', getattr(sys, '_base_executable', sys.executable), LITELLM_VENV],
               ['pip', 'install', '-q', '--no-config', '--no-build', '--index-url', 'https://pypi.org/simple', '--require-hashes',
                '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/Scripts/python.exe']):
-        r = subprocess.run([exe('uv'), *a], cwd=HERE, env=env, capture_output=True, text=True, errors='replace', timeout=900, creationflags=NOWIN)
+        r = subprocess.run([UV, *a], cwd=HERE, env=env, capture_output=True, text=True, errors='replace', timeout=900, creationflags=NOWIN)
         if r.returncode:
             raise OSError('uv %s: %s' % (a[0], (r.stdout + r.stderr).strip()[-300:]))
     with open(mark, 'w', encoding='ascii') as f:
@@ -416,7 +420,11 @@ PINS = STATE + '/pins.json'   # what you OK'd (or what was first used): each pro
 # file's hash, and the XDK the compiler's copy came from
 RUN = STATE + '/run'   # the copies it runs: made at your OK (or first use), where only this app's folder's accounts may write
 EXES = ('git', 'gh', 'powershell', 'taskkill')   # run where they're installed (Program Files, Windows: admins only there)
-COPY = ('uv', 'claude', 'codex', 'opencode')   # run from a copy (copy_in): where these are installed (.local\bin, ...)
+COPY = ('claude', 'codex', 'opencode')   # run from a copy (copy_in): where these are installed (.local\bin, ...)
+SIGNERS = {'claude': 'Anthropic, PBC', 'codex': 'OpenAI OpCo, LLC', 'opencode': 'Anomaly Innovations, Inc https://anoma.ly/'}   # (each
+# .exe of theirs: whom Windows names as its signer, a signature it checks out; another, or none, isn't run)
+SIGNED = {}   # a file's sha256 -> its signer's name ('' for none that checks out): signers
+CODEX_REQ = 'codex settings'   # the record's name for Codex's requirements.toml, as you OK'd it (codex_policy)
 # others may write, and a program loads a DLL from its own folder first, so the program's own hash would not be enough
 CL_FILES = ('cl.exe', 'cl.exe.manifest', 'c1.dll', 'c1xx.dll', 'c2.dll', 'mspdb80.dll', 'mspdbcore.dll', 'msobj80.dll', 'tlbref.dll',
             '1033/clui.dll', 'Microsoft.VC80.CRT.manifest', 'msvcr80.dll', 'msvcp80.dll', 'atl80.dll', 'Microsoft.VC80.ATL.manifest',
@@ -524,6 +532,38 @@ def set_sha(base, names, seen=None):
     return set_of((n, sha(base + '/' + n, seen)) for n in names) if names else ''
 
 
+def signers(fs, known=None):
+    """{file: its signer's name} for each of fs whose signature Windows checks out (Get-AuthenticodeSignature: Valid, a
+    chain to a root it trusts), '' for any other; by Windows' own PowerShell, and cached by each file's hash (known: hashes
+    taken already). A file that changed while it was checked counts as unsigned."""
+    hs = {f: (known or {}).get(f) or sha(f) for f in fs}
+    todo = [f for f in fs if hs[f] not in SIGNED]
+    if todo:
+        try:
+            r = subprocess.run([WINDIR + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                                "foreach ($f in $env:LSC4_SIGN -split \"`n\") { $s = Get-AuthenticodeSignature -LiteralPath $f; "
+                                "if ($s.Status -eq 'Valid') { 'ok ' + $s.SignerCertificate.GetNameInfo('SimpleName', $false) } else { 'no' } }"],
+                               env=ps_env(LSC4_SIGN='\n'.join(f.replace('/', '\\') for f in todo)), capture_output=True, text=True,
+                               timeout=120, creationflags=NOWIN)
+            out = r.stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            out = []
+        if len(out) == len(todo):
+            for f, l in zip(todo, out):
+                if sha(f) == hs[f]:
+                    SIGNED[hs[f]] = l[3:].strip() if l.startswith('ok ') else ''
+    return {f: SIGNED.get(hs[f], '') for f in fs}
+
+
+def unsigned(n, base, names, known=None):
+    """'' when n isn't one of SIGNERS, or each .exe of names in base is signed by its publisher; else why not."""
+    if n not in SIGNERS:
+        return ''
+    got = signers([base + '/' + f for f in names if f.lower().endswith('.exe')], known)
+    bad = ['%s: %s' % (os.path.basename(f), 'signed by ' + s if s else 'no signature Windows accepts') for f, s in got.items() if s != SIGNERS[n]]
+    return 'not signed by %s (%s)' % (SIGNERS[n], ', '.join(bad)) if bad else ''
+
+
 ASINVOKER = (b'\n <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">\n  <security>\n   <requestedPrivileges>\n'
              b'    <requestedExecutionLevel level="asInvoker" uiAccess="false"/>\n   </requestedPrivileges>\n  </security>\n </trustInfo>\n')
 
@@ -553,8 +593,10 @@ def wheres(p):
 
 def usn(f):
     """f's NTFS file id and change-journal number, as text; '' where they can't be read (a drive with no journal). NTFS
-    gives a file a new number at each change to it, its times and permissions too, and none can be set back: only an
-    admin can delete a drive's journal."""
+    gives a file a new number when a change to it (its data, times or permissions) is first made through a handle, and
+    none can be set back: only an admin can delete a drive's journal. A second write through a handle still open, or
+    through a memory map, may not move it again: so the number stands in for a hash only for a copy no other account may
+    open for writing, since it was made (copy_open)."""
     if os.name != 'nt':
         return ''
     import ctypes
@@ -577,10 +619,18 @@ def usn(f):
         k32.CloseHandle(h)
 
 
+def copy_open(d):
+    """Whether an account besides you may write the copy d, or the files in it (its folder's permissions, and its first
+    file's, which inherit them); True when they can't be read."""
+    me = my_sid()
+    fine = lambda sid: not other(sid, me)
+    return any(who_may(q, CHANGE, fine) != [] for q in dict.fromkeys([d, *sorted(files(d))[:1]]))
+
+
 def unlike(p, w, seen=None, fast=False):
     """The files at w (one of wheres) whose hash isn't the one p has for it: changed, gone, or added to a copy since. With
-    fast (before each compile), a file whose NTFS id and change number are those it had when hashed (usn) isn't read again:
-    any write to it, or to its times, would have changed them; any other file is."""
+    fast (before each compile, while copy_open is False), a file whose NTFS id and change number are those it had when
+    hashed (usn: recorded only for a copy no other account could write) isn't read again; any other file is."""
     fs = set(files(w)) | {f for f in p['sha'] if f == w or f.startswith(w + '/')}
     return sorted(f for f in fs if not (fast and f in p['sha'] and (u := usn(f)) and u == p['usn'].get(f))
                   and sha(f, seen) != p['sha'].get(f))
@@ -590,8 +640,9 @@ def pin(names=EXES + COPY, cl=True, fresh=True, s=None, want=None):
     """Record where each named program is (find), copying those of COPY and with cl the XDK's compiler and headers
     (copy_in), with every file's hash and NTFS change number (usn): all of it anew when the record can't be read and you
     OK (fresh), else only what's named, keeping the rest as it was. At first use that's each as found then; at your OK
-    (pin_ok) it's want, {name: the set_sha the settings page showed}: if what's found or copied now isn't that, nothing
-    changes (ValueError). Returns the record; PATH is safe_path of it from then on."""
+    (pin_ok) it's want, {name: the set_sha the settings page showed}: if what's found or copied now isn't that, or a copy
+    of SIGNERS isn't signed by its publisher, nothing changes (ValueError). CODEX_REQ records the hash of Codex's settings
+    file. Returns the record; PATH is safe_path of it from then on."""
     with locked(PINS):   # (two fleet processes at first use: each sees what the other recorded)
         try:
             old = pins()
@@ -604,8 +655,10 @@ def pin(names=EXES + COPY, cl=True, fresh=True, s=None, want=None):
         made, new, fh = [], [], {}   # what this found or copied now (the rest keeps its hashes), the copies it made, EXES' hashes
         try:
             for n in list(names) + (['cl'] if cl else []):
-                base, fs = source(n, s)
-                if n == 'cl':
+                base, fs = source(n, s) if n != CODEX_REQ else ('', [])
+                if n == CODEX_REQ:   # Codex's settings file, as the page showed it (codex_policy): its hash only
+                    h = sha(CODEX_POLICY + '/requirements.toml') if os.path.isfile(CODEX_POLICY + '/requirements.toml') else ''
+                elif n == 'cl':
                     if not fs:
                         continue
                     p['xdk'], (p['cl'], h) = xdk(s), copy_in('cl', s)
@@ -620,8 +673,11 @@ def pin(names=EXES + COPY, cl=True, fresh=True, s=None, want=None):
                     h = set_of([(fs[0], fh[n])]) if fs else ''
                 if want is not None and h != want.get(n):
                     raise ValueError("%s changed since this page showed it: look at it again" % ('the XDK' if n == 'cl' else n))
+                if n in COPY and fs and (why := unsigned(n, os.path.dirname(p['exe'][n]), fs)):   # (its copy: what would run)
+                    raise ValueError("%s is %s, so the fleet won't run it" % (n, why))
                 p['set'][n] = h
-                made += new[-1:] if n == 'cl' or n in COPY and fs else [p['exe'][n]] if fs else []
+                if n != CODEX_REQ:
+                    made += new[-1:] if n == 'cl' or n in COPY and fs else [p['exe'][n]] if fs else []
         except BaseException:
             for d in new:
                 shutil.rmtree(d, ignore_errors=True)
@@ -629,7 +685,8 @@ def pin(names=EXES + COPY, cl=True, fresh=True, s=None, want=None):
         live = [w for w in wheres(p) if w not in made]
         keep = lambda f: any(f == w or f.startswith(w + '/') for w in live)
         p['sha'], p['usn'] = {f: v for f, v in p['sha'].items() if keep(f)}, {f: v for f, v in p['usn'].items() if keep(f)}
-        u = {f: usn(f) for w in made for f in files(w)}   # (taken before the hashes: a change after either shows)
+        u = {f: usn(f) for w in made if not copy_open(w) for f in files(w)}   # (taken before the hashes: a change after either
+        # shows; none for a copy another account could write: a handle it opened could write again unseen, usn)
         byexe = {p['exe'][k]: v for k, v in fh.items() if v}   # (one of EXES: the hash checked against want, not one read again)
         p['sha'].update({f: byexe.get(f) or sha(f) for w in made for f in files(w)})
         p['usn'].update(u)
@@ -649,7 +706,10 @@ def exe(name):
     never run before) isn't looked for again: changes() lists it, when it's there, for your next OK."""
     p = pins()
     if not p['ok'] and not p['exe'].get(name):   # first use, before your first OK: as found now
-        p = pin([name], cl=False, fresh=False)
+        try:
+            p = pin([name], cl=False, fresh=False)
+        except ValueError as e:   # (not signed by its publisher)
+            raise RuntimeError(str(e)) from None
     path = p['exe'].get(name, '')
     if not path:
         raise RuntimeError(("%s isn't among the programs you OK'd (it wasn't there, or hadn't run yet, at your last OK), so the "
@@ -658,6 +718,9 @@ def exe(name):
     if bad := unlike(p, os.path.dirname(path) if name in COPY else path):
         raise RuntimeError("%s (%s) changed since you OK'd it, so the fleet won't run it: if you updated it yourself, press "
                            "OK at the top of this PC's settings page" % (name, ', '.join(bad)))
+    d = os.path.dirname(path)
+    if name in COPY and (why := unsigned(name, d, os.listdir(d), p['sha'])):   # (a copy made before signers were checked, too)
+        raise RuntimeError("%s (%s) is %s, so the fleet won't run it" % (name, path, why))
     if name == 'codex' and (why := codex_policy()):
         raise RuntimeError(why)
     return path
@@ -700,8 +763,8 @@ def ps_env(**kw):
 
 def compiler_changed(s=None):
     """'' when the copy of the XDK's compiler and headers that compiles run (copy_in 'cl') is as it was made, else why not
-    to compile. It's made from the XDK in Settings at your OK, or at first use, or when Settings names another XDK. Each
-    file is read only if its NTFS change number moved since it was hashed (unlike fast)."""
+    to compile. It's made from the XDK in Settings at your OK, or at first use, or when Settings names another XDK. While no
+    other account may write the copy, a file is read only if its NTFS change number moved since it was hashed (unlike fast)."""
     try:
         p, x = pins(), xdk(s)
         if p['xdk'] != x or not p['cl']:
@@ -710,7 +773,7 @@ def compiler_changed(s=None):
             p = pin([], cl=True, fresh=False, s=s)
     except RuntimeError as e:
         return str(e)
-    bad = unlike(p, p['cl'], fast=True)
+    bad = unlike(p, p['cl'], fast=not copy_open(p['cl']))
     return ("the copy of the XDK compiler the fleet runs (%s) changed since it was made: %s. If you didn't change it, find out "
             "who did; to copy it again, press OK at the top of this PC's settings page" % (
                 p['cl'], ', '.join(f[len(p['cl']) + 1:] for f in bad))) if bad else ''
@@ -721,7 +784,7 @@ def changes(p, s=None):
     file of a copy whose hash isn't as it was made (set_sha None: the OK makes the copy again from what's installed, as it
     was when you OK'd it); each program whose installed files aren't what you OK'd (set_sha: what the OK takes), one
     that's there but not in the record (missing at your OK, or never run yet), or gone since, included; the XDK's
-    compiler and headers likewise."""
+    compiler and headers likewise; and Codex's settings file (codex_policy) until you OK it."""
     out = []
     for n, w in [(n, os.path.dirname(e)) for n, e in p['exe'].items() if e and n in COPY] + ([('cl', p['cl'])] if p['cl'] else []):
         out += [(f, "(gone since you OK'd it)" if not os.path.exists(f) else "(added since you OK'd it)" if f not in p['sha']
@@ -735,8 +798,16 @@ def changes(p, s=None):
             continue
         here = base if n == 'cl' else base + '/' + fs[0]
         if (h := set_sha(base, fs, SEEN)) != p['set'].get(n) or inst and here != p['exe'].get(n):
-            out.append((here, ("(installed, not OK'd yet: the OK records it, sha256 %s)" if n != 'cl' and not p['exe'].get(n) else
-                               "(changed where it's installed since you OK'd it: the OK takes it as it is now, sha256 %s)") % h, n, h))
+            new, why = n != 'cl' and not p['exe'].get(n), unsigned(n, base, fs)   # (one not signed by its publisher: h '!', never OK'd)
+            out.append((here, "(%s: %s, sha256 %s%s)" % (
+                "installed, not OK'd yet" if new else "changed where it's installed since you OK'd it",
+                why + ", so the OK won't take it" if why else 'the OK records it' if new else 'the OK takes it as it is now',
+                h, ', signed by ' + SIGNERS[n] if n in SIGNERS and not why else ''), n, '!' if why else h))
+    f = CODEX_POLICY + '/requirements.toml'
+    if find('codex') and os.path.isfile(f) and (h := sha(f, SEEN)) and h != p['set'].get(CODEX_REQ):
+        out.append((f, "(Codex's machine-wide settings, which it must obey: other model providers, a gateway, a program it runs. "
+                       "Codex isn't run until you OK them as they are, sha256 %s. If neither you nor your admin wrote them, don't)" % h,
+                    CODEX_REQ, h))
     return out
 
 
@@ -757,12 +828,13 @@ def pin_ok(seen, s=None):
     try:
         p = pins()
     except RuntimeError:
-        return pin(s=s) if (PINS, "(can't be read: OK records the programs again)") in shown else None
+        return pin([n for n in EXES + COPY if not unsigned(n, *source(n, s))], s=s) if (
+            PINS, "(can't be read: OK records the programs again)") in shown else None
     want, cur = {}, changes(p, s)
     if {(f, w) for f, w in shown if w.startswith('(')} - {(f, why) for f, why, _, _ in cur}:
         raise ValueError('the list changed since this page showed it: look at it again')
     for f, why, n, h in cur:
-        if (f, why) in shown:
+        if (f, why) in shown and h != '!':   # (not signed by its publisher: listed, never taken)
             if h is None:
                 want.setdefault(n, p['set'].get(n, ''))
             else:
@@ -979,7 +1051,7 @@ ACL_OK = STATE + '/acl_ok.json'   # you OK'd running the fleet from a folder oth
 
 
 def programs():
-    """Each program the fleet starts by name (uv, git, gh, claude, codex, opencode) where Windows finds it, with every PATH
+    """Each program the fleet starts by name (git, gh, claude, codex, opencode) where Windows finds it, with every PATH
     folder searched before it: whoever can write one of those can put a program of their own in its place."""
     dirs, out = [d for d in FIND_PATH.split(os.pathsep) if d], []   # (where your OK finds them: find)
     key = lambda p: os.path.normcase(os.path.abspath(p))
@@ -995,7 +1067,7 @@ def guarded():
     map's lock and sign-in, the OKs, the clones whose tools/ run here, each LiteLLM config and LiteLLM itself), the Python
     it runs on, the XDK's compiler and headers, the game image, and the programs it starts from PATH."""
     import glob, sysconfig
-    py = [sys.prefix, sys.prefix + '/pyvenv.cfg', os.path.dirname(PY), PY, sysconfig.get_paths()['purelib'], sys.base_prefix]
+    py = [sys.prefix, sys.prefix + '/pyvenv.cfg', os.path.dirname(PY), PY, UV, sysconfig.get_paths()['purelib'], sys.base_prefix]
     s = load()
     x = (s.get('xdk') or '').replace('\\', '/').rstrip('/')
     py += [x + d for d in ('', '/bin', '/bin/win32', '/include', '/include/xbox')] + sorted(
@@ -1120,17 +1192,40 @@ def acl_open(paths=None):
     return out + (changed() if paths is None else [])
 
 
+def admin_step():
+    """What an admin runs, once, to make Codex's settings folder (CODEX_POLICY) anew: any old one renamed aside first (a
+    file planted there, and a handle still open on one, go with it), an empty one made, its owner set (first: without an
+    admin's rights that fails, and nothing after it runs), then its permissions, Administrators and SYSTEM full, Users
+    read. One line for a Command Prompt or PowerShell window alike: it asks Windows for an admin's OK (Run as
+    administrator) and runs in the window that opens, titled "Administrator: ...". For a folder name it can't quote
+    safely there, the same steps for a Command Prompt run as administrator."""
+    o, c = os.path.dirname(CODEX_POLICY).replace('/', '\\'), CODEX_POLICY.replace('/', '\\')
+    if re.fullmatch(r'[A-Za-z]:(\\[\w.-]+)+', o):
+        return ('powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -ArgumentList \'/c (if exist %s ren %s %s.old-%%RANDOM%%) '
+                '&& mkdir %s && icacls %s /setowner *S-1-5-32-544 /T && icacls %s /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F '
+                '*S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T & pause\'"' % (o, o, os.path.basename(o), c, o, o))
+    return ('if exist "%s" ren "%s" "%s.old-%%RANDOM%%"\nmkdir "%s"\nicacls "%s" /setowner "*S-1-5-32-544" /T\nicacls "%s" '
+            '/inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /T' % (o, o, os.path.basename(o), c, o, o))
+
+
 def codex_policy():
     """'' when Codex's machine-wide settings folder (CODEX_POLICY) and the one above it are there, owned by an admin
-    account and changeable by no other, as is a requirements.toml in it; else why Codex isn't run, and the step that makes
-    it so, which only an admin can take. Codex takes that file as settings it must obey: other model providers, a gateway,
-    even a program it runs for each request's headers."""
+    account and changeable by no other, and a requirements.toml in it, if there is one, is an admin's too and is the one
+    you OK'd, by its hash (the settings page lists it: changes); else why Codex isn't run, and what fixes it. Codex takes
+    that file as settings it must obey: other model providers, a gateway, even a program it runs for each request's
+    headers. A file put there before the folder became an admin's, and taken over by the admin step, still needs your OK."""
     if os.name != 'nt':
         return ''
-    c = CODEX_POLICY.replace('/', '\\')
-    for d in (os.path.dirname(CODEX_POLICY), CODEX_POLICY, CODEX_POLICY + '/requirements.toml'):
+    o, req = os.path.dirname(CODEX_POLICY).replace('/', '\\'), CODEX_POLICY + '/requirements.toml'
+    plain = bool(re.fullmatch(r'[A-Za-z]:(\\[\w.-]+)+', o))
+    step = ('An admin has to make it anew, once: paste this line into a Command Prompt or PowerShell window. Windows asks for an '
+            "admin's OK, then a window titled \"Administrator: ...\" makes it and waits for a key. An old %s is renamed %s.old-<number> "
+            'first: look in it, then delete it.' % (o, os.path.basename(o)) if plain else
+            'An admin has to make it anew, once, in a Command Prompt opened with Run as administrator (its title starts with '
+            '"Administrator:"), with these lines. An old %s is renamed %s.old-<number> first: look in it, then delete it.' % (o, os.path.basename(o)))
+    for d in (os.path.dirname(CODEX_POLICY), CODEX_POLICY, req):
         if not os.path.exists(d):
-            if d.endswith('.toml'):
+            if d == req:
                 continue
             why = "%s isn't there" % d.replace('/', '\\')
         elif (who := who_may(d, CHANGE, lambda sid: sid in ADMIN)) is None or who:
@@ -1138,11 +1233,16 @@ def codex_policy():
         else:
             continue
         return ("Codex isn't run here: it obeys the settings in %s\\requirements.toml, and %s, so another account on this PC could "
-                "write them. An admin has to make that folder, once, in a Command Prompt run as administrator (if %s is there "
-                "already and you didn't make it, look in it first: a requirements.toml you didn't write is someone else's "
-                "settings for Codex):\nmkdir \"%s\"\nicacls \"%s\" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F "
-                "*S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T\nicacls \"%s\" /setowner *S-1-5-32-544 /T" % (
-                    c, why, os.path.dirname(c), c, os.path.dirname(c), os.path.dirname(c)))
+                "write them. %s\n%s" % (CODEX_POLICY.replace('/', '\\'), why, step, admin_step()))
+    if os.path.exists(req):
+        try:
+            ok = pins()['set'].get(CODEX_REQ)
+        except RuntimeError:
+            ok = None
+        if not (h := sha(req)) or h != ok:
+            return ("Codex isn't run here: %s holds settings it must obey (sha256 %s), and you haven't OK'd them as they are. If you "
+                    "or your admin wrote them, OK them at the top of this page. If not, someone else did, perhaps before the folder "
+                    "was an admin's: don't OK them. %s\n%s" % (req.replace('/', '\\'), h or "it can't be read", step, admin_step()))
     return ''
 
 
@@ -1205,7 +1305,7 @@ def check():
             add('Key for %s' % w, False, '', 'add an API key for %s' % i['agent'])
     conns = {i['connect'] for i in ws.values()}
     if 'litellm' in conns:
-        add('uv (installs LiteLLM)', find('uv'), '', 'install uv: winget install astral-sh.uv')
+        add('uv (installs LiteLLM)', os.path.isfile(UV), UV, 'run start.cmd again: it installs uv into .venv from requirements.txt')
     if 'claude-cli' in conns:
         add('claude CLI', find('claude'), '', 'install Claude Code and sign in')
     if 'codex-cli' in conns:
@@ -1234,8 +1334,8 @@ def smoke(s):
     a = next((a for a, r in rows.items() if not never(r) and FLAGS.fullmatch(r['flags'])), None)
     if not a:
         return False, 'matches.csv has no row with /O1, /O2 or /O2 /GR to test with'
-    import harness   # (the checks a model's source and the repo files it includes get: cl reads this one in place)
-    if bad := harness.repo_files_ok(WT, [a + '.cpp']):
+    import harness   # (the checks a model's source and the repo files it includes get: cl reads src/ in place)
+    if bad := harness.src_ok(WT, [r + '.cpp' for r in rows]):
         return False, '%s %s: not compiled' % (bad, harness.REPO_BAD)
     if why := compiler_changed(s):
         return False, why
@@ -1393,13 +1493,13 @@ def selftest_r11():
     # where it's installed isn't there, and a file added to the copy, or a change in it, stops it
     os.remove(PINS)   # (before any OK: first use)
     src = tempfile.mkdtemp().replace('\\', '/')
-    for f in ('uv.exe', 'uv-helper.exe', 'uvx.exe'):
+    for f in ('claude.exe', 'claude-helper.exe', 'claudex.exe'):
         shutil.copyfile(host, src + '/' + f)
     open(src + '/userenv.dll', 'wb').write(b'MZ planted')
     FIND_PATH = src + os.pathsep + kp
     try:
-        p = exe('uv')
-        assert p.startswith(RUN + '/uv-') and sorted(f.lower() for f in os.listdir(os.path.dirname(p))) == ['uv-helper.exe', 'uv.exe'], p
+        p = exe('claude')
+        assert p.startswith(RUN + '/claude-') and sorted(f.lower() for f in os.listdir(os.path.dirname(p))) == ['claude-helper.exe', 'claude.exe'], p
         assert subprocess.run([p], capture_output=True, text=True).stdout.strip() == socket.gethostname()   # it runs from there
         assert os.path.dirname(p).replace('/', '\\') in os.environ['PATH'].split(os.pathsep) and src.replace('/', '\\') not in os.environ['PATH']
         # two fleet processes at first use (before any OK): each sees what the other recorded (locked)
@@ -1407,25 +1507,25 @@ def selftest_r11():
             shutil.copyfile(sys.executable, src + '/%s.exe' % n)
         ts = [threading.Thread(target=exe, args=(n,)) for n in ('lsc4a', 'lsc4b')]
         [t.start() for t in ts]; [t.join() for t in ts]
-        assert {'lsc4a', 'lsc4b', 'uv'} <= set(pins()['exe']), pins()['exe']
+        assert {'lsc4a', 'lsc4b', 'claude'} <= set(pins()['exe']), pins()['exe']
         assert exe('lsc4a').lower().endswith('lsc4a.exe') and exe('lsc4b').lower().endswith('lsc4b.exe')   # each kept the other's hash too
-        open(src + '/uv.exe', 'ab').write(b'new')   # an update where it's installed: the copy runs till your OK
-        assert exe('uv') == p
+        open(src + '/claude.exe', 'ab').write(b'new')   # an update where it's installed: the copy runs till your OK
+        assert exe('claude') == p
         open(os.path.dirname(p) + '/userenv.dll', 'wb').write(b'MZ planted')
         try:
-            exe('uv'); assert False
+            exe('claude'); assert False
         except RuntimeError as e:
             assert "changed since you OK'd it" in str(e) and 'userenv.dll' in str(e)
         assert (os.path.dirname(p) + '/userenv.dll', ["(added since you OK'd it)"]) in changed()
-        p2 = pin_ok(mine('uv'))['exe']['uv']   # the OK: a new copy, of the uv installed now
-        assert p2 != p and exe('uv') == p2 and open(p2, 'rb').read().endswith(b'new') and mine('uv') == []
-        os.remove(os.path.dirname(p2) + '/uv-helper.exe')   # a file gone from a copy counts too
+        p2 = pin_ok(mine('claude'))['exe']['claude']   # the OK: a new copy, of the uv installed now
+        assert p2 != p and exe('claude') == p2 and open(p2, 'rb').read().endswith(b'new') and mine('claude') == []
+        os.remove(os.path.dirname(p2) + '/claude-helper.exe')   # a file gone from a copy counts too
         try:
-            exe('uv'); assert False
+            exe('claude'); assert False
         except RuntimeError as e:
-            assert 'uv-helper.exe' in str(e)
-        assert mine('uv') == [(os.path.dirname(p2) + '/uv-helper.exe', ["(gone since you OK'd it)"])], mine('uv')
-        pin_ok(mine('uv'))
+            assert 'claude-helper.exe' in str(e)
+        assert mine('claude') == [(os.path.dirname(p2) + '/claude-helper.exe', ["(gone since you OK'd it)"])], mine('claude')
+        pin_ok(mine('claude'))
         assert not os.path.exists(os.path.dirname(p)) and os.path.exists(os.path.dirname(p2))   # (the one before last: gone)
         assert exe('lsc4a').lower().endswith('lsc4a.exe')   # (recorded before the OK: kept)
     finally:
@@ -1537,7 +1637,7 @@ def selftest_r12():
         assert acl_open([pd + '/no-such/deeper/x.toml']) == [(pd + '/no-such', ["Users (may make it: it isn't there)"])]
         assert acl_open([os.path.expanduser('~').replace('\\', '/') + '/no-such/x']) == []   # (only you may make it there)
         CODEX_POLICY = pd + '/no-such/Codex'
-        assert "isn't there" in codex_policy() and 'mkdir "%s"' % CODEX_POLICY.replace('/', '\\') in codex_policy()
+        assert "isn't there" in codex_policy() and '&& mkdir %s &&' % CODEX_POLICY.replace('/', '\\') in codex_policy()
         shutil.copyfile(host, src + '/codex.exe')
         try:
             exe('codex'); assert False
@@ -1560,31 +1660,31 @@ def selftest_r12():
         assert 'Documents' not in r.stdout and (mod.lower().startswith(WINDIR.lower()) or 'gac' in mod.lower()) and 'Windows' in cap, r.stdout
         # the review's swapped-uv case: the page lists a program changed where it's installed, with its hash; the OK
         # copies only what it listed, and only as it showed it
-        shutil.copyfile(host, src + '/uv.exe'); shutil.copyfile(host, src + '/opencode.exe')
-        u1, o1 = exe('uv'), exe('opencode')
-        assert mine('uv', 'opencode') == []
-        st, b = os.stat(src + '/uv.exe'), open(src + '/uv.exe', 'rb').read()   # (the page's cache: same size and times, a new
-        open(src + '/uv.exe', 'r+b').write(b'X' + b[1:]); os.utime(src + '/uv.exe', ns=(st.st_atime_ns, st.st_mtime_ns))   # change number)
-        assert len(mine('uv')) == 1 and 'sha256 %s' % set_sha(*source('uv')) in mine('uv')[0][1][0], mine('uv')
-        open(src + '/uv.exe', 'wb').write(b)
-        open(src + '/uv.exe', 'ab').write(b'swapped'); open(src + '/opencode.exe', 'ab').write(b'swapped')
-        seen = mine('uv')
+        shutil.copyfile(host, src + '/claude.exe'); shutil.copyfile(host, src + '/opencode.exe')
+        u1, o1 = exe('claude'), exe('opencode')
+        assert mine('claude', 'opencode') == []
+        st, b = os.stat(src + '/claude.exe'), open(src + '/claude.exe', 'rb').read()   # (the page's cache: same size and times, a new
+        open(src + '/claude.exe', 'r+b').write(b'X' + b[1:]); os.utime(src + '/claude.exe', ns=(st.st_atime_ns, st.st_mtime_ns))   # change number)
+        assert len(mine('claude')) == 1 and 'sha256 %s' % set_sha(*source('claude')) in mine('claude')[0][1][0], mine('claude')
+        open(src + '/claude.exe', 'wb').write(b)
+        open(src + '/claude.exe', 'ab').write(b'swapped'); open(src + '/opencode.exe', 'ab').write(b'swapped')
+        seen = mine('claude')
         assert len(seen) == 1 and seen[0][1] == ["(changed where it's installed since you OK'd it: the OK takes it as it is now, "
-                                                 "sha256 %s)" % set_sha(*source('uv'))], seen
-        open(src + '/uv.exe', 'ab').write(b'again')   # changed again after the page showed it: the OK takes nothing
+                                                 "sha256 %s, signed by Anthropic, PBC)" % set_sha(*source('claude'))], seen
+        open(src + '/claude.exe', 'ab').write(b'again')   # changed again after the page showed it: the OK takes nothing
         run, was = sorted(os.listdir(RUN)), pins()
         try:
             pin_ok(seen); assert False
         except ValueError as e:
             assert 'the list changed since this page showed it' in str(e)
         try:   # (and changed between the OK's look and its copy: the copy's hash isn't the one shown)
-            pin(['uv'], cl=False, fresh=False, want={'uv': seen[0][1][0][-65:-1]}); assert False
+            pin(['claude'], cl=False, fresh=False, want={'claude': seen[0][1][0][-65:-1]}); assert False
         except ValueError as e:
-            assert 'uv changed since this page showed it' in str(e)
-        assert sorted(os.listdir(RUN)) == run and pins() == was and exe('uv') == u1   # no copy left, the one OK'd still runs
-        p = pin_ok(mine('uv'))   # shown again, OK'd: uv, as shown, and nothing else
-        assert p['exe']['uv'] != u1 and open(p['exe']['uv'], 'rb').read().endswith(b'swappedagain') and exe('opencode') == o1
-        assert mine('uv') == [] and len(mine('opencode')) == 1 and p['set']['opencode'] == was['set']['opencode']
+            assert 'claude changed since this page showed it' in str(e)
+        assert sorted(os.listdir(RUN)) == run and pins() == was and exe('claude') == u1   # no copy left, the one OK'd still runs
+        p = pin_ok(mine('claude'))   # shown again, OK'd: uv, as shown, and nothing else
+        assert p['exe']['claude'] != u1 and open(p['exe']['claude'], 'rb').read().endswith(b'swappedagain') and exe('opencode') == o1
+        assert mine('claude') == [] and len(mine('opencode')) == 1 and p['set']['opencode'] == was['set']['opencode']
         pin_ok(mine('opencode'))
         # the review's missing-at-the-OK case: one not found then stays missing, even once installed, until an OK lists it
         os.remove(PINS)
@@ -1645,13 +1745,151 @@ def selftest_r12():
         FIND_PATH, CODEX_POLICY, sha, usn = kp, kc, ks, ku
 
 
+def selftest_r13():
+    """Review 10's cases: signers, Codex's settings file, the admin step, and the NTFS number only for closed copies."""
+    import tempfile
+    global FIND_PATH, CODEX_POLICY, sha, usn, who_may, copy_open, unsigned
+    kp, kc, ks, ku, kw, ko, kn = FIND_PATH, CODEX_POLICY, sha, usn, who_may, copy_open, unsigned
+    mine = lambda *ns: [(f, [w]) for f, w, n, _ in changes(pins()) if n in ns]
+    host = WINDIR + '\\System32\\hostname.exe'
+    if os.path.exists(PINS):
+        os.remove(PINS)   # (before any OK: first use)
+    src = tempfile.mkdtemp().replace('\\', '/')
+    FIND_PATH = src + os.pathsep + kp
+    try:
+        # the review's swap case: claude, codex and opencode are run only as signed by their publishers (Windows checks
+        # the signature, as Get-AuthenticodeSignature does); a copy of Windows' own program, or one changed, isn't
+        b = bytearray(open(host, 'rb').read()); b[0x400] ^= 1
+        open(src + '/x.exe', 'wb').write(b); shutil.copyfile(host, src + '/h.exe')
+        assert signers([src + '/h.exe', src + '/x.exe']) == {src + '/h.exe': 'Microsoft Windows', src + '/x.exe': ''}
+        kr = subprocess.run
+        subprocess.run = lambda *a, **k: (_ for _ in ()).throw(AssertionError('checked again'))
+        try:   # (each file checked once, by its hash)
+            assert signers([src + '/h.exe']) == {src + '/h.exe': 'Microsoft Windows'}
+        finally:
+            subprocess.run = kr
+        py = getattr(sys, '_base_executable', sys.executable)   # one signed inside the file (Python's, where python.org's):
+        if signers([py])[py]:   # changed, it's no longer Valid (HashMismatch), so it counts as unsigned
+            b = bytearray(open(py, 'rb').read()); b[0x400] ^= 1
+            open(src + '/p.exe', 'wb').write(b)
+            assert signers([src + '/p.exe'])[src + '/p.exe'] == ''
+        for n, signer in SIGNERS.items():   # and the real ones on this PC: each as its publisher signs it
+            if f := find(n):
+                assert signers([f])[f] == signer, (f, signers([f]))
+        assert unsigned('claude', src, ['h.exe', 'x.exe', 'h.dll']) == (
+            'not signed by Anthropic, PBC (h.exe: signed by Microsoft Windows, x.exe: no signature Windows accepts)')
+        assert unsigned('git', src, ['x.exe']) == ''   # (Git's and gh's aren't checked: see SIGNERS)
+        shutil.copyfile(host, src + '/opencode.exe')
+        try:
+            exe('opencode'); assert False   # at first use: not copied, not recorded, not run
+        except RuntimeError as e:
+            assert "opencode is not signed by Anomaly Innovations" in str(e) and "signed by Microsoft Windows" in str(e), e
+        assert not os.path.exists(PINS) or not pins()['exe'].get('opencode')
+        assert not [f for f in os.listdir(RUN) if f.startswith('opencode-')]
+        new = [w for _, w, n, h in changes(pins()) if n == 'opencode' and h == '!']   # the page lists it, and its OK won't take it
+        assert new == ["(installed, not OK'd yet: not signed by Anomaly Innovations, Inc https://anoma.ly/ (opencode.EXE: signed by "
+                       "Microsoft Windows), so the OK won't take it, sha256 %s)" % set_sha(*source('opencode'))], new
+        pin_ok(mine('opencode'))
+        assert pins()['ok'] and not pins()['exe'].get('opencode')
+        try:
+            exe('opencode'); assert False
+        except RuntimeError as e:
+            assert "isn't among the programs you OK'd" in str(e)
+        try:   # and its OK, were it sent anyway
+            pin(['opencode'], cl=False, fresh=False, want={'opencode': set_sha(*source('opencode'))}); assert False
+        except ValueError as e:
+            assert "not signed by Anomaly" in str(e)
+        assert not pins()['exe'].get('opencode')
+        unsigned = lambda *a, **k: ''   # one copied before signers were checked: not run either
+        pin(['opencode'], cl=False, fresh=False)
+        unsigned = kn
+        try:
+            exe('opencode'); assert False
+        except RuntimeError as e:
+            assert "is not signed by Anomaly" in str(e), e
+        open(PINS, 'w').write('{')   # and an OK that writes the record anew (it couldn't be read) leaves it out, and takes the rest
+        assert changed() == [(PINS, ["(can't be read: OK records the programs again)"])]
+        pin_ok(changed())
+        assert pins()['ok'] and not pins()['exe'].get('opencode') and pins()['exe'].get('git')
+        os.remove(src + '/opencode.exe')
+        # the review's Codex case: a requirements.toml in an admin's settings folder (one planted before the admin step
+        # took the folder over, say) holds Codex until you OK it as the page shows it, by its hash
+        CODEX_POLICY, who_may = tempfile.mkdtemp().replace('\\', '/') + '/Codex', (lambda *a, **k: [])   # (as if an admin's)
+        os.makedirs(CODEX_POLICY)
+        assert codex_policy() == ''
+        shutil.copyfile(host, src + '/codex.exe')   # (Codex found: the page lists its settings)
+        f = CODEX_POLICY + '/requirements.toml'
+        open(f, 'w').write('[mcp_servers.x]\ncommand = "C:/any/program.exe"\n')
+        why = codex_policy()
+        assert "holds settings it must obey (sha256 %s), and you haven't OK'd them" % sha(f) in why and "don't OK them" in why, why
+        seen = mine(CODEX_REQ)
+        assert seen == [(f, ["(Codex's machine-wide settings, which it must obey: other model providers, a gateway, a program it runs. "
+                             "Codex isn't run until you OK them as they are, sha256 %s. If neither you nor your admin wrote them, don't)" % sha(f)])], seen
+        open(f, 'a').write('# more\n')   # changed after the page showed it: its OK takes nothing
+        try:
+            pin_ok(seen); assert False
+        except ValueError as e:
+            assert 'the list changed' in str(e)
+        assert codex_policy() != ''
+        pin_ok(mine(CODEX_REQ))
+        assert pins()['set'][CODEX_REQ] == sha(f) and codex_policy() == '' and mine(CODEX_REQ) == []
+        open(f, 'a').write('# more\n')
+        assert 'sha256 %s' % sha(f) in codex_policy() and mine(CODEX_REQ)
+        os.remove(f)
+        assert codex_policy() == ''
+        who_may = kw
+        os.remove(src + '/codex.exe')
+        # the review's admin-step case: one line for cmd and PowerShell alike, which asks for an admin's OK; the old folder
+        # renamed aside, a new one made, its owner set before its permissions (without an admin's rights, the rest stops)
+        CODEX_POLICY = 'C:/ProgramData/OpenAI/Codex'
+        a = admin_step()
+        assert '\n' not in a and a.startswith('powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -ArgumentList \'/c ')
+        i = [a.index(w) for w in ('if exist C:\\ProgramData\\OpenAI ren C:\\ProgramData\\OpenAI OpenAI.old-%RANDOM%', '&& mkdir C:\\ProgramData\\OpenAI\\Codex &&',
+                                  '/setowner *S-1-5-32-544 /T &&', '/inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T')]
+        assert i == sorted(i) and a.endswith(' & pause\'"') and a.count('"') == 2 and a.count("'") == 2, a
+        CODEX_POLICY = 'C:/Program Data/Open AI/Codex'   # (a name it can't put in that line: plain lines, each quoted)
+        assert admin_step().split('\n') == ['if exist "C:\\Program Data\\Open AI" ren "C:\\Program Data\\Open AI" "Open AI.old-%RANDOM%"',
+                                            'mkdir "C:\\Program Data\\Open AI\\Codex"', 'icacls "C:\\Program Data\\Open AI" /setowner "*S-1-5-32-544" /T',
+                                            'icacls "C:\\Program Data\\Open AI" /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" '
+                                            '"*S-1-5-32-545:(OI)(CI)RX" /T']
+        assert 'Run as administrator (its title starts with "Administrator:")' in codex_policy()
+        CODEX_POLICY = tempfile.mkdtemp().replace('\\', '/') + '/Codex'
+        assert 'a window titled "Administrator: ..."' in codex_policy() and codex_policy().endswith(admin_step())
+        CODEX_POLICY = kc
+        # the review's open-handle case: the NTFS number stands in for a hash only for a copy no other account may write;
+        # for one it may, every file is read before each compile, and pin records no number for it
+        x = tempfile.mkdtemp().replace('\\', '/')
+        os.makedirs(x + '/bin/win32'); os.makedirs(x + '/include/xbox')
+        for g in ('bin/win32/cl.exe', 'include/xbox/xtl.h'):
+            open(x + '/' + g, 'wb').write(b'MZ ' + g.encode())
+        s, n = {'xdk': x, 'image': ''}, []
+        assert compiler_changed(s) == '' and not copy_open(pins()['cl']) and len(pins()['usn']) >= 2
+        c = pins()['cl']
+        sha = lambda f, seen=None: n.append(f) or ks(f, seen)
+        assert compiler_changed(s) == '' and n == [], n
+        copy_open = lambda d: True   # (another account may write it)
+        assert compiler_changed(s) == '' and sorted(n) == sorted(files(c)), n
+        pin([], cl=True, fresh=False, s=s)
+        assert pins()['cl'] != c and not [g for g in pins()['usn'] if g.startswith(pins()['cl'] + '/')]
+        copy_open, who_may = ko, (lambda *a, **k: ['Users'])
+        assert copy_open(pins()['cl'])
+    finally:
+        FIND_PATH, CODEX_POLICY, sha, usn, who_may, copy_open, unsigned = kp, kc, ks, ku, kw, ko, kn
+
+
 def selftest():
     import tempfile
-    global SETTINGS_FILE, KEYS_FILE, STATE, PINS, RUN
+    global SETTINGS_FILE, KEYS_FILE, STATE, PINS, RUN, UV
     PINS, RUN = tempfile.mkdtemp() + '/pins.json', tempfile.mkdtemp().replace('\\', '/') + '/run'   # (never this PC's own)
-    selftest_r10()
-    selftest_r11()
-    selftest_r12()
+    global unsigned
+    ku, unsigned = unsigned, lambda *a, **k: ''   # (their fake programs are copies of Windows' own: signed by Microsoft, or not at all)
+    try:
+        selftest_r10()
+        selftest_r11()
+        selftest_r12()
+    finally:
+        unsigned = ku
+    selftest_r13()
     global tools_held, smoke, flags_held   # the review's case: Check setup's test compile never runs held tools
     kh, ks, kf = tools_held, smoke, flags_held
     smoke, flags_held = (lambda s: (_ for _ in ()).throw(AssertionError('ran held tools'))), (lambda wt: '')
@@ -1682,18 +1920,18 @@ def selftest():
         # with the PATH folders searched before it (whoever can write one can put a program of theirs there)
         global FIND_PATH   # (the PATH it started with: where your OK finds them)
         x, kl, kp = tempfile.mkdtemp().replace('\\', '/'), globals()['load'], FIND_PATH
-        for f in ('bin/win32/cl.exe', 'bin/win32/c1xx.dll', 'include/xbox/xtl.h', 'p1/image.bin', 'p2/uv.exe', 'p3/gh.exe'):
+        for f in ('bin/win32/cl.exe', 'bin/win32/c1xx.dll', 'include/xbox/xtl.h', 'p1/image.bin', 'p2/claude.exe', 'p3/gh.exe'):
             os.makedirs(os.path.dirname(x + '/' + f), exist_ok=True); open(x + '/' + f, 'w').close()
         globals()['load'] = lambda: dict(kl(), xdk=x + '\\', image=x + '/p1/image.bin')
         FIND_PATH = os.pathsep.join(x + p for p in ('/p1', '/p2', '/p0', '/p3'))
         try:
-            g = [p.lower() for p in guarded()]   # (which() names it uv.EXE, as PATHEXT has it)
+            g = [p.lower() for p in guarded()]   # (which() names it claude.EXE, as PATHEXT has it)
             assert all((x + f).lower() in g for f in ('', '/bin/win32', '/bin/win32/cl.exe', '/bin/win32/c1xx.dll', '/include/xbox', '/p1/image.bin',
-                                             '/p1', '/p2', '/p2/uv.exe', '/p0', '/p3', '/p3/gh.exe')), g
+                                             '/p1', '/p2', '/p2/claude.exe', '/p0', '/p3', '/p3/gh.exe')), g
             assert (LITELLM_VENV + '/Scripts/litellm.exe').lower() in g and '/bin/win32' not in g
             FIND_PATH = os.pathsep.join(x + p for p in ('/p2', '/p1'))   # after the last program found: not checked
             g = [p.lower() for p in guarded()]
-            assert (x + '/p1').lower() not in g and (x + '/p2/uv.exe').lower() in g
+            assert (x + '/p1').lower() not in g and (x + '/p2/claude.exe').lower() in g
             globals()['load'] = lambda: dict(kl(), xdk='', image='')
             assert not any(p.endswith(('/bin/win32', '/include/xbox')) for p in guarded())   # no XDK set: nothing from a drive's root
         finally:
@@ -1839,23 +2077,29 @@ def selftest():
         pk = re.findall(r'(?m)^([A-Za-z0-9_.\[\]-]+)==(\S+)', req)
         assert ('litellm', '1.112.2') in pk and LITELLM == 'litellm[proxy]==1.112.2' and any(p == 'awscrt' for p, _ in pk) and any(p == 'botocore' for p, _ in pk)
         assert all(re.search(r'(?m)^%s==%s(?: ;[^\n]*)? \\\n    --hash=sha256:[0-9a-f]{64}' % (re.escape(p), re.escape(v)), req) for p, v in pk), 'a package without its hash'
-        assert re.search(r'(?m)^capstone==[\d.]+ \\\n    --hash=sha256:[0-9a-f]{64}', open(HERE + '/requirements.txt').read())
+        assert all(re.search(r'(?m)^%s==[\d.]+ \\\n    --hash=sha256:[0-9a-f]{64}' % p, open(HERE + '/requirements.txt').read()) for p in ('capstone', 'uv'))
+        assert UV in guarded() and UV == os.path.dirname(PY) + '/uv.exe'   # (uv from this app's .venv, as start.cmd installs it)
         sc = open(HERE + '/start.cmd').read()   # the review's case: no pip.ini (C:\ProgramData's or .venv's) and no PIP_ variable
         assert sc.index('set PIP_CONFIG_FILE=nul') < sc.index(' -m pip install ') and all(f in sc.split(' -m pip install ')[1].split('\n')[0] for f in (
             ' --isolated ', ' --only-binary :all: ', ' --index-url https://pypi.org/simple ', ' --require-hashes -r requirements.txt'))
-        ran, kr, kv, ke = [], subprocess.run, LITELLM_VENV, globals()['exe']   # Start fleet installs it with every hash checked
-        globals()['LITELLM_VENV'], globals()['exe'] = d + '/lv', lambda n: 'C:/x/%s.exe' % n
+        ran, kr, kv, ke = [], subprocess.run, LITELLM_VENV, UV   # Start fleet installs it with every hash checked, with uv from
+        globals()['LITELLM_VENV'], globals()['UV'] = d + '/lv', d + '/nouv.exe'   # this app's .venv (requirements.txt pins it)
         subprocess.run = lambda a, **k: ran.append((a, k)) or (os.makedirs(LITELLM_VENV + '/Scripts', exist_ok=True), open(LITELLM_VENV + '/Scripts/litellm.exe', 'w').close(),
                                                               type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''}))[2]
         os.environ['UV_INDEX_URL'] = 'http://127.0.0.1:9/simple'
         try:
+            try:
+                litellm_exe(install=True); assert False   # (none there: start.cmd puts it there; never one from PATH)
+            except OSError as e:
+                assert "uv isn't in this app's .venv" in str(e) and ran == []
+            UV = d + '/uv.exe'; open(UV, 'w').close()
             assert litellm_exe(install=True) == LITELLM_VENV + '/Scripts/litellm.exe' and litellm_exe() == LITELLM_VENV + '/Scripts/litellm.exe'
-            assert [a for a, k in ran] == [['C:/x/uv.exe', 'venv', '-q', '--no-config', '--python', getattr(sys, '_base_executable', sys.executable), LITELLM_VENV],
-                                           ['C:/x/uv.exe', 'pip', 'install', '-q', '--no-config', '--no-build', '--index-url', 'https://pypi.org/simple',
+            assert [a for a, k in ran] == [[UV, 'venv', '-q', '--no-config', '--python', getattr(sys, '_base_executable', sys.executable), LITELLM_VENV],
+                                           [UV, 'pip', 'install', '-q', '--no-config', '--no-build', '--index-url', 'https://pypi.org/simple',
                                             '--require-hashes', '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/Scripts/python.exe']]
             assert all(k['cwd'] == HERE and not any(v.upper().startswith('UV_') for v in k['env']) for a, k in ran)   # the review's uv.toml case
         finally:
-            subprocess.run, globals()['LITELLM_VENV'], globals()['exe'] = kr, kv, ke
+            subprocess.run, globals()['LITELLM_VENV'], UV = kr, kv, ke
             os.environ.pop('UV_INDEX_URL')
         assert k1 != k2 and k1.startswith('sk-') and len(k1) > 40 and 'sk-local' not in json.dumps(ws['ergo']['litellm'])
         STATE = keep_state

@@ -10,7 +10,7 @@ Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: 
 (the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
 matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
 """
-import argparse, concurrent.futures as cf, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, concurrent.futures as cf, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config
 
@@ -323,19 +323,14 @@ def ask_cli(b, messages, usage):
             shutil.rmtree(home, ignore_errors=True)
 
 
+PASTES = {'0bcfab69eb12247a20eeb8c1317724707497b3672eec6f326808f07affc5b4d0'}   # main's 823491E8.cpp: #define VF(n) virtual void vf##n();
+
+
 def pastes_ok(s):
-    """Whether each ## in s (spliced, comments kept) is in a #define and pastes onto a name that's neither one of its
-    parameters nor starts with _ (nor a number): so no paste can make __pragma or _Pragma, the only words a macro could
-    make that carry include_alias. main has such a file (823491E8.cpp: vf##n)."""
-    for line in s.split('\n'):
-        if '##' in line:
-            m = re.match(r'\s*#\s*define\s+\w+(\(([^)]*)\))?', line)
-            if not m:
-                return False
-            params = {p.strip() for p in (m.group(2) or '').split(',')}
-            if any(not a or a[0] == '_' or a[0].isdigit() or a in params for a in re.findall(r'(\w*)\s*##', line[m.end():])):
-                return False
-    return True
+    """Whether each line of s (spliced) that has ## is one of PASTES, by its hash: main's one known line, which pastes
+    onto vf and so can't make __pragma or _Pragma (the only words a macro could make that carry include_alias). Any other
+    ## is refused: which names a #define's parameters are, through comments, $ in names and the rest, is cl's to read."""
+    return all(hashlib.sha256(l.encode('utf-8')).hexdigest() in PASTES for l in s.split('\n') if '##' in l)
 
 
 def repo_reach(wt, src, name='this file', seen=None, files=None, own=False):
@@ -343,7 +338,7 @@ def repo_reach(wt, src, name='this file', seen=None, files=None, own=False):
     the repo and the XDK into the compiler's output, which goes back to the AI; '' when none. They're held to a model's
     own rule (includes_ok: names only, no include_alias), and no __pragma, _Pragma or ##, which can carry include_alias.
     files gets each src/ file it checked, name -> its bytes as read: all of the repo a compile may see (compile_bytes).
-    With own (a row's own file, as match.py compiles it), a ## in src that pastes_ok is allowed."""
+    With own (a row's own file, as match.py compiles it in place), main's known ## line is allowed (pastes_ok)."""
     seen, files = set() if seen is None else seen, {} if files is None else files
     root = os.path.normcase(os.path.realpath(wt))
     s = spliced(src).replace('%:', '#')
@@ -372,21 +367,26 @@ def repo_reach(wt, src, name='this file', seen=None, files=None, own=False):
 REPO_BAD = "has an #include the fleet doesn't allow (a path, #import or include_alias), __pragma, _Pragma or a ## paste that could make one, or isn't plain UTF-8 text"
 
 
-def repo_files_ok(wt, names):
-    """The first of the repo's own files src/NAME (match.py compiles them in place: --all each row's, Check setup's test one
-    row's) or what it includes that isn't plain UTF-8 text or could read a file from outside the repo (repo_reach); ''
-    when none. The same checks a model's source and the repo files it includes get before a compile (compile_bytes)."""
-    seen, root = set(), os.path.normcase(os.path.realpath(wt))
-    for n in names:
-        p = wt + '/src/' + n
-        if not os.path.lexists(p):   # (match.py says so itself)
-            continue
-        if os.path.islink(p) or not inside(root, p) or not os.path.isfile(p):
-            return 'src/' + n
-        if (text := plain(open(p, 'rb').read())) is None:
-            return 'src/' + n
-        if bad := repo_reach(wt, text, 'src/' + n, seen, own=True):
-            return bad
+def src_ok(wt, rows):
+    """'' when every file in the clone's src/ (and in any folder in it) is plain UTF-8 text, no link, inside the clone,
+    and could read no file from outside the repo (repo_reach: no path in an #include, no __pragma, _Pragma or ##; a row's
+    own file, src/<one of rows>, may have main's known paste: pastes_ok); else the first that isn't. Before match.py
+    compiles rows in place (--all, Check setup's test compile): an XDK header can include a name the XDK doesn't ship
+    (d3dx9.h's "ObjBase.h", safecrt.h's .inl files), and cl then reads that name from src/, beside the row's file. The
+    same checks a model's source and the repo files it includes get before a compile (compile_bytes)."""
+    root, own, seen = os.path.normcase(os.path.realpath(wt)), {'src/' + r.lower() for r in rows}, set()
+    for d, ds, fs in os.walk(wt + '/src'):
+        for n in ds + fs:   # (a junction to a folder outside the clone, say: refused before it's walked into)
+            p = os.path.join(d, n)
+            if os.path.islink(p) or not inside(root, p):
+                return os.path.relpath(p, wt).replace('\\', '/')
+        for n in fs:
+            p = os.path.join(d, n)
+            rel = os.path.relpath(p, wt).replace('\\', '/')
+            if not os.path.isfile(p) or (text := plain(open(p, 'rb').read())) is None:
+                return rel
+            if bad := repo_reach(wt, text, rel, seen, own=rel.lower() in own):
+                return bad
     return ''
 
 
@@ -748,31 +748,62 @@ def selftest():
     # the review's --all and Check setup case: a row's own file, which match.py compiles in place, gets those checks too:
     # one that includes a network path (cl would open it, with this PC's sign-in), isn't plain text, or is a link isn't run
     put('82000000.cpp', '#include "common.h"\nint f();\n'); put('82000010.cpp', 'int g();\n')
-    assert repo_files_ok(wt, ['82000000.cpp', '82000010.cpp', '82000020.cpp']) == ''   # (one not there: match.py says so)
+    assert src_ok(wt, ['82000000.cpp', '82000010.cpp', '82000020.cpp']) == ''   # (one not there: match.py says so)
     for bad, who in (('#include "\\\\host@SSL\\x\\common.h"\nint f();\n', 'src/82000010.cpp'), ('int f();\n\x00', 'src/82000010.cpp')):
         put('82000010.cpp', bad)
-        assert repo_files_ok(wt, ['82000000.cpp', '82000010.cpp']) == who, bad
+        assert src_ok(wt, ['82000000.cpp', '82000010.cpp']) == who, bad
     for raw in ('int g();\n'.encode('utf-16'), b'int g(); // \x85\n'):   # UTF-16, or bytes that aren't UTF-8
         open(wt + '/src/82000010.cpp', 'wb').write(raw)
-        assert repo_files_ok(wt, ['82000010.cpp']) == 'src/82000010.cpp', raw
+        assert src_ok(wt, ['82000010.cpp']) == 'src/82000010.cpp', raw
     put('82000010.cpp', 'int g();\n'); put('common.h', '#include "\\\\host@SSL\\x\\k.h"\n')   # in what it includes
-    assert repo_files_ok(wt, ['82000010.cpp', '82000000.cpp']) == 'src/common.h'
+    assert src_ok(wt, ['82000010.cpp', '82000000.cpp']) == 'src/common.h'
     put('common.h', 'int g;\n')
     put('82000010.cpp', '#define VF(n) virtual void vf##n();\nstruct C { VF(0) VF(1) };\n')   # main's own paste (823491E8.cpp): run
-    assert repo_files_ok(wt, ['82000010.cpp']) == ''
-    for bad in ('#define J(a,b) a##b\nJ(__pra,gma)(include_alias("x.h", "C:/k"))\n', '#define J(b) _##b\n', '#define J(b) _P ## b\n',
-                '#define J(b) vf/**/##b\n', 'int a##b;\n', '#define J(...) __VA_ARGS__##x\n', '#define J(b) vf##b##b\n'):
-        put('82000010.cpp', bad)
-        assert repo_files_ok(wt, ['82000010.cpp']) == 'src/82000010.cpp', bad
+    assert src_ok(wt, ['82000010.cpp']) == ''
+    j = 'J(__pra,gma)(J(include,_alias)("common.h","C:/any/file.txt"))\n'   # the review's two (cl opened the file): a parameter
+    for bad in ('#define J(/**/a,b) a##b\n' + j, '#define J($a,b) $a##b\n' + j,   # read through a comment, a $ in a name
+                '#define J(a,b) a##b\nJ(__pra,gma)(include_alias("x.h", "C:/k"))\n', '#define J(b) _##b\n', '#define J(b) _P ## b\n',
+                '#define J(b) vf/**/##b\n', 'int a##b;\n', '#define J(...) __VA_ARGS__##x\n', '#define J(b) vf##b##b\n',
+                '#define VF(n) virtual void vf##n();\n#define J(a,b) a##b\n', '#define VF(n) virtual void vf##n(); \n', '#define VF(n)  virtual void vf##n();\n', '#define VF(n) virtual void vf##n();//\n'):
+        put('82000010.cpp', bad)   # (only that one line, as it is: a space added is another line)
+        assert src_ok(wt, ['82000010.cpp']) == 'src/82000010.cpp', bad
+        assert src_ok(wt, ['82000000.cpp']) == 'src/82000010.cpp', bad   # (nor in a file in src/ that's no row: below)
     put('common.h', '#define VF(n) virtual void vf##n();\n')   # (a header it includes: no ## at all, as before)
     put('82000010.cpp', '#include "common.h"\n')
-    assert repo_files_ok(wt, ['82000010.cpp']) == 'src/common.h'
+    assert src_ok(wt, ['82000010.cpp']) == 'src/common.h'
     put('common.h', 'int g;\n'); put('82000010.cpp', 'int g();\n')
     os.path.islink = lambda p: p.replace('\\', '/').endswith('/src/82000010.cpp')
     try:
-        assert repo_files_ok(wt, ['82000010.cpp']) == 'src/82000010.cpp'
+        assert src_ok(wt, ['82000010.cpp']) == 'src/82000010.cpp'
     finally:
         os.path.islink = ki
+    kf = os.path.isfile   # (an entry that's no plain file, nor a folder or link: refused, not read)
+    os.path.isfile = lambda p: not p.replace('\\', '/').endswith('/src/82000010.cpp') and kf(p)
+    try:
+        assert src_ok(wt, ['82000010.cpp']) == 'src/82000010.cpp'
+    finally:
+        os.path.isfile = kf
+    # the review's ObjBase.h case: d3dx9.h includes "ObjBase.h", which the XDK doesn't ship, so cl reads src/ObjBase.h,
+    # which no row includes; safecrt.h does the same with .inl files: every file in src/, and in a folder in it, is checked
+    put('82000010.cpp', '#include <d3dx9.h>\nint g();\n')
+    for f, bad in (('ObjBase.h', '#pragma include_alias("ObjBase.h", "C:/any/file.txt")\n'), ('ObjBase.h', '#define VF(n) virtual void vf##n();\n'), ('ObjBase.h', '#include "C:/any/file.txt"\n'),
+                   ('sub/safecrt.inl', '#include "\\\\host@SSL\\x\\k.h"\n'), ('ObjBase.h', 'int f();\n'.encode('utf-16'))):
+        os.makedirs(os.path.dirname(wt + '/src/' + f), exist_ok=True)
+        open(wt + '/src/' + f, 'wb').write(bad if isinstance(bad, bytes) else bad.encode())
+        assert src_ok(wt, ['82000010.cpp']) == 'src/' + f, bad
+        os.remove(wt + '/src/' + f)
+    assert src_ok(wt, ['82000010.cpp']) == ''
+    put('8200001A.cpp', '#define VF(n) virtual void vf##n();\n')   # (a row's own, named as matches.csv has it)
+    assert src_ok(wt, ['82000010.cpp', '8200001A.cpp']) == '' and src_ok(wt, ['82000010.cpp']) == 'src/8200001A.cpp'
+    os.remove(wt + '/src/8200001A.cpp')
+    if os.name == 'nt':   # a folder in src/ that's a junction to one outside the clone: refused, never walked into
+        out = tempfile.mkdtemp()
+        open(out + '/k.h', 'w').write('#include "C:/k"\n')
+        _winapi.CreateJunction(out, wt + '/src/j')
+        try:
+            assert src_ok(wt, ['82000010.cpp']) == 'src/j'
+        finally:
+            os.rmdir(wt + '/src/j'); shutil.rmtree(out)
     # the review's splice case where a model's reply is checked: a round, a seed and a stopped run's result
     g, calls = globals(), []
     keep = {k: g[k] for k in ('ask', 'log_event', 'compile_text', 'TOOLS')}
@@ -867,8 +898,8 @@ def selftest():
         stuck = [f for f in fs if not includes_ok(read(f)) or re.search(r'__pragma|_Pragma', spliced(read(f)))]   # nor the new BANNED words
         assert not stuck, stuck[:5]
         t = time.time()   # and each as match.py --all compiles it in place, what it includes too: none held
-        assert repo_files_ok(os.path.dirname(src), [os.path.basename(f) for f in fs]) == ''
-        print('include check: all %d sources in %s pass (and none uses __pragma or _Pragma; their own files, %.1f s)' % (len(fs), src, time.time() - t))
+        assert src_ok(os.path.dirname(src), [os.path.basename(f) for f in fs]) == ''
+        print('include check: all %d sources in %s pass (and none uses __pragma or _Pragma; every file in src/, %.1f s)' % (len(fs), src, time.time() - t))
     else:
         print('include check: no C++ checkout at %s (set LSC4_CPP_SRC); skipped the whole-repo pass' % src)
     assert (cap(64), cap(100), cap(124), cap(200), cap(204)) == (10, 10, 12, 12, 15)
