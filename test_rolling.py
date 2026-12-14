@@ -117,6 +117,14 @@ class Rolling(unittest.TestCase):
         harness.BACKENDS.clear(); harness.BACKENDS.update(t.backends)
         fleet.config.ME[:] = t.me
 
+    def test_tries_are_kept_over_a_restart(t):
+        for k, ev in (('muse', [('A', 'compile', 9), ('A', 'done', 0), ('A', 'start', 0), ('A', 'compile', 3), ('B', 'compile', 7)]), ('muse2', [('A', 'compile', 4)])):
+            os.makedirs('%s/%s/harness' % (t.d, k))
+            with open('%s/%s/harness/events.jsonl' % (t.d, k), 'w') as h:
+                h.write(''.join(json.dumps(dict(t=i + (9 if k == 'muse2' else 0), addr=a, what=w, builds=n)) + '\n' for i, (a, w, n) in enumerate(ev)) + '{"cut')
+        fleet.T = t.d
+        t.assertEqual(fleet.compiled(types.SimpleNamespace(keys=['muse', 'muse2', 'none']), dict(running={'A': 'muse2'})), {'A': 7})
+
     def world(t, **k):
         w = World(t, **k)
         fleet.CHECKED['b' * 40] = (5, 5)

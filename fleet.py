@@ -158,7 +158,7 @@ def rescue(ag, key, a, guide, matched, row, r):
         os.makedirs('%s/%s/harness' % (T, h), exist_ok=True)
         log('%s %s: %s takes one more try' % (key, row[1], h))
         helper_note(h, 'one more try at %s, which %s missed' % (row[1], ag.by(key)))
-        r2 = harness.work(types.SimpleNamespace(**dict(vars(a), worker=h, passes=1)), guide, matched, row)
+        r2 = harness.work(types.SimpleNamespace(**dict(vars(a), worker=h, passes=1, used=0)), guide, matched, row)
         helper_note(h, idle)
     except Exception as e:   # most likely its daily allowance ran out: rest until it resets if the error says when
         m = re.search(r'\[reset (\d{10,13})\]', str(e))
@@ -428,7 +428,25 @@ def load():
         a.batches = old.get(a.name, [])
         for b in a.batches:   # rows that were running when the fleet stopped go back in the queue
             b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results'] and x not in b.get('released', [])]
+            if b['running']:
+                b['used'] = dict(b.get('used', {}), **compiled(a, b))
             b['running'] = {}
+
+
+def compiled(ag, b):
+    """The compiles that the rows running when the fleet stopped have had in this batch: address -> how many. A restart doesn't
+    start their budget over (search.work_row); their best source is read back as any earlier one is."""
+    used = {}
+    for k in ag.keys:
+        f = '%s/%s/harness/events.jsonl' % (T, k)
+        for l in open(f, encoding='utf-8', errors='replace') if os.path.exists(f) else ():
+            try:
+                e = json.loads(l)
+            except ValueError:   # a line cut off by the stop
+                continue
+            if e.get('addr') in b['running']:
+                used.setdefault(e['addr'], []).append((e['t'], 0 if e['what'] == 'done' else e.get('builds') or 0, e['what'] == 'done'))
+    return {a: sum(n for t, n, _ in v if t > max((t for t, _, d in v if d), default=0)) for a, v in used.items()}
 
 
 HELD = [0, []]   # (when, config.tools_held()): read at most once a minute, as every worker asks before each row
@@ -512,6 +530,7 @@ def worker(ag, key):
             addr = b['queue'].pop(0)
             b['running'][addr] = key
             ag.busy[key] += 1
+            a.used = b.get('used', {}).get(addr, 0)
             row, a.issue, matched = next(tuple(r) for r in b['rows'] if r[1] == addr), b['issue'], ag.matched
         try:
             guide = current_guide()
@@ -747,7 +766,7 @@ def near_misses(ag, tip):
             off = int(tot) - int(eq) if eq.isdigit() and tot.isdigit() else 0
             if r['exact']:
                 done.add(a)
-            elif (off > 0 and 100 * int(eq) >= NEAR * int(tot) and (r.get('runs') or 0) >= full and r.get('src') and a in b['released']
+            elif (off > 0 and 100 * int(eq) >= NEAR * int(tot) and (r.get('early') or (r.get('runs') or 0) >= full) and r.get('src') and a in b['released']
                   and not r.get('shared') and (a not in best or off < best[a][0])):
                 best[a] = off, r
     here = lambda rev: set(re.findall(r'([0-9A-F]{8})\.cpp', git('ls-tree', '--name-only', rev, harness.NEAR_DIR + '/')))
@@ -1124,7 +1143,7 @@ def retry_rank(paths, full=10 ** 9):
                     if not r.get('exact'):
                         x, _, y = (r.get('score') or '0/0').partition('/')
                         used, tries, best = rank.get(a, (False, 0, 0))
-                        rank[a] = (used or (r.get('runs') or 0) >= full, tries + 1, min(best, -int(x) / int(y) if y and int(y) else 0))
+                        rank[a] = (used or bool(r.get('early')) or (r.get('runs') or 0) >= full, tries + 1, min(best, -int(x) / int(y) if y and int(y) else 0))
     return rank
 
 
@@ -1924,7 +1943,7 @@ def selftest():
     tmp = os.path.join(tempfile.mkdtemp(), 's.json')
     json.dump({'muse': [dict(queue=['Q'], running={'R': 'muse', 'H': 'muse', 'D': 'muse'}, results={'D': {}}, released=['H'])]},
               open(tmp, 'w', encoding='utf-8'))
-    globals().update(STATE=tmp, shared_checks=lambda: None, AGENTS=[types.SimpleNamespace(name='muse')])
+    globals().update(STATE=tmp, shared_checks=lambda: None, AGENTS=[types.SimpleNamespace(name='muse', keys=[])])
     try:
         load()
         assert AGENTS[0].batches[0]['queue'] == ['Q', 'R'] and AGENTS[0].batches[0]['running'] == {}

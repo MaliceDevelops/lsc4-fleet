@@ -51,7 +51,7 @@ def reply(src, *variants, why='first'):
 
 
 class Tests(unittest.TestCase):
-    def run_row(self, answers, row=('-', '82000004', 64, ''), compiler=build, seed=None, rounds=8, **info):
+    def run_row(self, answers, row=('-', '82000004', 64, ''), compiler=build, seed=None, rounds=8, used=0, **info):
         """work() on one row with stub answers: (result, the prompts sent, the events)."""
         sent, n, self.efforts = [], iter(range(10 ** 6)), []
         with tempfile.TemporaryDirectory() as d:
@@ -65,7 +65,7 @@ class Tests(unittest.TestCase):
                 usage[0] += 100
                 k = next(n)
                 return answers(k) if callable(answers) else answers[min(k, len(answers) - 1)]
-            args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=rounds, passes=2)
+            args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=rounds, passes=2, used=used)
             with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a: 'the packet Base budget per pass: 10 compiles.', ask=ask,
                                 compile_text=lambda wt, src, addr, sym, flags: compiled(compiler(wt, src, addr, sym, flags), addr), BACKENDS={'w': dict(info, loop='search')}):
                 r = h.work(args, '## Register choice\n- **Wrong li** -> write the li constant (82000000)\n', {}, row)
@@ -136,6 +136,29 @@ class Tests(unittest.TestCase):
         self.assertEqual(r['runs'], 20 + search.STRETCH)
         r, _, _ = self.run_row(lambda k: reply('int k%d;' % k), compiler=rising, rounds=3, local_tries=0)
         self.assertEqual(r['replies'], 6)   # the replies run out first
+
+    def test_early_stop(self):
+        stuck = lambda k: reply(code((3, 1), (4, 5 + k % 5), (5, 5 + k // 5 % 5), (6, 5 + k // 25)))   # 2 of 5 right, never better
+        r, _, _ = self.run_row(stuck, local_tries=0, runs=200, early_stop=30)
+        self.assertEqual((r['runs'], r['early'], r['score']), (31, True, '2/5'))
+        r, _, _ = self.run_row(stuck, local_tries=0, runs=200)
+        self.assertGreater(r['runs'], 100); self.assertFalse(r['early'])   # off unless set
+        s = search.Search({})   # a close one goes on: its next gain is often the match
+        s.add('a', 'f', '/O2', '', compiled(listing(['li r3, 1', 'li r4, 2', 'li r5, 3', 'li r6, 9', 'blr'], GAME)))
+        s.runs = 100
+        self.assertFalse(search.hopeless(s, 30, 0))
+        self.assertTrue(search.hopeless(s, 30, search.LONGEST))
+        self.assertFalse(search.hopeless(s, 0, search.LONGEST))
+        with patch.object(search, 'LONGEST', -1):
+            r, sent, _ = self.run_row(stuck, local_tries=0, runs=200, early_stop=30)
+        self.assertEqual((len(sent), r['early']), (0, True))
+
+    def test_tries_from_before_a_restart_count(self):
+        never = lambda k: reply(code((3, k % 10), (4, k // 10 % 10), (5, k // 100), (6, 9)))
+        r, _, ev = self.run_row(never, local_tries=0, runs=200, used=150)
+        self.assertEqual((r['runs'], sum(e.get('builds') or 0 for e in ev)), (200, 50))
+        r, sent, _ = self.run_row(never, local_tries=0, runs=200, used=900)
+        self.assertGreater(len(sent), 0)   # at least one more reply
 
     def test_repeats_restart_and_stop(self):
         r, sent, ev = self.run_row(lambda k: reply(code((3, 1), (4, 9), (5, 9), (6, 9)) + '\n// %d' % k), rounds=50, local_tries=0)
@@ -230,6 +253,7 @@ void f(int* p) {
         self.assertIn('50 compile runs per row, plus', search.describe_budget({'runs': 50}))
         self.assertIn('and 16 replies per row', search.describe_budget({}))
         self.assertIn('and 200 replies per row', search.describe_budget({'runs': 200}))
+        self.assertIn('below 80% stops after 80 without a better score', search.describe_budget({'runs': 200, 'early_stop': 80}))
 
     def test_shared_rest(self):
         """A 429 rests every row of that key, for as long as the provider asked."""

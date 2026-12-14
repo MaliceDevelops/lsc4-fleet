@@ -915,7 +915,7 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'max_bytes', 'pr_rows', 'rolling', 'share_near', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'rolling', 'share_near', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
@@ -939,20 +939,22 @@ def save_settings(new):
                 raise ValueError('agent %s: "helps" takes another agent\'s name, or nothing' % name)
             if not b['helps']:
                 del b['helps']
-            for k in ('jobs', 'batch', 'max_tokens', 'runs', 'max_bytes', 'pr_rows'):
+            for k in ('jobs', 'batch', 'max_tokens', 'runs', 'early_stop', 'max_bytes', 'pr_rows'):
                 if str(b.get(k, '')).strip():
                     b[k] = int(b[k])
                 else:
                     b.pop(k, None)   # an empty box means the default
             if not 0 <= b.get('runs', 0) <= 1000:
                 raise ValueError('agent %s: tries per function takes a number up to 1000, or nothing' % name)
+            if not 0 <= b.get('early_stop', 0) <= 1000:
+                raise ValueError('agent %s: stop early takes a number of tries up to 1000, or nothing' % name)
             if not 0 <= b.get('max_bytes', 0) <= 100000:
                 raise ValueError('agent %s: biggest function takes a number of bytes up to 100000, or nothing' % name)
             if not 0 <= b.get('pr_rows', 0) <= 200:
                 raise ValueError('agent %s: matches per PR takes a number up to 200, or nothing' % name)
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
-            for k in ('stop_at', 'runs', 'max_bytes', 'pr_rows', 'local_tries'):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs`, `max_bytes` and `pr_rows`: keep them
-                if k in old.get(name, {}) and not (k in ('runs', 'max_bytes', 'pr_rows') and k in a):
+            for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'local_tries'):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and the ones after it: keep them
+                if k in old.get(name, {}) and not (k in ('runs', 'early_stop', 'max_bytes', 'pr_rows') and k in a):
                     b[k] = old[name][k]
             agents.append(b)
         s['agents'] = agents
