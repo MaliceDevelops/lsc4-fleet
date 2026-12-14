@@ -31,7 +31,7 @@ class Near(unittest.TestCase):
         out = harness.Run('x'); out.verdict = (1, 1, True)
         env = {k: 't' for k in ('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL')}
         t.on = [patch.object(fleet, 'WT', t.wt), patch.object(fleet, 'save', lambda: None), patch.object(fleet, 'log', lambda *a: None),
-                patch.dict(harness.BACKENDS, {'muse': dict(share_near=True)}, clear=True), patch.object(harness, 'compile_text', lambda *a: out),
+                patch.dict(harness.BACKENDS, {'muse': dict(share_near=True, runs=200)}, clear=True), patch.object(harness, 'compile_text', lambda *a: out),
                 patch.dict(os.environ, env)]
         [p.start() for p in t.on]
 
@@ -46,7 +46,7 @@ class Near(unittest.TestCase):
         return t.g('ls-tree', '-r', '--name-only', rev).split()
 
     def test_shared_and_read_back(t):
-        t.miss(row('82000040', '39/40', tried=['/O2 swap a and b \\: 39 of 40 lined up', 'C:\\Users\\jane\\x.cpp(3): no']), row('82000050', '30/40'),
+        t.miss(row('82000040', '39/40', tried=['/O2 swap a and b \\: 39 of 40 lined up', 'C:\\Users\\jane\\x.cpp(3): no']), row('82000050', '31/40'), dict(row('82000080', '39/40'), runs=199),
                row('82000020', '38/40'), row('82000030', '38/40'), row('82000010', '39/40'), row('82000060', '0/0'))
         t.b['results']['82000070'] = row('82000070', '39/40')   # not released: not for others yet
         fleet.share(t.ag, t.b)
@@ -67,9 +67,9 @@ class Near(unittest.TestCase):
         t.miss(row('82000040', '39/40')); fleet.share(t.ag, t.b)
         t.assertEqual(t.b['tip'], t.main)
 
-    def test_at_most_ten(t):
-        t.miss(*[row('820001%d0' % i if i < 10 else '820002%d0' % (i - 10), '39/40') for i in range(14)]); fleet.share(t.ag, t.b)
-        t.assertEqual((t.b['near'], len(t.files(t.b['tip'])) - len(t.files(t.main))), (10, 10))
+    def test_at_most_fifty(t):   # from 80% on; the rest go with the next PR
+        t.miss(*[row('8200%02d00' % i, '32/40') for i in range(1, 55)]); fleet.share(t.ag, t.b)
+        t.assertEqual((t.b['near'], len(t.files(t.b['tip'])) - len(t.files(t.main))), (50, 50))
 
     def test_match_removes_it(t):
         tip, kept = fleet.build(t.ag, t.main, [row('82000020', '40/40', exact=True)])
