@@ -745,9 +745,10 @@ def pr_body(ag, b):
     out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness, every row. Budget: '
             '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above, and up to 8 rounds per '
             'conversation, plus up to %d more while its score is still rising; up to two fresh '
-            'conversations per row, each from the best earlier source; a 24,000-token reply budget. %d of the %d finished '
+            'conversations per row, each from the best earlier source; a %s-token reply budget. %d of the %d finished '
             'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
-            % (ag.model, harness.EXTRA, len(miss), len(res), tin / 1e6, tout / 1e6),
+            % (ag.model, harness.EXTRA, '{:,}'.format(harness.BACKENDS[ag.keys[0]].get('max_tokens', harness.MAX_TOKENS)),
+               len(miss), len(res), tin / 1e6, tout / 1e6),
             'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]   # None: the table, below
     by = lambda r: '%s after %s' % (r['helper'].capitalize(), ag.by(r['key'])) if r.get('helper') else ag.by(r['key'])
     tables = (['| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|'] +
@@ -1019,6 +1020,13 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
                                      'and small(a)], count)'), True
 
 
+def claim_wait(out):
+    """Seconds before claiming again after nextbatch posted no claim. Its pick losing rows to another agent's claim
+    while it ran (vexel-ac's Muse fleet shares the small-row pool since 12-13) is a race: the next tick's fresh read
+    skips those rows. Anything else (PR limit, held rows) waits 10 minutes."""
+    return 60 if 'were claimed while this ran' in out else 600
+
+
 def claim_rows(ag):
     fetch_main()   # the batch's rows read the newest HOW-TO-MATCH.md, also when the last batch opened no PR
     # One claim at a time on this PC, from the fetch until nextbatch has posted its claim: two agents that read the
@@ -1051,7 +1059,7 @@ def claim_rows(ag):
     if held and adopt(ag, held.group(1), held.group(2)):
         return
     if 'CLAIMED' not in out or not m:
-        ag.wait_until = time.time() + 600
+        ag.wait_until = time.time() + claim_wait(out)
         doing(ag, 'no claim; trying again at %s: %s' % (time.strftime('%H:%M', time.localtime(ag.wait_until)),
                                                        out.strip().splitlines()[-1][:200] if out.strip() else 'no output'))
         return
@@ -1503,6 +1511,12 @@ def selftest():
     assert '| `82000010` | 24 | x | Muse (key 1) | 2 |' in body and '**Still running** when this opened: 82000020' in body
     assert body.endswith('Agent: tester/muse (muse-ember-1.1)') and '1 match so far' in body
     assert 'up to 8 rounds per conversation, plus up to %d more while its score is still rising' % harness.EXTRA in body
+    # a pick that lost rows to someone else's claim mid-run is tried again at the next tick; other refusals wait 10 min
+    assert claim_wait('8299AF40 822DB7E8 were claimed while this ran: run it again') == 60
+    assert claim_wait('REFUSED: MaliceDevelops has 3 open C++ pull requests (3 count: one draft is free)') == 600
+    harness.BACKENDS['muse']['max_tokens'] = 64000   # the PR states the agent's own reply cap (settings: max_tokens)
+    assert 'a 64,000-token reply budget' in pr_body(ag, b)
+    del harness.BACKENDS['muse']['max_tokens']
     # GitHub refuses a PR body over 65,536 characters (batch 20's 593 rows): the table drops its Function column, then
     # becomes a plain address list, and the body always ends with its Check and Agent lines
     for n, short in ((300, False), (700, True), (2500, True)):
