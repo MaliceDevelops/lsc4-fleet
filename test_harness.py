@@ -8,10 +8,18 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-with patch.dict(sys.modules, config=types.SimpleNamespace(
-        PY=sys.executable, STATE='', HERE='.', NOWIN=0, workers=lambda: {})):
-    import harness as h
-    import harness_feedback as hf
+import config   # the real one: the harness's checks (paths, keys, flags) are config's; config.scratch() keeps this PC's own state out
+import harness as h
+import harness_feedback as hf
+
+
+def as_text(build, d):
+    """The harness compiles a model's text with compile_text, alone in a fresh folder as <ADDR>.cpp: hand build such a file."""
+    def compile_text(wt, src, addr, sym, flags):
+        p = Path(tempfile.mkdtemp(dir=d)) / (addr + '.cpp')
+        p.write_text(src)
+        return build(wt, str(p), sym, flags)
+    return compile_text
 
 
 class Tests(unittest.TestCase):
@@ -81,7 +89,7 @@ class Tests(unittest.TestCase):
     def run_row(self, d, row, reply, build, rounds=4, passes=2):
         cfg = types.SimpleNamespace(worker='w', issue='105', wt='', seed=True, rounds=rounds, passes=passes)
         Path(d, 'w/harness').mkdir(parents=True, exist_ok=True)
-        with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a:'game words', ask=reply, compile_check=build):
+        with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a:'game words', ask=reply, compile_text=as_text(build, d)):
             return h.work_row(cfg, '', {}, row)
 
     def test_seeds_cache_and_reset(self):
@@ -134,7 +142,7 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             Path(d, '82000004-codex-tricks.cpp').write_text('int f();')
             r = self.run_row(d, ['-', '82000004', 156, ''], lambda *a: self.fail('model called'),
-                             lambda *a:'x: 1/1 equal, mine 1, theirs 1 -> EXACT')
+                             lambda *a: exact_run('x: 1/1 equal, mine 1, theirs 1 -> EXACT'))
             self.assertEqual((r['seed_probes'], r['runs'], r['exact']), (1, 0, True))
 
     def test_clobbered_input(self):
@@ -162,7 +170,7 @@ class Tests(unittest.TestCase):
             seen = {}
             a = types.SimpleNamespace(wt='', worker='w')
             with patch.multiple(h, ask=lambda *a:response('82A00004', 'int f();'),
-                                compile_check=build, log_event=lambda *a, **kw:None):
+                                compile_text=as_text(build, d), log_event=lambda *a, **kw:None):
                 best = (-1.0, None, None, None, '')
                 for rnd, want in [(1, 2), (2, 0)]:
                     best, _, used, _ = h.one_round(a, d, '82A00004', [], [0, 0], best, rnd, 2, seen)
@@ -257,13 +265,22 @@ def response(addr, src):
     return '```'+'cpp\n'+src+'\n'+'```'+'\nsymbol: Sub_'+addr+'\nflags: /O2'
 
 
+def exact_run(text):
+    out = h.Run(text)
+    out.verdict = (1, 1, True)   # match.py said EXACT (its exit code): score() reads only this
+    return out
+
+
 def listing(pairs, relocated=()):
     rows = ['%s %08x  %-36s | %s' % ('  ' if u == v or i in relocated else '**', 0x82000000+4*i, u, v)
             for i, (u, v) in enumerate(pairs)]
     a, b = (sum(bool(p[k]) for p in pairs) for k in (0, 1))
     eq = sum(l.startswith('  ') for l in rows)
-    return '\n'.join(rows+['x: %d/%d equal, mine %d, theirs %d -> NOT EXACT' % (eq, max(a,b), a,b)])
+    out = h.Run('\n'.join(rows+['x: %d/%d equal, mine %d, theirs %d -> NOT EXACT' % (eq, max(a,b), a,b)]))
+    out.verdict = (eq, max(a, b), False)   # as match.py's run: score() reads only this, never the text
+    return out
 
 
 if __name__ == '__main__':
-    unittest.main()
+    with config.scratch():
+        unittest.main()

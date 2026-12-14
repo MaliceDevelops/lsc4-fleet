@@ -1,5 +1,6 @@
 """Compiles inside a Docker container instead of on this PC (settings: `sandbox`, the image's name; docs/DOCKER.md).
-config.match() comes here when one is set. No network, and the clone, the XDK and the game image are read-only.
+config.match() comes here when one is set, after every check of the source has passed (harness.compile_bytes): the sandbox
+is one more wall, never instead of one. No network, and the clone, the XDK and the game image are read-only.
 
 `sandbox_warm` (how many, 0 = off) keeps that many containers open and gives them one compile after another: about
 0.4 s each, where a new container takes 3-5 s. One starts only when the open ones are busy and memory allows, and an
@@ -8,7 +9,7 @@ its answer is the one returned. Whatever goes wrong with an open container, a ne
 
   python -I sandbox.py --selftest
   python -I sandbox.py --compare <ADDR> [<ADDR> ..]   matched rows of the C++ clone: both ways must print the same"""
-import ctypes, itertools, json, os, queue, re, subprocess, sys, tempfile, threading, time
+import ctypes, itertools, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 
@@ -18,6 +19,14 @@ BROKEN = ('Cannot open compiler intermediate file', 'No space left on device', '
           'Traceback (most recent call last)')   # the container's trouble, not the source's
 LIMITS = ['--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges']
 FLAGS = ('/O1', '/O2', '/GR')
+# where things are in a container, as cl names them in its messages: a source's own folder, and the XDK
+OURS = re.compile(r'(?i)(?<![\w.])(?:Z:)?[\\/]+(?:in|repo[\\/]+src|tmp[\\/]+tmp\w+)[\\/]+')
+XDK = re.compile(r'(?i)(?<![\w.])(?:Z:)?[\\/]+work[\\/]+stage1[\\/]+XDK[\\/]+')
+
+
+def said(text):
+    """A container's output without its folders, as harness.unroot does for a compile on this PC: "82000010.cpp(4) : error"."""
+    return XDK.sub('XDK/', OURS.sub('', text.replace('\r\n', '\n')))
 
 
 def slashed(p):
@@ -56,7 +65,7 @@ class Worker:
 
     def start(w):
         w.proc = subprocess.Popen(
-            ['docker', 'run', '--pull=never', '--rm', '--init', '-i', *LIMITS, '--read-only', '--log-driver', 'none',
+            [config.exe('docker'), 'run', '--pull=never', '--rm', '--init', '-i', *LIMITS, '--read-only', '--log-driver', 'none',
              '--memory', '4g', '--memory-swap', '4g', '--pids-limit', '512', '--label', 'lsc4-fleet.warm=1',
              '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777',
              '--tmpfs', '/wine:rw,exec,nosuid,nodev,size=2176m,mode=1777',
@@ -97,7 +106,7 @@ class Worker:
                 raise OSError('unexpected answer')
             w.fails, w.last = 0, time.time()
             return r
-        except (OSError, ValueError, KeyError, TypeError) as e:
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as e:   # (RuntimeError: docker changed since you OK'd it)
             w.close()
             w.fails += 1
             w.retry_at = time.time() + min(900, 30 * 2 ** min(5, w.fails - 1))
@@ -161,11 +170,16 @@ def reaper():
         POOL.reap()
 
 
+def inside(wt, p):
+    return os.path.normcase(os.path.abspath(p)).startswith(os.path.normcase(os.path.abspath(wt)) + os.sep)
+
+
 def warm(s, wt, path, rest):
-    """The answer of an open container for the .cpp at path (rest: symbol, flags), or None: use a new container."""
+    """The answer of an open container for the .cpp at path (rest: symbol, flags), or None: use a new container. It gets
+    every file in that folder, which holds the source and the checked repo files it includes, nothing else."""
     global POOL
     n, addr = int(s.get('sandbox_warm') or 0), os.path.basename(path)[:-4]
-    if not ON or n <= 0 or not re.fullmatch(r'[0-9A-F]{8}', addr) or not rest or any(f not in FLAGS for f in rest[1:]):
+    if not ON or n <= 0 or inside(wt, path) or not re.fullmatch(r'[0-9A-F]{8}', addr) or not rest or any(f not in FLAGS for f in rest[1:]):
         return None
     with POOL_LOCK:
         if POOL is None:
@@ -174,47 +188,59 @@ def warm(s, wt, path, rest):
     if POOL.where != (s['sandbox'], s['sandbox_volume'], s['image'], wt):   # another clone, or settings changed since
         return None
     try:
-        code = open(path, encoding='utf-8', newline='').read()
+        files = {e.name: open(e.path, 'rb').read().decode('utf-8') for e in os.scandir(os.path.dirname(path))}
     except (OSError, ValueError):
         return None
-    r = POOL.compile(addr=addr, symbol=rest[0], flags=list(rest[1:]), code=code)
-    return r and subprocess.CompletedProcess(['match.py', path, *rest], r['rc'], r['out'].replace('\r\n', '\n'),
-                                             r['err'].replace('\r\n', '\n'))
+    r = POOL.compile(addr=addr, symbol=rest[0], flags=list(rest[1:]), files=files)
+    return r and subprocess.CompletedProcess(['match.py', path, *rest], r['rc'], said(r['out']), said(r['err']))
 
 
-def fresh(s, wt, args, timeout=None):
-    """tools/match.py in a new container, which goes when it ends."""
+def fresh(s, wt, args, secs=config.COMPILE_SECS):
+    """tools/match.py in a new container, which goes when it ends. Past secs it is stopped from inside: ending docker's
+    client alone would leave the container running."""
     args, pairs = list(args), [(wt, '/repo'), (s['image'], '/game/image.bin'), (config.HERE + '/sandbox.sh', '/fleet/sandbox.sh')]
     if args and args[0].endswith('.cpp'):
         p = os.path.abspath(os.path.join(wt, args[0]))
-        if os.path.normcase(p).startswith(os.path.normcase(os.path.abspath(wt)) + os.sep):
+        if inside(wt, p):
             args[0] = '/repo/' + os.path.relpath(p, wt).replace('\\', '/')
         else:
             pairs.append((os.path.dirname(p), '/in'))
             args[0] = '/in/' + os.path.basename(p)
-    return subprocess.run(['docker', 'run', '--pull=never', '--rm', *LIMITS, '--memory', '8g', '--pids-limit', '4096', *mounts(s, pairs),
-                           '--entrypoint', 'bash', s['sandbox'], '/fleet/sandbox.sh', *args], capture_output=True, text=True,
-                          encoding='utf-8', errors='replace', timeout=timeout, creationflags=config.NOWIN)
+    r = config.run_tree([config.exe('docker'), 'run', '--pull=never', '--rm', *LIMITS, '--memory', '8g', '--pids-limit', '4096',
+                         '-e', 'SECS=%d' % secs, *mounts(s, pairs), '--entrypoint', 'bash', s['sandbox'], '/fleet/sandbox.sh', *args], secs + 120)
+    if r.returncode in (124, 137):   # `timeout` ended it: the source's fault, so an answer, not a container that failed
+        return subprocess.CompletedProcess(r.args, 1, 'error: stopped after %d s: it ran too long\n' % secs, '')
+    return subprocess.CompletedProcess(r.args, r.returncode, said(r.stdout), said(r.stderr))
 
 
-def match(s, wt, args, timeout=None, only_fresh=False):
+def missing(s):
+    """Why compiles can't run in the sandbox, or '' when its image and volume are there and hold the compiler."""
+    try:
+        r = config.run_tree([config.exe('docker'), 'run', '--pull=never', '--rm', *LIMITS, *mounts(s, ()), '--entrypoint', 'test',
+                             s['sandbox'], '-f', '/work/stage1/XDK/bin/win32/cl.exe'], 120)
+    except (OSError, RuntimeError) as e:
+        return str(e)
+    return '' if r.returncode == 0 else r.stderr.strip()[-200:] or 'the volume %s has no XDK' % s['sandbox_volume']
+
+
+def match(s, wt, args, secs=config.COMPILE_SECS, only_fresh=False):
     """match.py with args (a .cpp's path may be anywhere) in the sandbox. Raises when a source could not be compiled at
     all (Docker is down, the XDK is missing): that says nothing about the source, so it must not reach the model."""
     wt = os.path.abspath(wt)
     if not args or not args[0].endswith('.cpp'):
-        return fresh(s, wt, args, timeout)
+        return fresh(s, wt, args, secs)
     path = os.path.abspath(os.path.join(wt, args[0]))
     quick = None if only_fresh else warm(s, wt, path, list(args[1:]))
-    if quick and '-> EXACT' not in quick.stdout:
+    if quick and quick.returncode and '-> EXACT' not in quick.stdout:
         return quick
     for wait in (5, 20, None):
-        r = fresh(s, wt, args, timeout)
+        r = fresh(s, wt, args, secs)
         if r.returncode in (0, 1) and r.stdout.strip():   # match.py always prints its verdict or cl's errors; docker's own
             break                                          # failures leave stdout empty (its client exits 1 too when the daemon is down)
         if wait is None:
             raise RuntimeError('the sandbox did not run (exit %d): %s' % (r.returncode, (r.stderr or r.stdout).strip()[-200:]))
         time.sleep(wait)
-    if quick and '-> EXACT' not in r.stdout:
+    if quick and r.returncode:
         print('%s sandbox: %s was EXACT in an open container but not in a new one; the new one counts' % (
             time.strftime('%H:%M:%S'), os.path.basename(path)), flush=True)
     return r
@@ -226,14 +252,22 @@ def selftest():
     keep = {k: g[k] for k in ('fresh', 'free_gb', 'ON', 'POOL')}
     assert 0 < free_gb()
     done = lambda rc, out: subprocess.CompletedProcess([], rc, out, '')
-    d = tempfile.mkdtemp()
-    src = d + '/82000000.cpp'
+    root = tempfile.mkdtemp()
+    d, t = root + '/wt', root + '/try'   # the clone, and the folder one source is compiled in
+    os.mkdir(d), os.mkdir(t)
+    src = t + '/82000000.cpp'
     open(src, 'w').write('int x;')
-    runs, replies = [], []
+    open(t + '/common.h', 'w').write('int y;')
+    for out, want in (('Z:\\in\\82000000.cpp(1) : error C2065: \'q\'', "82000000.cpp(1) : error C2065: 'q'"),
+                      ('Z:\\tmp\\tmpab_1\\82000000.cpp(1) : x', '82000000.cpp(1) : x'), ('/repo/src/82000000.cpp', '82000000.cpp'),
+                      ('z:\\work\\stage1\\xdk\\include\\xbox\\xtl.h(9)', 'XDK/include\\xbox\\xtl.h(9)'),
+                      ('82000000 f /O2: 1/2 equal', '82000000 f /O2: 1/2 equal')):
+        assert said(out) == want, said(out)
+    runs, replies, jobs = [], [], []
 
     class Fake(Worker):
         def start(w):
-            w.proc = types.SimpleNamespace(stdin=types.SimpleNamespace(write=lambda b: None, flush=lambda: None, close=lambda: None),
+            w.proc = types.SimpleNamespace(stdin=types.SimpleNamespace(write=lambda b: jobs.append(json.loads(b)), flush=lambda: None, close=lambda: None),
                                            wait=lambda timeout=None: None)
 
         def receive(w, secs):
@@ -247,6 +281,9 @@ def selftest():
         args = [src, 'f', '/O2']
         replies[:] = [dict(rc=1, out='x -> NOT EXACT', err='')]
         assert match(s, d, args).stdout == 'x -> NOT EXACT' and not runs   # a miss needs no second compile
+        assert jobs[-1]['files'] == {'82000000.cpp': 'int x;', 'common.h': 'int y;'}   # its folder, nothing else
+        replies[:] = [dict(rc=0, out='x: no verdict', err='')]   # (an exit code that says EXACT is checked, whatever it printed)
+        assert match(s, d, args).stdout == 'x -> EXACT' and len(runs) == 1; runs.clear()
         assert [w.proc is not None for w in POOL.workers] == [True, False]   # one at a time: one container is enough
         replies[:] = [dict(rc=0, out='x -> EXACT', err='')]
         assert match(s, d, args).stdout == 'x -> EXACT' and len(runs) == 1   # an EXACT is compiled again
@@ -273,7 +310,7 @@ def selftest():
         g['free_gb'] = lambda: 5
         POOL.reap()
         assert not w.proc and not POOL.busy   # memory ran low: closed
-        for other in ([src, 'f', '/Od'], [d + '/x.cpp', 'f', '/O2'], [src]):
+        for other in ([src, 'f', '/Od'], [t + '/x.cpp', 'f', '/O2'], [src], [d + '/82000000.cpp', 'f', '/O2']):
             assert warm(s, os.path.abspath(d), other[0], other[1:]) is None   # not a plain compile of one row
         assert warm(dict(s, image='y'), os.path.abspath(d), src, ['f', '/O2']) is None
         keep_sleep, time.sleep = time.sleep, lambda n: None
@@ -288,8 +325,41 @@ def selftest():
         finally:
             time.sleep = keep_sleep
         assert match(s, d, ['--all']).returncode == 125   # the full check reads the exit code itself
+        ended, kr, ke = [], config.run_tree, config.exe
+        g['fresh'], config.exe = keep['fresh'], lambda n: 'C:/d/%s.exe' % n
+        config.run_tree = lambda a, secs, **k: ended.append((a, secs)) or subprocess.CompletedProcess(a, 124, 'noise', '')
+        try:
+            r = match(s, d, args, 120, only_fresh=True)   # too slow: the model is told so, and nothing is tried again
+            assert r.returncode == 1 and 'ran too long' in r.stdout and len(ended) == 1 and ended[0][1] > 120
+            a = ended[0][0]
+            assert a[0] == 'C:/d/docker.exe' and 'SECS=120' in a and 'none' == a[a.index('--network') + 1] and '/in/82000000.cpp' in a
+            assert all(v.endswith(':ro') for k, v in zip(a, a[1:]) if k == '-v'), a
+        finally:
+            config.run_tree, config.exe = kr, ke
+        # the harness's checks come first, in the sandbox as on this PC; what passes is compiled here, beside only what it includes
+        import harness
+        went, load, km, kh, kb = [], config.load, g['match'], config.flags_held, config.NOBOX[:]
+        config.load, config.flags_held, config.NOBOX[:] = (lambda: dict(config.DEFAULTS, **s)), (lambda wt: ''), []
+        g['match'] = sys.modules['sandbox'].match = lambda s, wt, args, secs, **k: went.append(sorted(os.listdir(os.path.dirname(args[0])))) or done(
+            0, '82000000 f /O2: 1/1 equal, mine 1, theirs 1, same order 100% -> EXACT')
+        try:
+            os.mkdir(d + '/src')
+            open(d + '/src/common.h', 'w').write('int g;')
+            open(d + '/src/other.h', 'w').write('int h;')
+            for bad in ('#include "C:/keys.json"', '#import <a.h>', '__pragma(include_alias("a", "b"))', 'a ## b'):
+                out = harness.compile_text(d, bad + '\nint x;', '82000000', 'f', '/O2')
+                assert 'not compiled' in out and not went and harness.score(out) == (0, 0, False), bad
+            assert harness.score(harness.compile_text(d, '#include "common.h"\nint x;', '82000000', 'f', '/O2'))[2]
+            assert went == [['82000000.cpp', 'common.h']], went
+            assert 'docker' in config.exes() and config.compiler_changed() == ''   # docker is asked about, the XDK copy isn't used
+            config.NOBOX.append(1)
+            assert 'docker' not in config.exes() and not config.boxed()
+        finally:
+            config.load, config.flags_held, config.NOBOX[:] = load, kh, kb
+            g['match'] = sys.modules['sandbox'].match = km
     finally:
         g.update(keep)
+        shutil.rmtree(root, ignore_errors=True)
     print('selftest ok')
 
 
@@ -299,18 +369,21 @@ def compare(addrs):
     s, ON = config.load(), True
     s['sandbox_warm'] = 1
     rows = {l.split(',')[0]: l.split(',') for l in open(config.WT + '/matches.csv', encoding='utf-8').read().splitlines()[1:]}
-    said = lambda r, a: [re.sub(r'\S*[/\\]%s\.cpp' % a, 'F', l) for l in (r.stdout + r.stderr).splitlines() if l.strip()]
-    with tempfile.TemporaryDirectory() as d:
-        for a in addrs:
+    lines = lambda r: [l for l in (r.stdout + r.stderr).splitlines() if l.strip()]
+    import harness
+    for a in addrs:
+        with tempfile.TemporaryDirectory() as d:
             src, (_, sym, flags) = open(config.WT + '/src/%s.cpp' % a, encoding='utf-8').read(), rows[a][:3]
             for what, text in (('as matched', src), ('with an error', src + '\nint x = ;\n')):
-                p = '%s/%s.cpp' % (d, a)
-                open(p, 'w', encoding='utf-8', newline='\n').write(text)
+                p, files = '%s/%s.cpp' % (d, a), {}
+                assert not harness.repo_reach(config.WT, text, files=files), a   # and the repo files it includes, checked
+                for n, b in {**files, a + '.cpp': text.encode('utf-8')}.items():
+                    open('%s/%s' % (d, n), 'wb').write(b)
                 t0 = time.time()
                 w = warm(s, os.path.abspath(config.WT), p, [sym, *flags.split()])
                 t1 = time.time()
                 f = match(s, config.WT, [p, sym, *flags.split()], only_fresh=True)
-                assert w and w.returncode == f.returncode and said(w, a) == said(f, a), (a, what, w, f)
+                assert w and w.returncode == f.returncode and lines(w) == lines(f), (a, what, w, f)
                 print('%s %s %s: same (%s), open %.1f s, new %.1f s' % (
                     a, flags, what, 'EXACT' if '-> EXACT' in f.stdout else 'no match', t1 - t0, time.time() - t1))
     for w in POOL.workers:
@@ -320,8 +393,11 @@ def compare(addrs):
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--selftest']:
-        selftest()
+        sys.modules['sandbox'] = sys.modules['__main__']   # config.match imports it by name
+        with config.scratch():
+            selftest()
     elif sys.argv[1:2] == ['--compare']:
+        sys.modules['sandbox'] = sys.modules['__main__']
         compare(sys.argv[2:])
     else:
         sys.exit(__doc__)

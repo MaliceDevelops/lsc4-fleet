@@ -16,9 +16,12 @@ const wallReady = fetch('walls/walls.json').then(r => r.ok ? r.json() : []).then
   $('#bg').style.backgroundImage = `url("${url}")`;
 })).catch(() => {});
 
+// this start's pass for the portal (start.cmd opens this page with it after '#'): kept for this portal's own pages only
+const PASS = (h => { if (/^[\w-]{20,}$/.test(h)) { localStorage.setItem('portal-pass', h); history.replaceState(null, '', location.pathname + location.search); }
+  return localStorage.getItem('portal-pass') || ''; })(location.hash.slice(1));
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? { cache: 'no-store' } : {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Portal': '1' }, body: JSON.stringify(body) });
+  const r = await fetch(path, body === undefined ? { cache: 'no-store', headers: { 'X-Portal-Token': PASS } } : {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Portal': '1', 'X-Portal-Token': PASS }, body: JSON.stringify(body) });
   const o = await r.json().catch(() => ({ error: 'the portal answered ' + r.status }));
   $('#err').hidden = !o.error;
   $('#err').textContent = o.error || '';
@@ -54,11 +57,11 @@ function agentForm(a, i) {
       <label class="f"><span>How it connects</span><select data-k="connect">${Object.entries(CONNECT).map(([k, v]) => `<option value="${k}" ${a.connect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       ${a.connect === 'direct' ? field(a, 'base_url', 'API address', 'base URL, before /chat/completions') : ''}
       ${field(a, 'api_model', 'Model id', cli ? 'empty: the CLI\'s default' : 'exactly as the provider names it')}
-      ${field(a, 'jobs', 'Rows at once, per key', '', 'type="number" min="1" max="16"')}
-      ${field(a, 'batch', 'Rows per claim', 'one batch, one PR', 'type="number" min="1" max="200"')}
+      ${field(a, 'jobs', 'Functions at the same time', '', 'type="number" min="1" max="16"')}
+      ${field(a, 'batch', 'Functions per batch (one PR)', '', 'type="number" min="1" max="200"')}
     </div>
     <details class="more"><summary>More options</summary><div class="fields">${more}</div></details>
-    <div class="row">${nokey ? `<span class="small muted">${a.connect === 'opencode-cli' ? 'No key: OpenCode\'s free models, through the OpenCode app on this PC. Its daily free limit applies, and its agent can use tools on this PC.' : cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`
+    <div class="row">${nokey ? `<span class="small muted">${a.connect === 'opencode-cli' ? 'No key: OpenCode\'s free models, through the OpenCode app on this PC. Its daily free limit applies. Its agent can\'t run commands, edit files, fetch web pages or read your files here, and none of your own OpenCode settings, plugins or MCP servers load.' : cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`
       : `<div class="keys">${keys || '<span class="chip lo">no key yet</span>'}</div>
          <div class="keyrow"><input type="password" class="newkey" placeholder="Paste an API key" autocomplete="off" aria-label="New API key for ${esc(a.name)}"><button data-act="key">Add key</button></div>`}</div>
     <div class="a-foot"><button data-act="test" title="One tiny request through the same code the fleet uses">Test</button>
@@ -102,7 +105,136 @@ function lines(l) {   // check lines are "ok <item>  <detail>" / "NO <item>  <fi
     : `<div class="ck log ${/^error/.test(l) ? 'no' : ''}"><span>${esc(l)}</span></div>`;
 }
 
+let waitWas = '';
+// what the LSC4 map asked for that could send the work elsewhere or run something here: done only once you OK it here
+const ASKS = {
+  repo: (n, x) => `<b>The LSC4 map asks this PC to work in the GitHub repo <span class="mono">${esc(x.value)}</span> (${n === 'cpp_repo' ? 'C++ repo' : 'Rust repo'}).</b>
+    The fleet runs that repo's own tools on this PC. OK it only if you typed that repo on the map yourself.`,
+  path: (n, x) => `<b>The LSC4 map asks to set this PC's ${n === 'path_xdk' ? 'XDK folder' : 'game image'} to <span class="mono">${esc(x.value)}</span>.</b>
+    ${n === 'path_xdk' ? "The fleet runs that folder's compiler on this PC." : 'The fleet shows the AI words from that file.'} OK it only if you typed that path on the map yourself.`,
+  add: (n, x) => `<b>The LSC4 map asks to add ${esc(x.label)}: an AI app that runs on this PC.</b> OK it only if you pressed that on the map yourself.`,
+  lm: (n, x) => `<b>The LSC4 map asks to ${x.connect ? `switch ${esc(n.slice(3))} to LiteLLM, sending its work` : `send ${esc(n.slice(3))}'s work through LiteLLM`}
+    as <span class="mono">${esc(('route' in x ? x.route : x.litellm_model) || '(none)')}</span>.</b>
+    That name picks the provider it goes to. OK it only if you typed it on the map yourself.`,
+  pair: (n, x) => `<b>Another PC was paired with the map as you at ${esc(new Date(x.at * 1000).toLocaleString())}.</b> It gets nothing until you OK it here.
+    ${x.fp ? `Its lock reads <span class="mono">${esc(x.fp)}</span>: the new PC's own settings page shows its lock under <b>Show my board on the LSC4 map</b>. OK it only if
+    they're the same and you just paired that PC yourself.` : 'It sent no lock to compare. OK it only if you just paired another PC of yours yourself.'} If you didn't, press No, and press <b>Sign out</b> on the map's board: someone has a copy of your sign-in there.`,
+  cli: (n, x) => `<b>The LSC4 map asks to switch ${esc(n.slice(4))} to ${esc(CONNECT[x.connect] || x.connect)}: an AI app that runs on this PC.</b>
+    OK it only if you chose that on the map yourself.`,
+  drop: (n, x) => `<b>The LSC4 map asks to remove ${esc(x.agent)}'s key ${esc(x.key)}.</b> It is gone for good from this PC once removed.
+    OK it only if you pressed that on the map yourself.`,
+  port: (n, x) => `<b>The LSC4 map asks to move this settings page to port <span class="mono">${esc(x.value)}</span>.</b> start.cmd opens it there, with its pass.
+    OK it only if you set that port on the map yourself.`,
+  addkey: (n, x) => `<b>The LSC4 map sent a new API key for ${esc(x.agent)}, to be used with the model <span class="mono">${esc(x.model || '(none)')}</span>
+    at <span class="mono">${esc(x.to)}</span>.</b> It stays locked until you OK it. A copy of your sign-in could add a key of its own, so that ${esc(x.agent)}'s work
+    goes on its account: OK it only if you typed that key on the map yourself.`,
+  model: (n, x) => `<b>The LSC4 map asks to switch ${esc(n.slice(6))}, which has keys, from the model <span class="mono">${esc(x.was || '(none)')}</span>
+    to <span class="mono">${esc(x.api_model || '(none)')}</span>.</b> Its keys are spent on that model. OK it only if you chose it on the map yourself.`,
+  url: (n, x) => `<b>The LSC4 map asks to send ${esc(n)}'s work to <span class="mono">${esc(x.base_url)}</span>.</b> Everything ${esc(n)} is asked goes there.
+    OK it only if you typed that address on the map yourself.`,
+};
+const askKind = n => /^(cpp|rust)_repo$/.test(n) ? 'repo' : n === 'portal_port' ? 'port' : n.startsWith('addkey_') ? 'addkey' : n.startsWith('model_') ? 'model' : n.startsWith('path_') ? 'path' : n.startsWith('add_') ? 'add' : n.startsWith('pair_') ? 'pair' : n.startsWith('lm_') ? 'lm' : n.startsWith('cli_') ? 'cli' : n.startsWith('drop_') ? 'drop' : 'url';
+function drawWait(w) {
+  const k = JSON.stringify(w || {});
+  if (k === waitWas) return;
+  waitWas = k;
+  $('#mapwait').hidden = !Object.keys(w || {}).length;
+  $('#mapwait').innerHTML = Object.entries(w || {}).map(([n, x]) => `<div class="warn mapwait">${ASKS[askKind(n)](n, x)}
+    <span class="btns"><button class="primary" data-wait="${esc(n)}" data-seen="${esc(JSON.stringify(x))}" data-ok="1">OK, use it</button><button data-wait="${esc(n)}">No</button></span></div>`).join('');
+}
+let toolsWas = '';
+// the team changed a repo's tools/ since you OK'd it: the fleet runs those tools on this PC, so it claims and compiles
+// nothing until you OK them here (the map can't)
+function drawTools(t) {
+  const k = JSON.stringify(t || {});
+  if (k === toolsWas) return;
+  toolsWas = k;
+  const held = Object.entries(t || {});
+  $('#toolswait').hidden = !held.length;
+  $('#toolswait').innerHTML = held.length ? `<div class="warn mapwait"><b>The fleet has stopped claiming and compiling.</b> ${held.map(([w, x]) =>
+    `The ${w === 'cpp' ? 'C++' : 'Rust'} repo's ${x.flags_only ? 'matches.csv' : 'tools/ folder or HOW-TO-MATCH.md'} ${x.since ? `changed since you OK'd ${x.flags_only ? 'it' : 'them'}` : 'is not OK\'d on this PC yet'}${x.commits.length ? ':' : '.'}
+    ${x.commits.length ? `<ul>${x.commits.map(c => `<li><a href="https://github.com/${esc(x.repo || '')}/commit/${esc(c[0])}" target="_blank" rel="noopener"><span class="mono">${esc(c[0])}</span></a>
+      ${esc(c[1])} ${esc(c[2])}</li>`).join('')}${x.commits.length >= 5 ? '<li>and maybe more</li>' : ''}</ul>` : ''}
+    ${x.odd.length ? `<p>${x.flags_only ? 'It' : 'Its matches.csv also'} has ${x.odd.length} row${x.odd.length > 1 ? 's' : ''} whose compiler flags aren't /O1, /O2 or /O2 /GR.
+      match.py puts a row's flags on cl's command line on this PC. Every one, exactly as the file has it (the OK is for these):</p>
+      <ul class="oddrows">${x.odd.map(([a, f]) => `<li class="mono">${esc(a)} ${esc(JSON.stringify(f))}</li>`).join('')}</ul>` : ''}
+    ${x.never.length ? `<p><b>Its matches.csv has ${x.never.length} row${x.never.length > 1 ? 's' : ''} no OK can pass</b> (the team has to fix ${x.never.length > 1 ? 'them' : 'it'}):</p>
+      <ul class="oddrows">${x.never.map(([a, f, why]) => `<li><span class="mono">${esc(a)} ${esc(JSON.stringify(f))}</span>: ${esc(why)}</li>`).join('')}</ul>` : ''}`).join(' ')}
+    The fleet runs those tools on this PC and tells the AI what HOW-TO-MATCH.md says: look at the changes on GitHub, and OK them only if they're the team's own work.
+    ${held.some(([, x]) => x.never.length) ? '' : `<span class="btns"><button class="primary" data-tools="${esc(JSON.stringify(Object.fromEntries(held.map(([w, x]) => [w, x.tree]))))}">${held.every(([, x]) => x.flags_only) ? 'OK, use these flags' : 'OK, run the new tools'}</button></span>`}</div>` : '';
+}
+let aclWas = '', aclShown = [];
+function drawAcl(a) {   // this app's folder, code or keys that other accounts on this PC can change (read only: you fix it)
+  const k = JSON.stringify(a || {});
+  if (k === aclWas) return;
+  aclWas = k;
+  aclShown = a?.open || [];   // what an OK is for: the server refuses it if the list changed since
+  const o = a?.open || [], who = [...new Set(o.flatMap(x => x[1]).filter(w => !w.startsWith('(')).map(w => w.replace(/ \((owner|may make it: .*)\)$/, '')))];
+  const changed = o.some(x => x[1].some(w => w.startsWith('(')));   // a program or compiler file whose hash changed
+  const pol = Object.entries(a?.policy || {});   // Codex's or OpenCode's settings folder (an admin's step) or files there (your OK)
+  $('#aclwarn').hidden = !o.length && !pol.length;
+  $('#aclwarn').innerHTML = pol.map(([n, w]) => { const [why, ...step] = w.split('\n'); return `<div class="warn mapwait"><b>${n === 'codex' ? 'Codex' : 'OpenCode'} won't run on this PC yet.</b> ${esc(why)}
+    <pre class="mono" style="white-space:pre-wrap">${esc(step.join('\n'))}</pre></div>`; }).join('') + (o.length ? `<div class="warn mapwait"><b>${who.length ? 'Other accounts on this PC can change this app' : 'A program the fleet runs changed'}${a.ok ? '' : who.length ? ': the fleet won\'t start or run checks until that\'s fixed or you OK it' : ': the fleet won\'t run it, or compile, until you OK it'}.</b>
+    Anyone who signs in to this PC could then change what the fleet runs, read your keys, or change what it goes by (settings, state/,
+    the Python it runs on, the XDK's compiler and headers, the game image, the programs it starts from PATH). A folder above one counts too:
+    whoever may rename it can put a folder of their own, with their own files, in its place. Every one, and who may change it${a.ok ? '' : ' (the OK is for these)'}:
+    <ul class="oddrows">${o.map(([p, w]) => `<li><span class="mono">${esc(p)}</span>: ${esc(w.join(', '))}</li>`).join('')}</ul>
+    ${who.length ? `<b>Fix:</b> move this app's folder under your own profile, for example <span class="mono">${esc(a.home + '\\lsc4-fleet')}</span>, and run start.cmd from
+    there; for the rest, in each folder's Properties &gt; Security, take Modify and Write away from ${esc(who.join(' and '))}, and make yourself the owner where an owner is listed.` : ''}
+    ${changed ? 'A program or compiler file marked changed: if you updated it yourself, OK it, and the fleet runs it as it is now.' : ''} This page checks again by itself.
+    ${a.ok ? '<span class="muted">You OK\'d starting anyway.</span>' : '<span class="btns"><button data-acl>OK, start anyway (asks once)</button></span>'}</div>` : '');
+}
+$('#aclwarn').onclick = async e => {
+  if (!e.target.closest('button[data-acl]')) return;
+  try {
+    draw(await api('/api/acl-ok', { seen: aclShown }));
+  } catch (err) {   // refused: the list changed since it was shown. The list as it is now, with why, to look at again
+    const o = await api('/api/settings').catch(() => null);
+    if (o) drawAcl(o.acl);
+    $('#err').hidden = false;
+    $('#err').textContent = err.message;
+  }
+};
+$('#toolswait').onclick = async e => {
+  const b = e.target.closest('button[data-tools]');
+  if (b) draw(await api('/api/tools-ok', { trees: JSON.parse(b.dataset.tools) }).catch(() => V));
+};
+$('#mapwait').onclick = async e => {
+  const b = e.target.closest('button[data-wait]');
+  // the ask as this page showed it goes with the OK: if the map changed it since, the OK is refused
+  if (b) draw(await api('/api/map-wait', { agent: b.dataset.wait, ok: !!b.dataset.ok, seen: b.dataset.seen ? JSON.parse(b.dataset.seen) : null }).catch(() => V));
+};
+
+let signWas = '';
+function drawSign(m) {   // this PC's sign-in to the map: its own token, from a one-time code; gh's token never leaves here
+  const k = JSON.stringify(m || {});
+  if (!m || k === signWas || document.activeElement?.id === 'paircode') return;
+  signWas = k;
+  $('#mapsign').innerHTML = (m.paired && m.waiting
+    ? `<span class="bad">This PC is paired with the map${m.login ? ' as ' + esc(m.login) : ''}, but you have another PC paired there: this one sends and gets
+       nothing until you press OK for it on that PC's own settings page (within a day). That page shows this PC's lock, below: check they're the same.</span> <button data-sign="out">Sign this PC out</button>`
+    : m.paired
+    ? `<span class="muted">This PC is paired with the map${m.login ? ' as ' + esc(m.login) : ''}: it has its own token there, and gh's token stays here.</span>
+       <button data-sign="out" title="Its token stops working on the map, and it sends nothing until you pair it again">Sign this PC out</button>`
+    : `<span class="${m.out ? 'bad' : 'muted'}">${m.out ? `This PC is signed out of the map (${esc(m.out)}).` : 'This PC is not paired with the map yet.'}
+       On the map's Fleet board press <b>Pair a PC</b>, then type its code here.</span>
+       <span class="keyrow"><input id="paircode" placeholder="K7QF-3XPM" maxlength="12" spellcheck="false" autocomplete="off" aria-label="Pairing code from the map"><button data-sign="pair">Pair</button></span>`) +
+    `<div class="muted">This PC's lock for keys typed on the map:</div><div class="lockfp mono" aria-label="This PC's lock">${esc(m.fp)}</div>
+     <div class="muted">The first time a browser sees it, the map's board asks for all 20 characters: type them from here only, group by group.</div>`;
+}
+$('#mapsign').onclick = async e => {
+  const b = e.target.closest('button[data-sign]');
+  if (!b) return;
+  b.disabled = true;
+  signWas = '';
+  drawLive(await api('/api/map-pc', b.dataset.sign === 'pair' ? { action: 'pair', code: $('#paircode').value } : { action: 'out' }).catch(() => V));
+};
+
 function drawLive(o) {
+  drawWait(o.wait);
+  drawTools(o.tools);
+  drawAcl(o.acl);
+  drawSign(o.map);
   V.running = o.running;
   V.jobs = o.jobs;
   const on = o.running.length > 0;

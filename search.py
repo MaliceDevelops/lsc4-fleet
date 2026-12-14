@@ -55,8 +55,15 @@ def describe_budget(info, passes=2, rounds=8):
                'that only add compiler barriers, without the model' % (GAP, local) if local else ''))
 
 
-def banned(src):
-    return h.BANNED.search(src) or h.BANNED.search(re.sub(r'\\\r?\n', '', src))   # also when split over two lines
+def refused(src):
+    """Why src is never compiled, in words for the model, or ''. harness.py's own rules: every source here passes them."""
+    if h.banned(src):
+        return ('Inline asm, naked functions, __emit, __gregister_get/set, #pragma optimize, __pragma, _Pragma, ##, \\u or \\U escapes, '
+                'trigraphs and %: are not allowed.')
+    if not h.includes_ok(src):
+        return ('Only plain #include <name.h>, "common.h" or "<ADDRESS>.cpp" lines are allowed, no path or #import, and each # line '
+                'starts with # and its directive at the very start of the line.')
+    return ''
 
 
 def candidates(reply, limit):
@@ -79,10 +86,8 @@ def candidates(reply, limit):
             out.append((text, ' '.join(str(v.get('why') or 'variant %d' % k).split())[:160]))
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
             wrong.append('Variant %d was not used: %s' % (k, str(e)[:160]))
-    clean = [(s, w) for s, w in out if not banned(s)]
-    if len(clean) < len(out):
-        wrong.append('Inline asm, naked functions, __emit, __gregister_get/set and #pragma optimize are not allowed.')
-    return clean, sym, flags, wrong
+    wrong += dict.fromkeys(filter(None, (refused(s) for s, _ in out)))
+    return [(s, w) for s, w in out if not refused(s)], sym, flags, wrong
 
 
 Trial = collections.namedtuple('Trial', 'n rank src sym flags why out base')   # base: the file it was a variant of
@@ -236,7 +241,7 @@ def barriers(src, out):
             yield put('_ReadWriteBarrier', [b, a])
 
 
-def local_tries(args, path, s, limit):
+def local_tries(args, addr, s, limit):
     """Barriers in the row's closest sources, until one is EXACT: the trial, or None. A barrier often settles the last
     swapped load or store, and costs a compile, not a reply."""
     near = [t for t in ([s.best] if s.best and s.best not in s.near else []) + s.near if h.score(t.out)[1] and 0 < gap(t.out) <= GAP]
@@ -247,9 +252,8 @@ def local_tries(args, path, s, limit):
             break
         if (src.strip(), t.sym, t.flags) in s.files:
             continue
-        write(path, src)
         done += 1
-        new, _ = s.add(src, t.sym, t.flags, 'run %d with %s' % (t.n, why), h.compile_check(args.wt, path, t.sym, t.flags), base=t.src)
+        new, _ = s.add(src, t.sym, t.flags, 'run %d with %s' % (t.n, why), h.compile_text(args.wt, src, addr, t.sym, t.flags), base=t.src)
         if h.score(new.out)[2]:
             return done, new
     return done, None
@@ -265,13 +269,13 @@ def work_row(args, guide, matched, row):
     n, addr, size, hint = row
     info = h.BACKENDS.get(args.worker, {})
     d = '%s/%s/harness' % (h.TOOLS, args.worker)
-    done, path = '%s/%s.exact.json' % (d, addr), '%s/try/%s.cpp' % (d, addr)
+    done = '%s/%s.exact.json' % (d, addr)
     if os.path.exists(done):   # matched by an earlier run that was stopped before it committed
         with open(done, encoding='utf-8') as f:
             r = json.load(f)
-        if not banned(r['src']):
+        if not refused(r['src']):
             return r
-    os.makedirs(d + '/try', exist_ok=True)
+    os.makedirs(d, exist_ok=True)
     usage, t0, files = [0, 0], time.time(), {}
     best = h.seed(args, addr, {'src': files}) if args.seed else (-1.0, None, None, None, '')
     s = Search(files)
@@ -313,8 +317,7 @@ def work_row(args, guide, matched, row):
                     continue
                 if used >= left:
                     break
-                write(path, src)
-                t, same = s.add(src, sym, option, why, h.compile_check(args.wt, path, sym, option), base=tried[0][0] if k else None)
+                t, same = s.add(src, sym, option, why, h.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
                 used += 1
                 fresh += same is None and bool(h.score(t.out)[1])
                 if s.best is t and t.rank > best[0]:
@@ -362,7 +365,7 @@ def work_row(args, guide, matched, row):
     local = info.get('local_tries', LOCAL)
     tries, by_model = 0, s.runs
     if not exact and local:
-        tries, won = local_tries(args, path, s, local)
+        tries, won = local_tries(args, addr, s, local)
         if s.best and s.best.rank > best[0]:
             best = (s.best.rank, s.best.src, s.best.sym, s.best.flags, s.best.out)
             write('%s/%s.cpp' % (d, addr), s.best.src)

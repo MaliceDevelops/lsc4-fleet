@@ -22,7 +22,7 @@ def classify(rows, matched, mine, taken, me, text, network, nothing, others):
 
 
 def main():
-    os.chdir(config.RN)   # nextbatch reads its files from its checkout
+    os.chdir(HERE)   # (not the clone, as the fleet runs it: nextbatch finds its files from __file__, and runs git and gh by name)
     ns = {'__name__': 'nb', '__file__': config.RN + '/tools/nextbatch.py'}
     exec(compile(open(config.RN + '/tools/nextbatch.py', encoding='utf-8').read(), 'nb', 'exec'), ns)
     CPP, me, rows_of = ns['CPP'], config.me(), lambda i: {m.group(1).upper() for m in ns['ANY_ROW'].finditer(i['body'] or '')}

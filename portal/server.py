@@ -5,10 +5,11 @@
 
 Collector threads fill one state dict and GET /api/state returns it; they only read (gh, the agents' own logs).
 The settings API (/api/settings and the other POSTs) writes settings.json and keys.json and starts or stops the fleet.
-It binds 127.0.0.1, refuses other Host headers, takes POSTs only from its own page (X-Portal header, same Origin),
+It binds 127.0.0.1, refuses other Host headers, answers /api/* only with this start's pass (X-Portal-Token, from
+config.token_file(): only this user can read it), takes POSTs only from its own page (X-Portal header, same Origin),
 and never returns a key.
 """
-import argparse, collections, csv, glob, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, collections, csv, glob, hmac, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -23,7 +24,6 @@ REPOS = {'cpp': config.load()['cpp_repo'], 'rust': config.load()['rust_repo']}
 FEED = 'https://api.github.com/repos/PVCPC/lsc4-lb-5280d8db0d/contents/feed.json?ref=live'
 # One Codex home per ChatGPT account. The desktop app and the CLI share ~/.codex; a second account signs in with
 CODEX_HOMES = {'Codex': HOME + '/.codex'}
-CODEX_EXE = shutil.which('codex') or 'codex'
 CLAUDE_HOMES = {'Claude': (HOME + '/.claude', HOME + '/.claude.json')}
 # Claude Code keeps a folder's sessions under projects/<the folder's path, every other character a dash>: this folder's
 CLAUDE_PROJECT = '/projects/' + re.sub(r'[^A-Za-z0-9]', '-', config.HERE)
@@ -38,9 +38,9 @@ S = {'at': {}, 'err': {}, 'alerts': []}
 LOCK = threading.Lock()
 
 
-def run(cmd, timeout=60):
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
-                       creationflags=NOWIN)
+def run(cmd, timeout=60, env=None):
+    r = subprocess.run(config.argv(cmd), capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
+                       creationflags=NOWIN, env=env)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1][:300] if (r.stderr or r.stdout).strip()
                            else 'exit %d' % r.returncode)
@@ -180,8 +180,8 @@ $x.Item(1).AppendChild($t.CreateTextNode($env:PORTAL_T2)) > $null
 
 
 def toast(title, text):  # the text goes through the environment, never into the script
-    subprocess.Popen(['powershell', '-NoProfile', '-NonInteractive', '-Command', TOAST], creationflags=NOWIN,
-                     env=dict(os.environ, PORTAL_T1=title, PORTAL_T2=text))
+    subprocess.Popen([config.exe('powershell'), '-NoProfile', '-NonInteractive', '-Command', TOAST], creationflags=NOWIN,
+                     env=config.ps_env(PORTAL_T1=title, PORTAL_T2=text))
 
 
 SEEN = {}
@@ -224,7 +224,8 @@ def prs():
 def processes():
     q = ("Get-CimInstance Win32_Process -Filter \"Name='python.exe' or Name='codex.exe' or Name='ChatGPT.exe'\" | "
          "Select-Object Name,CommandLine,CreationDate | ConvertTo-Json -Compress")
-    out = run(['powershell', '-NoProfile', '-NonInteractive', '-Command', q], timeout=30).strip()
+    out = run(['powershell', '-NoProfile', '-NonInteractive', '-Command', q], timeout=30, env=config.ps_env()).strip()   # (its
+    # modules from Windows' own folder only: config.ps_env)
     rows = json.loads(out) if out else []
     return [r for r in (rows if isinstance(rows, list) else [rows])]
 
@@ -591,9 +592,16 @@ HELD = {'t': 0, 'v': None}   # holders.py reads every open issue (about 25 s): a
 
 
 def holders():
+    """holders.py's answer, or None. It runs the Rust repo's nextbatch.py, so as Dry run: never while that repo's tools/ waits
+    for your OK, never while a fleet claim checks the clone out, and with git and gh only where you OK'd them."""
     if time.time() - HELD['t'] >= 900:
         HELD['t'] = time.time()
-        HELD['v'] = json.loads(run([config.PY, '-I', os.path.dirname(HERE) + '/holders.py'], timeout=300))
+        if 'rust' in config.tools_held():
+            HELD['v'] = None
+            return None
+        import fleet
+        with fleet.RN_LOCK, fleet.flock('fleet-rn', fleet.CLAIM_STALE):
+            HELD['v'] = json.loads(run([config.PY, '-I', os.path.dirname(HERE) + '/holders.py'], timeout=300, env=config.tool_env()))
     return HELD['v']
 
 
@@ -625,8 +633,7 @@ def sizes():
 
 def codex_limits(home):
     """Live limits for the account signed in at home, from `codex app-server` (JSON-RPC account/rateLimits/read)."""
-    exe = CODEX_EXE if os.path.exists(CODEX_EXE) else 'codex.cmd'
-    p = subprocess.Popen([exe, 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    p = subprocess.Popen([config.exe('codex'), 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          text=True, encoding='utf-8', env=dict(os.environ, CODEX_HOME=home), creationflags=NOWIN)
     timer = threading.Timer(30, p.kill)
     timer.start()
@@ -759,10 +766,77 @@ def settings_view():
         me = config.me()
     except Exception as e:
         me = None
+    try:   # git changed since you OK'd it (config.exe): the page still shows, with that OK at its top
+        tools = report.tools_change(s)
+    except RuntimeError:
+        tools = {}
     ks = config.keys()
     for a in s['agents']:
         a['keys'] = [{'name': k, 'set': bool(ks.get(k))} for k in a.get('keys', [])]
-    return {'settings': s, 'presets': config.PRESETS, 'me': me, 'jobs': JOBS, 'running': fleet_running()}
+    names, kn = {a['name'] for a in s['agents']}, {k['name'] for a in s['agents'] for k in a['keys']}
+    return {'settings': s, 'presets': config.PRESETS, 'me': me, 'jobs': JOBS, 'running': fleet_running(),
+            # the map's asks: OK them here (an agent's that is gone, nothing)
+            'wait': {k: report.shown(x) for k, x in report.waits().items() if k in names or k[4:] in names and k.startswith('cli_')
+                     or k[3:] in names and k.startswith('lm_') or k[6:] in names and k.startswith('model_')
+                     or k.startswith(('add_', 'pair_')) or k.startswith('addkey_') and x.get('agent') in names
+                     or k[5:] in kn and k.startswith('drop_') or k in ('cpp_repo', 'rust_repo', 'portal_port', 'path_xdk', 'path_image')},
+            'tools': tools,   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
+            # this app's folder, code or keys that other accounts on this PC can change: said plainly, with the fix
+            'acl': {'open': (o := config.acl_open()), 'ok': config.acl_ok(o), 'home': os.path.expanduser('~'),
+                    'policy': {n: w for n in config.SETTINGS if config.find(n) and (w := config.policy(n))}},   # (the admin step or OK
+                    # Codex and OpenCode wait for)
+            'map': report.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
+
+
+def map_wait(name, ok, seen=None):
+    """OK (or No) on this page for one of the map's asks (report.waits): it is done only now, as asked then. An OK
+    carries the ask as the page showed it; one the map changed since is refused, so the OK can't approve what wasn't shown."""
+    w, s = report.waits(), config.load()
+    x = w.pop(name, None)
+    if x and ok and report.shown(x) != seen:
+        raise ValueError('that ask changed since this page showed it: look at it again')
+    if x and name.startswith('pair_'):   # a PC paired as you after this one: OK or No goes to the map, both ways
+        try:
+            report.pair_ok(x['id'], ok)
+        except RuntimeError as e:   # the ask stays; try again
+            raise ValueError(str(e)) from None
+        return report.waits(w)
+    if x and ok and name in ('cpp_repo', 'rust_repo', 'portal_port'):
+        save_settings({name: x['value']})
+    elif x and ok and name in ('path_xdk', 'path_image'):
+        save_settings({name[5:]: x['value']})
+    elif x and ok and name.startswith('drop_'):   # a key removed, as the map asked
+        config.drop_key(x['agent'], x['key'])
+    elif x and ok and name.startswith('add_'):   # an AI app on this PC, added as the map asked
+        save_settings({'agents': report.add_agent(s['agents'], config.PRESETS, x['preset'])[0]})
+    elif x and ok and name.startswith('addkey_'):   # a key typed on the map, locked to this PC: opened and saved only now
+        a = next((a for a in s['agents'] if a['name'] == x['agent']), None)
+        if not a or report.dest(a) != x['to'] or report.model(a) != x['model']:
+            raise ValueError("%s's address or model changed since the map sent that key: press No, and type it again" % x['agent'])
+        o = report.unseal(x['kid'], x['ct'])
+        if not isinstance(o, dict) or o.get('agent') != a['name'] or o.get('to') != x['to'] or not isinstance(o.get('key'), str):
+            raise ValueError('that key did not open: press No, and type it again')
+        config.add_key(a['name'], o['key'])
+    elif x and ok and name.startswith('model_'):   # an agent with keys: its new model, as the map asked
+        a = next((a for a in s['agents'] if a['name'] == name[6:]), None)
+        if not a:
+            raise ValueError('%s is gone' % name[6:])
+        if report.dest(dict(a, api_model=x['api_model'])) != report.dest(a):   # where its keys go: only its card here changes that
+            raise ValueError("that model would send %s's keys elsewhere now: change it in its card here" % a['name'])
+        save_settings({'agents': [dict(b, api_model=x['api_model']) if b is a else b for b in s['agents']]})
+    elif x and ok:   # an agent's new connection (cli_<name>), LiteLLM model (lm_<name>) or address (<name>)
+        n = name.removeprefix('cli_') if name.startswith('cli_') else name.removeprefix('lm_')
+        a = next((a for a in s['agents'] if a['name'] == n), None)
+        if not a:
+            raise ValueError('%s is gone' % n)
+        if a.get('keys'):
+            raise ValueError('%s has keys now: change it in its card here' % a['name'])
+        new = {'connect': x['connect']} if name.startswith('cli_') else {k: x[k] for k in ('connect', 'litellm_model', 'api_model') if k in x} \
+            if name.startswith('lm_') else {'base_url': x['base_url']}
+        if name.startswith('lm_') and 'route' in x and report.route(dict(a, **new)) != x['route']:   # its card changed since
+            raise ValueError("%s's LiteLLM route would not be %s now: look at it again" % (n, x['route'] or '(none)'))
+        save_settings({'agents': [dict(b, **new) if b is a else b for b in s['agents']]})
+    report.waits(w)
 
 
 RUNNING = [0, [], {}]   # when read, what, and since when each runs: the settings page polls every 2 s, PowerShell takes about one
@@ -796,7 +870,7 @@ def save_settings(new):
     for k in ('portal_port', 'max_prs'):
         if str(new.get(k, '')).strip():
             s[k] = int(new[k])
-    if 'report_to_map' in new:   # report.py reads it every 10 s: no restart
+    if 'report_to_map' in new:   # report.py reads it every 3 s: no restart
         s['report_to_map'] = new['report_to_map'] is True
     if 'agents' in new:
         agents, seen = [], set()
@@ -886,21 +960,41 @@ def dry_run(name, say):
     i = next((i for i in config.workers().values() if i['agent'] == name), None)
     if not i:
         raise RuntimeError('%s is not enabled' % name)
-    say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (about a minute)')
-    config.git('fetch', '-q', 'origin', 'main', cwd=config.RN)
-    config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)
-    r = subprocess.run([config.PY, '-I', 'tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model', i['model'],
-                        '--dry-run'], cwd=config.RN, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                       timeout=1200, creationflags=NOWIN)
+    import fleet   # the Rust clone is the fleets' too: a claim's fetch and checkout never run while this one does
+    if os.path.exists(fleet.T + '/fleet-rn.lock'):
+        say("waiting for the fleet's claim to finish (it holds the Rust repo's clone)")
+    with fleet.RN_LOCK, fleet.flock('fleet-rn', fleet.CLAIM_STALE):
+        say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (about a minute)')
+        config.git('fetch', '-q', 'origin', 'main', cwd=config.RN)
+        if held := config.tools_held():   # the team changed tools/: none of it runs until you OK it on this page
+            say("not run: the %s tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them. OK them at the top of this page first." % ' and '.join(
+                {'cpp': "C++ repo's", 'rust': "Rust repo's"}[w] for w in held))
+            return False
+        config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)
+        r = subprocess.run([config.PY, '-I', config.RN + '/tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model=' + i['model'],
+                            '--dry-run'], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           timeout=1200, creationflags=NOWIN, env=config.tool_env())   # (gh and git by name: see fleet.claim_rows)
     for l in (r.stdout + r.stderr).strip().splitlines()[-40:]:
         say(l)
     return r.returncode == 0
+
+
+def acl_held(what):
+    """Raises when others on this PC can change this app's folder, code, keys or state and this page hasn't OK'd that:
+    every job (Check setup's test compile runs the clone's tools/match.py), Start and restart, from here or the map."""
+    if (o := config.acl_open()) and not config.acl_ok(o):
+        raise ValueError("%s: other accounts on this PC can change this app's folder, code, keys or state. "
+                         "Fix that (the top of this PC's settings page says how), or press OK there once." % what)
 
 
 def fleet_cmd(*args):
     r = subprocess.run([config.PY, '-I', config.HERE + '/fleet.py', *args], capture_output=True, text=True, encoding='utf-8',
                        errors='replace', timeout=120, creationflags=NOWIN)
     return (r.stdout + r.stderr).strip()
+
+
+TOKEN = ['']   # this start's pass (main() makes it); every /api/* call carries it
+NOPASS = "this page doesn't have this start's pass: open it with start.cmd (or python -I fleet.py --portal --open)"
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -912,6 +1006,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def local(self):
         return (self.headers.get('Host') or '').rsplit(':', 1)[0] in ('127.0.0.1', 'localhost')
+
+    def passed(self):
+        """Any program on this PC can reach 127.0.0.1, another user's too: /api/* answers only with this start's pass."""
+        return bool(TOKEN[0]) and hmac.compare_digest((self.headers.get('X-Portal-Token') or '').encode(), TOKEN[0].encode())
 
     def send_json(self, obj, code=200):
         body = json.dumps(obj, default=str).encode()
@@ -926,6 +1024,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not self.local():
             return self.send_error(403)  # only this PC's own browser, never a page that rebinds a name to us
         path = self.path.split('?')[0]
+        if path == '/api/hello':   # proves to start.cmd that this is the app's own portal, with no pass sent (config.ours)
+            n = self.path.partition('?n=')[2]
+            return self.send_json({'proof': config.hello(TOKEN[0], n)} if TOKEN[0] and re.fullmatch(r'[0-9a-f]{32}', n) else {'error': 'no'}, 200 if TOKEN[0] else 403)
+        if path.startswith('/api/') and not self.passed():
+            return self.send_json({'error': NOPASS}, 403)
         if path == '/api/state':
             with LOCK:
                 return self.send_json(dict(S, now=time.time()))
@@ -941,6 +1044,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         origin = self.headers.get('Origin')
         if not self.local() or self.headers.get('X-Portal') != '1' or (origin and re.sub(r'^https?://', '', origin) != self.headers.get('Host')):
             return self.send_error(403)
+        if not self.passed():
+            return self.send_json({'error': NOPASS}, 403)
         try:
             body = json.loads(self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 1 << 20)) or b'{}')
             path = self.path.split('?')[0]
@@ -961,6 +1066,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                       'dryrun': lambda say: dry_run(agent, say)}.get(kind)
                 if not fn:
                     raise ValueError('unknown job %r' % kind)
+                acl_held('not run')
                 run_job('%s:%s' % (kind, agent) if agent else kind, fn)
                 return self.send_json(settings_view())
             if path == '/api/fleet':
@@ -970,11 +1076,36 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if act == 'drain':   # state/fleet.stop: each fleet finishes the batches in hand, claims no more, then stops
                     open(STOP, 'w').close()
                     return self.send_json(dict(settings_view(), output='state/fleet.stop is there: each fleet finishes the batches in hand, claims no more and stops. Start fleet takes it away.'))
+                if act in ('up', 'restart'):   # the map can press Start too
+                    acl_held('not started')
                 if act == 'up' and os.path.exists(STOP):   # Start means claim again
                     os.remove(STOP)
                     out = 'took away state/fleet.stop\n'
+                if act == 'up':   # each repo's tools/ as first started with; a later change waits for an OK on this page
+                    config.tools_record()   # (a repo's first tools/ only: Start never OKs a change)
                 out += fleet_cmd('--' + act, *([agent] if agent else []))
                 return self.send_json(dict(settings_view(), output=out))
+            if path == '/api/map-wait':   # this page's OK (or No) for what the map asked for; the map can't send this
+                map_wait(str(body.get('agent')), body.get('ok') is True, body.get('seen'))
+                return self.send_json(settings_view())
+            if path == '/api/acl-ok':   # this page's OK, once, to start from a folder others can change; the map can't send this
+                seen = body.get('seen')   # the list as the page showed it: one that changed since is refused, not OK'd
+                if json.loads(json.dumps(config.acl_open())) != seen:
+                    raise ValueError('the list changed since this page showed it: look at it again')
+                config.pin_ok(seen)   # (each program it listed as the page showed it, hashes and all: config.pin_ok)
+                config.write(config.ACL_OK, {'at': int(time.time()), 'open': seen})
+                return self.send_json(settings_view())
+            if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this
+                config.tools_record({k: str(v) for k, v in (body.get('trees') or {}).items() if k in ('cpp', 'rust')})
+                return self.send_json(settings_view())
+            if path == '/api/map-pc':   # "Sign this PC out", or "Pair" with the code the map's board showed, on this page
+                if body.get('action') == 'out':
+                    report.sign_out()
+                elif body.get('action') == 'pair':
+                    report.pair(body.get('code', ''))
+                else:
+                    raise ValueError('out or pair')
+                return self.send_json(settings_view())
             if path == '/api/test-alert':   # what the page's Test alerts plays, raised here: a toast on this PC, then every open page
                 alert('merged', 'cpp', 'Test: this is how a merged PR looks', 0)
                 alert('closed', 'rust', 'Test: this is how a PR closed without merging looks', 0)
@@ -993,6 +1124,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 def selftest():
+    config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
+    kx = config.exe   # the review's case: git, gh and powershell run only by their checked full path
+    config.exe = lambda n: (_ for _ in ()).throw(RuntimeError('%s changed' % n))
+    try:
+        run(['gh', 'api', 'user']); assert False
+    except RuntimeError as e:
+        assert str(e) == 'gh changed'
+    finally:
+        config.exe = kx
+    # the review's PowerShell case: the process list and the toast load modules from Windows' own folder only
+    envs, kr, kp, kx, km = [], globals()['run'], subprocess.Popen, config.exe, os.environ['PSModulePath']
+    globals()['run'] = lambda cmd, timeout=60, env=None: envs.append(env) or ''
+    subprocess.Popen, config.exe = (lambda *a, **k: envs.append(k['env'])), (lambda n: n)
+    os.environ['PSModulePath'] = 'F:\\User Folders\\Documents\\WindowsPowerShell\\Modules'   # (whatever this process has)
+    try:
+        processes(); toast('t', 'x')
+    finally:
+        globals()['run'], subprocess.Popen, config.exe, os.environ['PSModulePath'] = kr, kp, kx, km
+    assert [e['PSModulePath'] for e in envs] == [config.PS_MODULES] * 2 and envs[1]['PORTAL_T1'] == 't', envs
     import tempfile
     # rows by size: totals and matches over the whole list, and Muse's record per size (latest try of each row)
     idx = ('address,size,status\n82000000,16,checked\n82000004,30,not started\n82000008,100,noted\n'
@@ -1026,6 +1176,102 @@ def selftest():
     ch = pr_changes(seen, 'cpp', [{'number': 1, 'state': 'MERGED'}, {'number': 2, 'state': 'MERGED'}])
     assert [(k, p['number']) for k, p in ch] == [('merged', 2)]
     assert pr_changes(seen, 'cpp', [{'number': 2, 'state': 'MERGED'}]) == []
+    import urllib.error   # the pass: a new one each start, kept where only this user can read it; /api/* needs it
+    td, kt = tempfile.mkdtemp(), config.token_file
+    config.token_file = lambda port: td + '/lsc4-fleet/portal-%d.token' % port
+    try:
+        TOKEN[0] = config.new_token(1)
+        assert len(TOKEN[0]) >= 40 and config.portal_token(1) == TOKEN[0] and config.new_token(1) != TOKEN[0] and config.portal_token(2) == ''
+        TOKEN[0] = config.portal_token(1)
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        def call(path, hdr, body=None):
+            try:
+                with urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:%d%s' % (srv.server_port, path), headers=hdr, data=body), timeout=10) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        post = {'X-Portal': '1', 'Content-Type': 'application/json'}
+        for h in ({}, {'X-Portal-Token': ''}, {'X-Portal-Token': TOKEN[0][:-1]}, {'X-Portal-Token': TOKEN[0] + 'x'}):   # the review's case: no pass
+            assert call('/api/state', h) == 403 and call('/api/settings', h) == 403 and call('/api/settings', dict(h, **post), b'{"max_prs": 1}') == 403
+        assert call('/api/state', {'X-Portal-Token': TOKEN[0]}) == 200 and call('/style.css', {}) == 200   # its own files hold no secret
+        assert call('/api/nothing', dict(post, **{'X-Portal-Token': TOKEN[0]}), b'{}') == 404
+        kp, report.PORT = report.PORT, srv.server_port   # the PC's own calls (the map's commands) carry it
+        try:
+            config.token_file = lambda port: td + '/lsc4-fleet/portal-%d.token' % (1 if port == srv.server_port else port)
+            assert 'now' in report.portal('/api/state')
+            assert config.ours(srv.server_port)   # the review's port case: the portal proves it holds the pass; none is sent
+            n = '0123456789abcdef' * 2
+            r = json.load(urllib.request.urlopen('http://127.0.0.1:%d/api/hello?n=%s' % (srv.server_port, n), timeout=10))
+            assert r == {'proof': config.hello(TOKEN[0], n)} and TOKEN[0] not in json.dumps(r) and call('/api/hello?n=x', {}) == 200
+            seen = []   # another program on the port: it answers anything, and is sent no pass and no body
+
+            class Stranger(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    seen.append(dict(self.headers)); b = json.dumps({'proof': 'f' * 64, 'now': 1}).encode()
+                    self.send_response(200); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
+                do_POST = do_GET
+
+                def log_message(self, *a):
+                    pass
+            st = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Stranger)
+            threading.Thread(target=st.serve_forever, daemon=True).start()
+            config.token_file = lambda port: td + '/lsc4-fleet/portal-1.token'   # even with this start's pass in the file for its port
+            report.PORT = st.server_port
+            assert not config.ours(st.server_port)
+            try:
+                report.portal('/api/key', {'agent': 'x', 'value': 'sk-x'}); assert False
+            except RuntimeError as e:
+                assert "isn't this app's own" in str(e)
+            assert seen and all('X-Portal-Token' not in h and TOKEN[0] not in json.dumps(h) for h in seen), seen
+            st.shutdown()
+        finally:
+            report.PORT = kp
+        # the review's folder case: others can change this app's folder, so Start (the page's or the map's) is refused
+        # until it's fixed or this page OKs it once; the check itself only reads the permissions
+        g, ran = globals(), []
+        ka = config.acl_open, config.ACL_OK, g['fleet_cmd'], g['settings_view'], config.tools_record
+        config.acl_open, config.ACL_OK = (lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users'])]), td + '/acl_ok.json'
+        g['fleet_cmd'], g['settings_view'], config.tools_record = (lambda *a: ran.append(a) or 'started'), (lambda: {}), (lambda trees=None: None)
+        try:
+            ok = dict(post, **{'X-Portal-Token': TOKEN[0]})
+            for act in ('up', 'restart'):
+                assert call('/api/fleet', ok, json.dumps({'action': act}).encode()) == 400 and not ran
+            jobs = []   # the review's ACL case: Check setup, Set up, Test and Dry-run are held the same way
+            g['run_job'], kj = (lambda name, fn: jobs.append(name)), g['run_job']
+            for kind in ('check', 'setup', 'test', 'dryrun'):
+                assert call('/api/job', ok, json.dumps({'kind': kind, 'agent': 'muse'}).encode()) == 400 and not jobs, kind
+            assert call('/api/fleet', ok, b'{"action": "stop"}') == 200 and ran == [('--stop',)]   # stopping is never held
+            assert call('/api/acl-ok', post, b'{}') == 403 and not config.acl_ok()   # the pass, as every /api/*
+            pins, kp = [], config.pin_ok
+            config.pin_ok = lambda seen: (_ for _ in ()).throw(ValueError('uv changed since this page showed it: look at it again'))
+            try:   # a program changed after the page showed it: nothing OK'd
+                assert call('/api/acl-ok', ok, json.dumps({'seen': [['C:/x/lsc4-fleet', ['Authenticated Users']]]}).encode()) == 400 and not config.acl_ok()
+            finally:
+                config.pin_ok = kp
+            config.pin_ok = lambda seen: pins.append(seen)
+            try:   # the OK also takes each program and compiler file as it is now (their hashes are checked before each run)
+                assert call('/api/acl-ok', ok, b'{}') == 400 and not config.acl_ok() and not pins   # the review's case: an OK is
+                shown = [['C:/x/lsc4-fleet', ['Authenticated Users']], ['C:/x/lsc4-fleet/state', ['INTERACTIVE']]]   # for what the page
+                assert call('/api/acl-ok', ok, json.dumps({'seen': shown}).encode()) == 400 and not config.acl_ok() and not pins   # showed
+                assert call('/api/acl-ok', ok, json.dumps({'seen': shown[:1]}).encode()) == 200 and config.acl_ok() and pins == [shown[:1]]
+                assert json.load(open(config.ACL_OK))['open'] == shown[:1]   # (the OK takes the programs the page listed: config.pin_ok)
+            finally:
+                config.pin_ok = kp
+            assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and ran[-1] == ('--up',)
+            assert call('/api/job', ok, b'{"kind": "check"}') == 200 and jobs == ['check']
+            config.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state', ['INTERACTIVE'])]
+            assert call('/api/job', ok, b'{"kind": "check"}') == 400 and jobs == ['check']   # newly open since the OK: held again
+            os.remove(config.ACL_OK); config.acl_open = lambda paths=None: []   # fixed: no OK needed
+            assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and len(ran) == 3
+            assert call('/api/job', ok, b'{"kind": "check"}') == 200 and jobs == ['check', 'check']
+            g['run_job'] = kj
+        finally:
+            config.acl_open, config.ACL_OK, g['fleet_cmd'], g['settings_view'], config.tools_record = ka
+        srv.shutdown()
+    finally:
+        config.token_file, TOKEN[0] = kt, ''
     d = tempfile.mkdtemp()
     open(d + '/rows.tsv', 'w', encoding='utf-8').write('1\tA\t8\n2\tb\t8\n3\tC\t8\nbad line\n')
     ev = [{'t': 5, 'addr': 'A', 'what': 'done', 'exact': True},   # an earlier pass: before the process started
@@ -1126,7 +1372,148 @@ def selftest():
         f = config.SETTINGS_FILE; config.SETTINGS_FILE = d + '/old.json'; config.write(config.SETTINGS_FILE, {'xdk': ''})
         assert config.load()['report_to_map'] is False; config.SETTINGS_FILE = f   # an older settings.json without it: stays off
         config.ME[:] = ['tester']
+        keep_w, report.WAIT = report.WAIT, d + '/w.json'   # the map's asks: done only on an OK here
+        try:
+            report.waits({'path_xdk': {'value': 'D:/xdk', 'at': 1}, 'add_opencode-free': {'preset': 'opencode-free', 'label': 'x', 'at': 1},
+                          'cli_muse': {'connect': 'codex-cli', 'at': 1}, 'cpp_repo': {'value': 'a/b', 'at': 1}})
+            report.waits(dict(report.waits(), cli_gone={'connect': 'codex-cli', 'at': 1}))
+            assert set(settings_view()['wait']) == {'path_xdk', 'add_opencode-free', 'cli_muse', 'cpp_repo'}   # not a gone agent's
+            ok = lambda n: map_wait(n, True, settings_view()['wait'][n])   # the OK carries the ask as the page showed it
+            shown = settings_view()['wait']['cpp_repo']   # the review's swap: the page shows a/b, then the map asks for another
+            report.waits(dict(report.waits(), cpp_repo={'value': 'evil/fork', 'at': 2}))
+            for seen in (shown, None, {}):
+                try:
+                    map_wait('cpp_repo', True, seen); assert False
+                except ValueError as e:
+                    assert 'changed since' in str(e) and config.load()['cpp_repo'] != 'evil/fork' and report.waits()['cpp_repo']['value'] == 'evil/fork'
+            map_wait('path_xdk', False)
+            assert config.load()['xdk'] == 'C:/x/XDK' and 'path_xdk' not in report.waits()   # No: nothing changes
+            ok('add_opencode-free')
+            assert config.load()['agents'][-1]['connect'] == 'opencode-cli' and 'add_opencode-free' not in report.waits()
+            try:
+                ok('cli_muse'); assert False
+            except ValueError as e:
+                assert 'has keys' in str(e) and config.load()['agents'][0]['connect'] == 'direct'   # muse has a key now: refused
+            report.waits({'cli_opencodefree': {'connect': 'codex-cli', 'at': 1}, 'lm_opencodefree': {'litellm_model': 'openai/x', 'at': 1}})
+            ok('cli_opencodefree'); ok('lm_opencodefree')
+            assert config.load()['agents'][-1]['litellm_model'] == 'openai/x'
+            assert config.load()['agents'][-1]['connect'] == 'codex-cli'
+            # the review's route case: a switch to LiteLLM waits with the route it gives; OK'd only while it still gives it
+            report.waits({'lm_opencodefree': {'connect': 'litellm', 'route': 'openai/x', 'at': 1}})
+            shown = settings_view()['wait']['lm_opencodefree']
+            save_settings({'agents': [dict(b, litellm_model='', api_model='vertex_ai/y') if b['name'] == 'opencodefree' else b for b in config.load()['agents']]})
+            try:
+                map_wait('lm_opencodefree', True, shown); assert False
+            except ValueError as e:
+                assert 'would not be openai/x' in str(e) and config.load()['agents'][-1]['connect'] == 'codex-cli'
+            report.waits({'lm_opencodefree': {'connect': 'litellm', 'api_model': 'openai/x', 'route': 'openai/x', 'at': 1}})
+            ok('lm_opencodefree')
+            assert (config.load()['agents'][-1]['connect'], config.load()['agents'][-1]['api_model']) == ('litellm', 'openai/x')
+            # the review's key case: a key from the map opens and is saved only on this OK, for the agent, model and address shown
+            mu = config.load()['agents'][0]
+            ku, opened = report.unseal, {'agent': 'muse', 'to': report.dest(mu), 'key': 'sk-map-0123456789', 't': 1}
+            report.unseal = lambda k, ct: opened
+            try:
+                report.waits({'addkey_aaaaaaaaaaaa': {'agent': 'muse', 'model': 'm', 'to': report.dest(mu), 'kid': '0' * 16, 'ct': ['Z' * 512], 'at': 1}})
+                shown = settings_view()['wait']['addkey_aaaaaaaaaaaa']
+                assert 'ct' not in shown and shown['model'] == 'm' and 'Z' * 512 not in json.dumps(settings_view())
+                setm = lambda m: save_settings({'agents': [dict(b, api_model=m) if b['name'] == 'muse' else b for b in config.load()['agents']]})
+                setm('other')   # the agent's model changed since the page showed the ask
+                try:
+                    map_wait('addkey_aaaaaaaaaaaa', True, shown); assert False
+                except ValueError as e:
+                    assert 'changed since the map sent' in str(e) and config.load()['agents'][0]['keys'] == ['muse_1']
+                setm('m')
+                map_wait('addkey_aaaaaaaaaaaa', True, shown)
+                assert config.load()['agents'][0]['keys'] == ['muse_1', 'muse_2'] and config.keys()['muse_2'] == 'sk-map-0123456789'
+                assert 'addkey_aaaaaaaaaaaa' not in report.waits()
+                report.waits({'addkey_bbbbbbbbbbbb': {'agent': 'muse', 'model': 'm', 'to': report.dest(mu), 'kid': '0' * 16, 'ct': ['Y' * 512], 'at': 1}})
+                map_wait('addkey_bbbbbbbbbbbb', False)   # No: nothing saved
+                assert config.load()['agents'][0]['keys'] == ['muse_1', 'muse_2'] and report.waits() == {}
+            finally:
+                report.unseal = ku
+            # an agent with keys: a new model from the map only on this OK, and never one that sends them elsewhere
+            report.waits({'model_muse': {'api_model': 'm2', 'was': 'm', 'at': 1}})
+            ok('model_muse')
+            assert config.load()['agents'][0]['api_model'] == 'm2' and config.load()['agents'][0]['keys'] == ['muse_1', 'muse_2']
+            save_settings({'agents': [dict(b, connect='litellm', litellm_model='') if b['name'] == 'muse' else b for b in config.load()['agents']]})
+            report.waits({'model_muse': {'api_model': 'bedrock/x', 'was': 'm2', 'at': 1}})
+            try:
+                ok('model_muse'); assert False
+            except ValueError as e:
+                assert 'elsewhere' in str(e) and config.load()['agents'][0]['api_model'] == 'm2'
+            save_settings({'agents': [dict(b, connect='direct') if b['name'] == 'muse' else b for b in config.load()['agents']]})
+            report.waits({'portal_port': {'value': 8799, 'at': 1}})   # the review's port case
+            assert settings_view()['wait'] == {'portal_port': {'value': 8799, 'at': 1}}
+            ok('portal_port')
+            assert config.load()['portal_port'] == 8799
+            config.drop_key('muse', 'muse_2')   # as the tests below expect it
+        finally:
+            report.WAIT = keep_w
         assert 'sk-secret' not in json.dumps(settings_view()) and settings_view()['settings']['agents'][0]['keys'] == [{'name': 'muse_1', 'set': True}]
+        keep_w, report.WAIT = report.WAIT, d + '/w3.json'   # a PC paired as you after this one: OK or No goes to the map
+        kp, said = report.pair_ok, []
+        report.pair_ok = lambda i, ok: said.append((i, ok))
+        try:
+            report.waits({'pair_0123456789ab': {'id': '0123456789ab', 'at': 5}, 'pair_abcdefabcdef': {'id': 'abcdefabcdef', 'at': 6}})
+            assert set(settings_view()['wait']) == {'pair_0123456789ab', 'pair_abcdefabcdef'}
+            map_wait('pair_0123456789ab', True, settings_view()['wait']['pair_0123456789ab'])
+            map_wait('pair_abcdefabcdef', False)
+            assert said == [('0123456789ab', True), ('abcdefabcdef', False)] and report.waits() == {}
+            report.waits({'pair_0123456789ab': {'id': '0123456789ab', 'at': 5}})
+            report.pair_ok = lambda i, ok: (_ for _ in ()).throw(RuntimeError('the mailbox said 500'))
+            try:
+                map_wait('pair_0123456789ab', True, {'id': '0123456789ab', 'at': 5}); assert False
+            except ValueError as e:
+                assert 'mailbox' in str(e) and 'pair_0123456789ab' in report.waits()   # not lost: OK again
+        finally:
+            report.WAIT, report.pair_ok = keep_w, kp
+        keep_w, report.WAIT = report.WAIT, d + '/w2.json'   # a key removed from the map: only on an OK here
+        try:
+            report.waits({'drop_muse_1': {'agent': 'muse', 'key': 'muse_1', 'at': 1}, 'drop_gone_1': {'agent': 'gone', 'key': 'gone_1', 'at': 1}})
+            assert set(settings_view()['wait']) == {'drop_muse_1'} and config.load()['agents'][0]['keys'] == ['muse_1']
+            map_wait('drop_muse_1', True, report.waits()['drop_muse_1'])
+            assert config.load()['agents'][0]['keys'] == [] and 'muse_1' not in config.keys() and not report.waits().get('drop_muse_1')
+        finally:
+            report.WAIT = keep_w
+        import types
+        kw = config.tools_held, config.git, config.workers, subprocess.run   # Dry-run runs the Rust repo's nextbatch: not while its tools/ is held
+        said, gits = [], []
+        config.tools_held, config.git, config.workers = lambda: ['rust'], lambda *a, **k: gits.append(a) or '', lambda: {'muse': {'agent': 'muse', 'model': 'm'}}
+        subprocess.run = lambda *a, **k: gits.append(a + (k.get('cwd'),) + ((k['env']['PATH'],) if k.get('env') else ())) or types.SimpleNamespace(stdout='', stderr='', returncode=0)
+        try:
+            assert dry_run('muse', said.append) is False and gits == [('fetch', '-q', 'origin', 'main')] and "OK them at the top" in said[-1], said
+            import fleet   # the review's race: Dry run's fetch and checkout wait while a fleet claim holds the Rust clone
+            said[:], gits[:] = [], []
+            with fleet.flock('fleet-rn', 60):
+                th = threading.Thread(target=dry_run, args=('muse', said.append))
+                th.start(); time.sleep(1)
+                assert gits == [] and "waiting for the fleet's claim" in said[0], (gits, said)
+            th.join(30)
+            assert gits[0] == ('fetch', '-q', 'origin', 'main') and not os.path.exists(fleet.T + '/fleet-rn.lock')
+            config.tools_held, gits[:] = (lambda: []), []   # the review's case: nextbatch runs from this app's folder, not the clone
+            dry_run('muse', said.append)
+            nb = [x for x in gits if isinstance(x[0], list)]
+            assert len(nb) == 1 and nb[0][0][2] == config.RN + '/tools/nextbatch.py' and nb[0][1] == config.HERE, nb
+            assert nb[0][2] == config.safe_path() and config.SYS_PATH[0] in nb[0][2]   # gh and git by name: only where you OK'd them
+        finally:
+            config.tools_held, config.git, config.workers, subprocess.run = kw
+        kr, ran = globals()['run'], []   # By size's holders.py runs nextbatch.py too: the same hold, lock and PATH
+        globals()['run'] = lambda cmd, timeout=60, env=None: ran.append((cmd, env and env['PATH'])) or '{"82000000": "open"}'
+        try:
+            config.tools_held, HELD['t'] = (lambda: ['rust']), 0
+            assert holders() is None and ran == []
+            config.tools_held, HELD['t'] = (lambda: []), 0
+            assert holders() == {'82000000': 'open'} and ran[0][0][-1].endswith('/holders.py') and ran[0][1] == config.safe_path()
+            with fleet.flock('fleet-rn', 60):
+                HELD['t'], th = 0, threading.Thread(target=holders)
+                th.start(); time.sleep(1)
+                assert len(ran) == 1   # waits while a claim holds the clone
+            th.join(30)
+            assert len(ran) == 2
+        finally:
+            config.tools_held, globals()['run'] = kw[0], kr
+            HELD.update(t=0, v=None)
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
                     {'agents': [{'name': 'x', 'connect': 'direct'}, {'name': 'x', 'connect': 'direct'}]}):
             try:
@@ -1155,6 +1542,15 @@ def selftest():
             assert False, 'a config with no account should read as not signed in'
         except FileNotFoundError:
             pass
+    kf, kp = config.find, config.policy   # review 11's case: the page shows what Codex and OpenCode each wait for (an admin's
+    d = tempfile.mkdtemp().replace('\\', '/')   # step or your OK), with each installed (here: an empty file)
+    for x in ('codex', 'opencode'):
+        open('%s/%s.exe' % (d, x), 'w').close()
+    config.find, config.policy = (lambda n: '%s/%s.exe' % (d, n) if n in ('codex', 'opencode') else kf(n)), (lambda n: 'why ' + n if n == 'opencode' else '')
+    try:
+        assert settings_view()['acl']['policy'] == {'opencode': 'why opencode'}
+    finally:
+        config.find, config.policy = kf, kp
     print('selftest ok')
 
 
@@ -1166,12 +1562,15 @@ def main():
                     help='raise one test "merged" alert SECS seconds after start: checks the toast and the page end to end')
     args = ap.parse_args()
     if args.selftest:
-        return selftest()
+        with config.scratch():
+            return selftest()
+    report.PORT = args.port   # report.py runs the map's commands through this portal, wherever settings.json says it should be
+    TOKEN[0] = config.new_token(args.port)   # never printed: fleet.py --open reads it from there
     if args.test_alert is not None:
         threading.Timer(args.test_alert, alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('feed', 60, feed), ('prs', 60, prs), ('usage', 60, usage),
                            ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses),
-                           ('sizes', 300, sizes), ('report', 10, report.tick)):
+                           ('sizes', 300, sizes), ('report', 3, report.tick)):
         every(name, secs, fn)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     print('Agent portal on http://127.0.0.1:%d  (Ctrl+C stops it)' % args.port, flush=True)

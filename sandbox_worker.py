@@ -11,8 +11,10 @@ def main():
     if mounts.get('/tmp') != 'tmpfs' or mounts.get('/wine') != 'tmpfs':
         raise RuntimeError('RAM mount unavailable')
     os.chdir('/tmp')
-    # the same compiler wrapper as sandbox.sh: the repo's src/ is on the include path
-    cl = open('/opt/xdk/xbox-cl').read().replace('include\\win32', 'include\\win32;Z:\\repo\\src')
+    # the same compiler wrapper as sandbox.sh: the XDK's own headers only
+    cl, n = re.subn(r'(?m)^export INCLUDE=.*$', lambda m: "export INCLUDE='Z:\\work\\stage1\\XDK\\include\\xbox'", open('/opt/xdk/xbox-cl').read())
+    if n != 1:
+        raise RuntimeError('unknown compiler wrapper')
     pathlib.Path('/wine/xbox-cl').write_text(cl)
     os.chmod('/wine/xbox-cl', 0o755)
     prefix = os.environ.get('WINEPREFIX') or os.path.expanduser('~/.wine')   # the image's own, made when it was built
@@ -27,13 +29,15 @@ def main():
         for line in sys.stdin.buffer:
             j = json.loads(line)
             if not re.fullmatch(r'[0-9A-F]{8}', j['addr']) or any(f not in ('/O1', '/O2', '/GR') for f in j['flags']) \
-                    or not j['symbol'] or j['symbol'].startswith('-'):
+                    or not j['symbol'] or j['symbol'].startswith('-') or j['addr'] + '.cpp' not in j['files'] \
+                    or any(not re.fullmatch(r'\w+(?:\.\w+)?', n) for n in j['files']):
                 raise ValueError('bad job')
             with tempfile.TemporaryDirectory(dir='/tmp') as d:   # each source gets its own folder
                 src = '%s/%s.cpp' % (d, j['addr'])
-                with open(src, 'wb') as f:
-                    f.write(j['code'].encode('utf-8'))
-                r = subprocess.run([sys.executable, '/repo/tools/match.py', src, j['symbol'], *j['flags']], cwd='/repo',
+                for n, text in j['files'].items():   # the source, and the repo files it includes
+                    with open('%s/%s' % (d, n), 'wb') as f:
+                        f.write(text.encode('utf-8'))
+                r = subprocess.run([sys.executable, '/repo/tools/match.py', src, j['symbol'], *j['flags']], cwd=d,
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
             print(json.dumps(dict(key=j['key'], rc=r.returncode, out=r.stdout.decode('utf-8', 'replace'),
                                   err=r.stderr.decode('utf-8', 'replace'))), flush=True)

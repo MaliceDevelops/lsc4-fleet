@@ -21,6 +21,10 @@ const STATE = { stopped: ['Stopped', 'bad', 'The fleet of this agent does not ru
 const phase = r => r.state === 'running' ? PHASE[r.phase || ''] || PHASE[''] : STATE[r.state];
 const ratio = r => r.best && r.best[1] ? r.best[0] / r.best[1] : -1;
 
+// this start's pass for the portal, as app.js keeps it: without it the server answers nothing
+const PASS = (h => { if (/^[\w-]{20,}$/.test(h)) { localStorage.setItem('portal-pass', h); history.replaceState(null, '', location.pathname + location.search); }
+  return localStorage.getItem('portal-pass') || ''; })(location.hash.slice(1));
+let refused = '';   // what the server said instead of the numbers
 let D = null, paused = false, busy = false, lost = false, tab = 'running', sort = 'start', dir = 1, open = '';
 const elapsed = r => r.secs ?? (r.start ? (r.state === 'running' ? D.now : r.last) - r.start : null);
 const sumTok = r => (r.tok || [0, 0])[0] + (r.tok || [0, 0])[1];
@@ -106,16 +110,18 @@ function draw() {
 function status() {
   $('#pulse').className = 'dot ' + (lost ? 'off' : paused || !D ? '' : 'on');
   $('#notice').hidden = !lost;
-  $('#notice').textContent = D ? 'The portal does not answer. These are the last numbers it gave; trying again.' : 'The portal does not answer; trying again.';
+  $('#notice').textContent = refused || (D ? 'The portal does not answer. These are the last numbers it gave; trying again.' : 'The portal does not answer; trying again.');
 }
 
 async function poll() {
   if (paused || busy || document.hidden) return;
   busy = true;
   try {
-    const r = await fetch('/api/workers', { cache: 'no-store', signal: AbortSignal.timeout(15000) });
-    if (!r.ok) throw Error(r.status);
-    D = await r.json();
+    const r = await fetch('/api/workers', { cache: 'no-store', headers: { 'X-Portal-Token': PASS }, signal: AbortSignal.timeout(15000) });
+    refused = '';
+    const got = await r.json();
+    if (!r.ok) { refused = got.error || ''; throw Error(r.status); }
+    D = got;
     lost = false;
     const names = D.agents.map(a => a.name), sel = $('#agent'), was = sel.value;
     if (sel.dataset.names !== names.join()) {

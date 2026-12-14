@@ -15,9 +15,9 @@ It works with:
 - your Claude or ChatGPT subscription, through the `claude` or `codex` CLI;
 - a big model with a small daily allowance (OpenRouter's free models, say) as a helper: it claims nothing and gives
   each row your main agent misses one more try;
-- OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent, which can
-  run commands and edit files on your PC. The fleet runs it in an empty folder and tells it to use no tools, but
-  it isn't sandboxed.
+- OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent. The fleet runs
+  it in an empty folder with none of your OpenCode settings, plugins or MCP servers (its home, data, cache and temp
+  folders are throwaway ones too, and it loads no plugin at all), and every tool denied but reading that empty folder.
 
 ## The easy way: let your agent do it
 
@@ -29,8 +29,56 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 
 ## By hand
 
-1. Double-click `start.cmd`. It installs what Python needs and opens the settings page:
-   http://127.0.0.1:8787/settings.html.
+0. Keep this folder under your own profile, for example `C:\Users\<you>\lsc4-fleet`. On another drive's root, or in
+   `C:\ProgramData`, other accounts on this PC can usually change it, and with it what the fleet runs and your keys.
+   The settings page says so if they can (this folder, `state/`, `settings.json`, `keys.json`, the clones' tools,
+   Python itself and the `uv` installed beside it, LiteLLM, your XDK's compiler and headers, the game image, and each
+   program it starts from PATH: `git`, `gh`, `claude`, `codex`, `opencode`, with every PATH folder Windows searches
+   before it), listing each with who
+   can change it, and Start, Test, Dry-run and Check setup wait until you fix it or OK it once there. The OK is for the
+   list the page showed (if it changed since, the OK is refused and the page shows it again): a new folder or account
+   that can write there asks again. Each folder above those counts too
+   (whoever may rename one can put a folder of their own in its place), and so does an owner that isn't you, SYSTEM,
+   Administrators or TrustedInstaller.
+   `git`, `gh`, `powershell` and `taskkill` run by the full path found the first time (never from the working folder).
+   `claude`, `codex` and `opencode` run from a copy the fleet makes of each in `state\run`: only the program (and
+   codex's own `codex-*.exe` helpers), so a DLL someone puts beside the original isn't loaded. The XDK's compiler
+   (`cl.exe`, `c1xx.dll`, `c2.dll` and the DLLs they load) and its `include\xbox` headers are copied there too, and every
+   compile runs that copy. All of it is checked against its hash before every run and every compile, each copy whole
+   (a file added to one counts): one that changed stops with a message, and the settings page lists it until you OK
+   it. The page also lists each of these programs, and the XDK, whose installed files aren't what you OK'd (with
+   their new sha256), and each that's installed but not OK'd yet. The OK takes only what the page listed, as it showed
+   it: one that changed again since is refused and shown again, and a program that wasn't there at your OK isn't looked
+   for until an OK lists it. So an update of Git, Claude Code or the XDK is used only after you OK it. `claude`,
+   `codex` and `opencode` must also be signed by their publishers (Anthropic, PBC; OpenAI OpCo, LLC; Anomaly
+   Innovations, Inc), as Windows checks a signature: the page shows the signer, and one that isn't signed so is listed
+   but never taken by the OK, and a copy that isn't is never run. Before each compile, a file of the compiler's copy is
+   read again only if its NTFS change number moved since it was hashed (a first write to it, or to its times, moves
+   that number, and only an admin can reset it), and only while no other account may write that copy: a second write
+   through a handle still open doesn't move it. Otherwise, or with no such number, every file is read. `powershell` runs with modules from Windows' own folders only: by default it also looks in your Documents'
+   `WindowsPowerShell\Modules`, a folder any account may make on a drive other than C:. Codex obeys what's in
+   `%ProgramData%\OpenAI\Codex` (`requirements.toml`: another model provider, a gateway, even a program it runs before
+   each request), and OpenCode what's in `%ProgramData%\opencode` (`opencode.json`: MCP servers it starts, its agents'
+   prompts), over all their other settings. Those folders aren't there on most PCs and any account may make them, so
+   the fleet runs each only once an admin has made its folder, owned by Administrators and read-only for everyone
+   else. The settings page shows one line to paste into a Command Prompt or PowerShell window, which makes each folder
+   that isn't right yet: Windows asks for an admin's OK, and a window titled "Administrator: ..." renames any old
+   `OpenAI` or `opencode` folder aside (`<name>.old-<number>`: look in it, then delete it), makes a new empty one, sets
+   its owner, then its permissions. If a file is there anyway (one put there before the folder became an admin's,
+   say), that program isn't run until you OK the files on the settings page, which shows each one's sha256, and again
+   whenever one changes; if you didn't write them, don't.
+   The fleet runs with a PATH of only those programs' folders
+   and Windows' own (`start.cmd` sets it before it runs anything by name), so a program of the same name in a folder
+   earlier on your PATH isn't run; your own PATH is only where the OK looks for them. If `state\pins.json`, where all
+   this is recorded, can't be read, the fleet runs none of them until you OK again.
+1. Double-click `start.cmd`. It installs what Python needs (wheels only, from PyPI, each checked against
+   `requirements.txt`'s hashes, with no pip config file or `PIP_` variable read) and opens the settings page,
+   http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start and
+   answers only calls that carry it, so other programs and other users of this PC can't drive it. If something else
+   holds the port and can't prove it's this app's page, start.cmd stops and opens nothing.
+   With **Show my board on the LSC4 map** on, pair this PC once: sign in on the map's Fleet tab, press **Pair a PC**,
+   and type the code it shows on this page. After that start.cmd opens the map's Fleet tab, and every step below works
+   the same from the map. The local page stays as the fallback.
 2. Under **You and your files**, fill in your XDK folder and game image, then press **Save settings**.
 3. Under **Setup check**, press **Set up repos**, then **Check setup** until every line has a green tick.
 4. Under **Agents**, pick your provider in **Add an agent**, then press **Save settings**. Paste a key and press
@@ -51,7 +99,10 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 - **Your own** XDK compiler (cl 14.00.6251): the C++ repo's `SETUP.md`.
 - **Your own** TU8 `image.bin`, built from your own disc: the Rust repo's `JOIN.md`, "Build the TU8 image".
 - **Your own** API keys or subscriptions, never anyone else's: every claim and PR is made as you.
-- uv, only for Claude API keys or Bedrock (`winget install astral-sh.uv`).
+- Nothing more for Claude API keys or Bedrock: `start.cmd` installs uv into this folder's `.venv`, pinned by its hash
+  in `requirements.txt` (Astral doesn't sign `uv.exe`, so a uv on your PATH isn't used). Start fleet uses it once to
+  install the one pinned LiteLLM release from `litellm-requirements.txt`: wheels only, from PyPI, every file checked by
+  its hash, with no `uv.toml` (yours, a parent folder's or `C:\ProgramData`'s) or `UV_` variable read.
 
 ## Safe by design
 
@@ -61,8 +112,61 @@ checks and installs what's missing (with your OK), and does the setup. It starts
     blanked out first.
 - **Nothing of yours goes into this repo.** `settings.json`, `keys.json` and `state/` are in `.gitignore`.
 - **Only your PC can reach the page.** The portal only answers this PC (127.0.0.1), and only its own pages can change
-  settings.
+  settings. It makes a new pass each start, kept where only your Windows user can read it (`%LOCALAPPDATA%\lsc4-fleet`),
+  and answers `/api/...` only with it: other programs and other users of this PC can't drive it.
+- **The map gets only what it needs.** The PC pairs with a one-time code and gets its own token for the map; your `gh`
+  token never leaves the PC, and a code from another GitHub account than this PC's is refused. Once a PC of yours is
+  paired, another one pairing as you gets nothing until you OK it on this page, which shows that PC's lock to compare
+  with its own page; while 3 wait, a 4th is refused rather than one dropped. A key typed on the map is locked to
+  this PC's lock: a browser trusts it only once you type all 20 of its characters there, from this page, and the map
+  takes the PC's board only with the lock it paired with. A path, a new address, a repo that isn't the project's own,
+  a new portal port, a LiteLLM route (its LiteLLM model, or its model id once it goes through LiteLLM), a command-line
+  agent, a new key, a new model for an agent that has keys, or removing a key, sent from the map, waits for
+  **OK, use it** on this page, which shows the agent and model; the OK is for what the page showed, and refused if the
+  map changed it since. The PC runs at most 30 of the map's commands in 10 minutes.
+- **The team's tools wait for your OK.** The fleet runs both repos' `tools/` on your PC and tells the AI what
+  `HOW-TO-MATCH.md` says. It records them the first time you set up or start; when either changes on main, it claims
+  and compiles nothing (and Dry-run and Check setup's test compile refuse) until you press **OK, run the new tools** on
+  this page, which lists the new commits. The map can't OK it. A `matches.csv` row whose compiler flags aren't
+  `/O1`, `/O2` or `/O2 /GR` waits for the same OK, even the first time: `match.py` puts a row's flags on `cl`'s command
+  line, where they could write files anywhere. The page shows every such row whole, as the file has it. A row that
+  names a file or reads one (`@`, `/F...`, `/I`, `/FI` and the like), a file whose header isn't exactly
+  `address,symbol,flags`, or a row with extra fields can't be OK'd at all: the team has to fix it. A repo source the
+  AI's code includes may include only what the AI's own code may, and neither may use `#pragma`, `__pragma`, `_Pragma`
+  or `##`, even split across lines. Neither may spell anything as the compiler reads it but these checks wouldn't:
+  a `\u` or `\U` escape (`#\u0069nclude` is `#include` to it), a trigraph (`??=`) or `%:`. Every line with a `#` (as
+  the compiler reads it: lines joined, comments gone) must start with `#` and one of `define`, `undef`, `if`, `ifdef`,
+  `ifndef`, `elif`, `else`, `endif`, `include`, `pragma` or `error`, right after it: no `# include`, `/**/#include`,
+  `#import`, `#using` or `#line`. None of the repo's 11,933 files uses any of these. Each must be plain UTF-8: one with a NUL byte, or that starts like UTF-16, isn't
+  compiled or committed (the compiler would read it as UTF-16, where none of these checks look). None may be a link or
+  lead out of the clone, nor include a network path (`\\host\...`), so no file from outside the repo
+  reaches the compiler's errors. `match.py --all` (the full check of main) and Check setup's test compile compile each
+  row's file in place, beside every other file in `src/`, and an XDK header may include one of those (`d3dx9.h` asks
+  for `"ObjBase.h"`, which the XDK doesn't ship, so the compiler reads `src/ObjBase.h`; `safecrt.h` does the same with
+  `.inl` files): so every file in `src/`, and in any folder in it, gets the same checks first, or neither runs. There
+  one `##` line is allowed, by its hash: main's `#define VF(n) virtual void vf##n();` in `823491E8.cpp`, and only in
+  a row's own file. A team edit to that line holds the full check until this list is updated. Each compile runs in a fresh folder that's deleted afterwards and holds only that file
+  and the repo files it includes, as checked: `INCLUDE` is the XDK's headers only (as the C++ repo's SETUP.md has it), so
+  a header the XDK asks for but doesn't ship (`xbcrash.h` wants `<xboxdbg.h>`) can't be read from `src/`. What the AI
+  is told of a compile has every path on this PC and anything shaped like a key blanked. A compile that runs past
+  2 minutes is stopped with everything it started, even when `taskkill` can't run (`match.py --all` gets 2 minutes a row, one row per CPU, an hour at least). A try counts as EXACT only when
+  `match.py` itself says so (its exit code, and its own last line for that address): a file that doesn't compile can
+  make `cl` print any text, a fake verdict too. `nextbatch.py` and `match.py` run from this app's folder, not a clone's.
+- **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
+  holds only its sign-in and a config of the fleet's: its project is its own empty folder, so it reads no `AGENTS.md`
+  or skills from a folder above it, and it's offered no skills, yours or its own (and it isn't run at all if its
+  code-mode host is on, or its settings folder isn't an admin's),
+  OpenCode with throwaway home, config, data, cache and temp folders and no plugins (`--pure`). A
+  committed source keeps only its first comment line, and a PR's "what changed" lines can't open links or mentions. A model name is passed as `--model=NAME`, never as a switch, and
+  what a model or the map chose shows up in PRs and claims without @mentions, #numbers or links. Nothing the fleet
+  posts carries a path on this PC (they name your Windows user), even one glued to a word. A path in a committed
+  source's first comment (the README row) is blanked; a source whose code names a place on this PC (your home or user
+  name, this app, the XDK, the image) isn't committed, as blanking a string would change the code.
+- **The LiteLLM proxy gets a new random admin key each time it starts** (it was the fixed `sk-local` before), and runs
+  one pinned LiteLLM release from its own folder, installed only from files whose hashes match
+  `litellm-requirements.txt`. A model or address that names `os.environ/` or `oidc/` (which LiteLLM reads as one of this
+  PC's secrets, and then quotes in its errors) is refused by the map and never started.
 - **It follows the project's rules.**
   - Commits use your GitHub noreply address, never your email.
   - The fleet never pushes to main, merges, or force-pushes.
-  - It keeps to 3 open C++ PRs per person.
+  - It keeps to 3 open C++ PRs per person; one draft doesn't count, a second does.

@@ -60,19 +60,22 @@ From a terminal in this folder. On Windows, `python` below means `.venv\Scripts\
 | Stop all, or one | `python -I fleet.py --stop`, or `--stop <agent>` |
 | Restart one after changing it | `python -I fleet.py --restart <agent>` |
 
-The settings page's buttons are also calls to the portal: POST with the header `X-Portal: 1` (it refuses anything
-else), and read the results from `GET /api/settings`. In PowerShell:
+The settings page's buttons are also calls to the portal. Every `/api/*` call carries this start's pass in the header
+`X-Portal-Token` (the portal makes a new one each start, in `%LOCALAPPDATA%\lsc4-fleet\portal-<port>.token`, which only
+this Windows user can read; never print it or put it in a file), and a POST also `X-Portal: 1`; it refuses anything
+else. Read the results from `GET /api/settings`. In PowerShell:
 
 ```powershell
 $P = 'http://127.0.0.1:8787'
+$H = @{ 'X-Portal' = '1'; 'X-Portal-Token' = (Get-Content "$env:LOCALAPPDATA\lsc4-fleet\portal-8787.token") }   # read again after a portal restart
 function Send-Portal($path, $body) {
-  Invoke-RestMethod -Method Post -Uri "$P$path" -Headers @{ 'X-Portal' = '1' } -ContentType 'application/json' `
+  Invoke-RestMethod -Method Post -Uri "$P$path" -Headers $H -ContentType 'application/json' `
     -Body ($body | ConvertTo-Json -Depth 8 -Compress) }
 function Wait-PortalJob($name) {   # jobs: check, setup, test:<agent>, dryrun:<agent>
-  do { Start-Sleep 2; $j = (Invoke-RestMethod "$P/api/settings").jobs.$name } while ($j.running); $j.log }
+  do { Start-Sleep 2; $j = (Invoke-RestMethod "$P/api/settings" -Headers $H).jobs.$name } while ($j.running); $j.log }
 ```
 
-From Git Bash, use `curl -s -X POST -H 'X-Portal: 1' -H 'Content-Type: application/json' -d '<json>' <url>` instead.
+From Git Bash, use `curl -s -X POST -H 'X-Portal: 1' -H "X-Portal-Token: $(cat "$LOCALAPPDATA/lsc4-fleet/portal-8787.token")" -H 'Content-Type: application/json' -d '<json>' <url>` instead.
 
 What `GET /api/settings` returns:
 - `settings`: paths and agents. Each agent's `keys` is a list of `{name, set}`, never the values.
@@ -94,7 +97,6 @@ Check each one. Install only what's missing, and only once they say OK.
 | Git | `git --version` | `winget install Git.Git` |
 | GitHub CLI, signed in | `gh auth status` | `winget install GitHub.cli`, then **them**: `gh auth login` in a browser |
 | Access to both repos | `gh repo view SuperSloppers/large-steal-car-4-cpp` and `gh repo view SuperSloppers/large-steal-car-4` | **Them**: ask in the group's channel for an invite |
-| uv (Claude API key or Bedrock only) | `uvx --version` | `winget install astral-sh.uv` |
 | AWS CLI, signed in (Bedrock only) | `aws sts get-caller-identity` | `winget install Amazon.AWSCLI`, then **them**: `aws login` |
 | `claude` CLI (Claude subscription only) | `claude --version` | Claude Code, signed in |
 | `codex` CLI (ChatGPT subscription only) | `codex --version` | Codex, then `codex login` |
@@ -113,7 +115,23 @@ You can't download these. Both come from things they own, and neither may be sha
 
 ## Step 3: start the portal and fill in the paths
 
-1. Run `start.cmd` in this folder. It makes `.venv`, installs `requirements.txt`, starts the portal with no window,
+0. If this folder isn't under their own profile (`C:\Users\<them>\...`), tell them other accounts on the PC may be able
+   to change it, and offer to move it there first (with their OK). The settings page says so too, and Start waits until
+   it's fixed or they OK it there once. It also lists their XDK, game image and the programs the fleet starts from PATH
+   (git, gh, claude, codex, opencode) when other accounts can change those, each folder above them that other
+   accounts may rename, and any of git, gh, powershell, taskkill, the fleet's copies of claude, codex and opencode,
+   or the copy of the XDK compiler and headers, that changed since they OK'd it (until then the fleet won't run that
+   one), and each of those whose installed files aren't what they OK'd, or that's installed but not OK'd yet. Their OK
+   takes only what the page listed, as it showed it (one that changed again since is shown again first), so after they
+   update or install Git, Claude Code, Codex, OpenCode or the XDK, tell them to press OK at the top of the settings
+   page. Claude Code, Codex and OpenCode must be signed by their publishers: one the page says isn't signed so, its OK
+   won't take; tell them to reinstall it from its publisher. If the page says Codex or OpenCode won't run until an
+   admin does a step, show them the one line it lists (it asks Windows for an admin's OK, then runs in a window titled
+   "Administrator: ..."); never run it yourself, it's theirs to decide. If it says files in Codex's or OpenCode's
+   settings folder aren't OK'd, ask them whether they or their admin wrote them; only then may they OK them on the page. Never change any
+   permissions yourself: that's theirs to decide.
+1. Run `start.cmd` in this folder. It makes `.venv`, installs `requirements.txt` (uv among it, which LiteLLM's install
+   uses), starts the portal with no window,
    and opens http://127.0.0.1:8787/settings.html in their browser.
 2. Save the paths:
    `Send-Portal /api/settings @{ xdk = 'C:\...\XDK'; image = 'C:\...\image.bin' } | Out-Null`
@@ -134,7 +152,8 @@ You can't download these. Both come from things they own, and neither may be sha
 | Test compile | the compiler or the image doesn't match the repo: usually the wrong XDK or the wrong image. Read the line |
 | Agents | no agent yet: Step 4 |
 | Key for \<worker\> | that agent has no key yet: Step 4 |
-| uv, claude CLI, codex CLI | install it (Step 1) |
+| uv (installs LiteLLM) | run `start.cmd` again |
+| claude CLI, codex CLI | install it (Step 1) |
 
 ## Step 4: agents
 
@@ -160,7 +179,7 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 **Create the agent.** Send the whole agent list back; an agent left out is removed. Keys stay with their agent by name.
 
 ```powershell
-$v = Invoke-RestMethod "$P/api/settings"; $pre = $v.presets.deepseek   # not $p: PowerShell names ignore case, $p is $P
+$v = Invoke-RestMethod "$P/api/settings" -Headers $H; $pre = $v.presets.deepseek   # not $p: PowerShell names ignore case, $p is $P
 $new = @{ name = 'deepseek'; preset = 'deepseek'; connect = $pre.connect; base_url = $pre.base_url; api_model = $pre.api_model
           litellm_model = $pre.litellm_model; litellm_params = $pre.litellm_params; jobs = 3; batch = 60; max_tokens = 8192; enabled = $true }
 Send-Portal /api/settings @{ agents = @($v.settings.agents) + @($new) } | Out-Null
@@ -182,7 +201,7 @@ Send-Portal /api/settings @{ agents = @($v.settings.agents) + @($new) } | Out-Nu
   variable's name.
 
 **Confirm the key is saved**, without reading it:
-`(Invoke-RestMethod "$P/api/settings").settings.agents | Where-Object name -eq deepseek | ForEach-Object keys` should
+`(Invoke-RestMethod "$P/api/settings" -Headers $H).settings.agents | Where-Object name -eq deepseek | ForEach-Object keys` should
 show `set: True`.
 
 **Test it:** `Send-Portal /api/job @{ kind = 'test'; agent = 'deepseek' } | Out-Null; Wait-PortalJob 'test:deepseek'`.
@@ -250,6 +269,10 @@ They still read their PRs' review comments and answer them; the fleet doesn't.
 - **git says "Repository not found":** run Clone (Step 3) again. It restores the clones' `gh` sign-in.
 - **The page doesn't open:** something else holds port 8787. Save another `portal_port` with
   `Send-Portal /api/settings @{ portal_port = 8790 }`, then run `start.cmd` again.
+- **"... changed since you OK'd it", "... isn't among the programs you OK'd" or "the record of the programs you OK'd
+  can't be read":** if they updated or installed that
+  program, they press OK at the top of the settings page; if they didn't, someone else changed it: tell them, and don't
+  OK it for them.
 - **A row "holds something shaped like a key; left out":** the key guard stopped it. That's working as intended.
 - **A PR sent back by the repo manager:** read the comment with them and fix it in that PR's branch; don't open a new PR.
 

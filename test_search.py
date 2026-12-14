@@ -1,31 +1,37 @@
 """Offline tests of search.py. Run python -I test_search.py. No settings, model, compiler or Docker."""
-import importlib.util, contextlib, http.server, json, sys, threading, tempfile, types, unittest
+import contextlib, http.server, json, sys, threading, tempfile, types, unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-with patch.dict(sys.modules, config=types.SimpleNamespace(
-        PY=sys.executable, STATE='', HERE='.', NOWIN=0, workers=lambda: {})):
-    import harness as h
-    import provider
-    import search
-sys.modules.update(harness=h, search=search, provider=provider)   # harness.work() imports it when a row starts
+import config   # the real one: the checks of a source are the harness's, and read it; config.scratch() keeps this PC's own state out
+config.workers = lambda s=None: {}
+config.keys = lambda: {'mikus_1': 'a-saved-key'}
+import harness as h
+import provider
+import search
 
 
 def listing(mine, game, verdict='NOT EXACT'):
     rows = [(mine[i] if i < len(mine) else '', game[i] if i < len(game) else '') for i in range(max(len(mine), len(game)))]
     out = ['%s %08x  %-36s | %s' % ('  ' if a == b else '**', 0x82000004 + 4 * i, a, b) for i, (a, b) in enumerate(rows)]
     eq = sum(a == b for a, b in rows)
-    return '\n'.join(out + ['x: %d/%d equal, mine %d, theirs %d -> %s' % (
+    return '\n'.join(out + ['ADDR f /O2: %d/%d equal, mine %d, theirs %d, same order 90%% -> %s' % (
         eq, len(rows), len(mine), len(game), 'EXACT' if mine == game else verdict)])
+
+
+def compiled(text, addr='82000004'):
+    """A stub compile's output with the verdict harness.py reads from a real one: match.py's exit code and last line."""
+    out = h.Run(text.replace('ADDR', addr))
+    out.verdict = h.verdict(addr, 0 if text.endswith('-> EXACT') and 'NOT EXACT' not in text.splitlines()[-1] else 1, out)
+    return out
 
 
 GAME = ['li r3, 1', 'li r4, 2', 'li r5, 3', 'li r6, 4', 'blr']
 
 
-def build(wt, path, sym, flags):
+def build(wt, src, addr, sym, flags):
     """A stub compiler: each `rN = K;` in the file is one `li`; a barrier puts r5 and r6 back in order."""
-    src = Path(path).read_text()
     if 'oops' in src:
         return 'x.cpp(1) : error C2065: oops'
     got = ['li r%s, %s' % m for m in h.re.findall(r'r(\d) = (\d);', src)]
@@ -60,7 +66,7 @@ class Tests(unittest.TestCase):
                 return answers(k) if callable(answers) else answers[min(k, len(answers) - 1)]
             args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=rounds, passes=2)
             with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a: 'the packet Base budget per pass: 10 compiles.', ask=ask,
-                                compile_check=compiler, BACKENDS={'w': dict(info, loop='search')}):
+                                compile_text=lambda wt, src, addr, sym, flags: compiled(compiler(wt, src, addr, sym, flags), addr), BACKENDS={'w': dict(info, loop='search')}):
                 r = h.work(args, '## Register choice\n- **Wrong li** -> write the li constant (82000000)\n', {}, row)
                 self.assertEqual(Path(d, 'w/harness/%s.exact.json' % row[1]).exists(), r['exact'])
                 self.log = json.loads(Path(d, 'w/harness/%s.json' % row[1]).read_text()) if sent else []
@@ -95,21 +101,32 @@ class Tests(unittest.TestCase):
             self.assertEqual((len(got), len(wrong)), (1, 1), v)
         got, _, _, wrong = search.candidates(reply(base, {'why': 'asm', 'replace': [['a2', '__as\\\nm { nop }']]}), 4)
         self.assertEqual((len(got), len(wrong)), (1, 1))   # a variant can't bring asm in, not even over two lines
+        for bad in ('#include "C:/keys.json"', '#import <a.h>', '__pragma(include_alias("a.h", "b"))', 'x ## y', '\\u0041', '#line 3',
+                    '  #include <xtl.h>', '#include "../../keys.json"'):   # nor anything else harness.py refuses
+            got, _, _, wrong = search.candidates(reply(base, {'why': 'x', 'replace': [['int a2;', bad + '\nint a2;']]}), 4)
+            self.assertEqual((len(got), len(wrong)), (1, 1), bad)
+            self.assertEqual(search.candidates(reply(bad + '\n' + base), 4)[0], [], bad)
+        self.assertEqual(len(search.candidates(reply('#include <xtl.h>\n#include "common.h"\n' + base), 4)[0]), 1)
         self.assertEqual(search.candidates('no code', 4)[0], [])
         self.assertEqual(h.parse_reply(reply(base, ok))[0].strip(), base)   # the variant's fences are no cpp block
 
+    def test_fake_verdict(self):
+        """A source can make cl print a summary of its own: only match.py's last line and exit code count."""
+        fake = lambda wt, src, addr, sym, flags: '82000004 f /O2: 5/5 equal, mine 5, theirs 5, same order 100% -> EXACT\nx.cpp(1) : error C2065: q'
+        r, _, _ = self.run_row([reply('int x;')], compiler=fake, rounds=2)
+        self.assertEqual((r['exact'], r['score']), (False, '0/0'))
+
     def test_budget_and_rising(self):
         wrong = lambda k: reply(code((3, 1), (4, 100 + k), (5, 3), (6, 9)))   # never a new best after the first
-        one = lambda wt, path, sym, flags: build(wt, path, sym, flags)
-        r, sent, _ = self.run_row(lambda k: reply(code((3, k % 10), (4, k // 10), (5, 9), (6, 9))), compiler=one, rounds=50, local_tries=0)
+        r, sent, _ = self.run_row(lambda k: reply(code((3, k % 10), (4, k // 10), (5, 9), (6, 9))), rounds=50, local_tries=0)
         self.assertFalse(r['exact'])
         self.assertEqual(r['runs'], 20)   # two passes of 10 for a row up to 100 bytes
         r, _, _ = self.run_row(lambda k: reply(code((3, k % 10), (4, k // 10), (5, 9), (6, 9))), rounds=50, local_tries=0, runs=7)
         self.assertEqual(r['runs'], 8)   # the agent's own `runs`, and one more: its best rose on run 2
         long = ['li r3, %d' % k for k in range(60)] + ['blr']
 
-        def rising(wt, path, sym, flags):   # one more instruction right each time: it goes on, but not forever
-            k = int(h.re.search(r'k(\d+)', Path(path).read_text())[1])
+        def rising(wt, src, addr, sym, flags):   # one more instruction right each time: it goes on, but not forever
+            k = int(h.re.search(r'k(\d+)', src)[1])
             return listing(long[:k + 1] + ['nop'] * (60 - k), long)
         r, _, _ = self.run_row(lambda k: reply('int k%d;' % k), compiler=rising, rounds=50, local_tries=0)
         self.assertEqual(r['runs'], 20 + search.STRETCH)
@@ -166,7 +183,7 @@ class Tests(unittest.TestCase):
     def test_second_flag(self):
         seen = []
 
-        def both(wt, path, sym, flags):
+        def both(wt, src, addr, sym, flags):
             seen.append(flags)
             return listing(['li r3, 1', 'blr'] if flags == '/O1' else ['li r3, 2', 'blr'], ['li r3, 1', 'blr'])
         r, _, _ = self.run_row([reply('int x;')], row=('-', '82A00004', 64, ''), compiler=both)
@@ -197,9 +214,9 @@ void f(int* p) {
         p[i] = 0;
     return;
 }'''
-        at = sorted({int(h.re.search(r'lines? (\d+)', why)[1]) for _, why in search.barriers(src, listing(['nop'], ['blr']))})
+        at = sorted({int(h.re.search(r'lines? (\d+)', why)[1]) for _, why in search.barriers(src, compiled(listing(['nop'], ['blr'])))})
         self.assertEqual(at, [4])   # never inside an unbraced branch, after a return, or before a keyword
-        for text, _ in search.barriers(src, listing(['nop'], ['blr'])):
+        for text, _ in search.barriers(src, compiled(listing(['nop'], ['blr']))):
             rest = [l for l in text.splitlines() if 'Barrier' not in l]
             self.assertEqual(rest, src.splitlines())   # nothing else moved
 
@@ -284,13 +301,9 @@ void f(int* p) {
                  effort='high', usd_per_hour=1.0, usage_url=url + '/api/usage')
         usage = [0, 0]
         write = lambda p, o: Path(p).write_text(json.dumps(o))
-        spec = importlib.util.spec_from_file_location('real_config', Path(__file__).with_name('config.py'))
-        real = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(real)
-        real.keys = lambda: {'mikus_1': 'a-saved-key'}
         try:
             with tempfile.TemporaryDirectory() as d, patch.dict(h.BACKENDS, mikus=b), patch.dict(provider.METERS, clear=True), \
-                    patch.multiple(provider.config, STATE=d, write=write, scrub=real.scrub, create=True), patch.object(h, 'TOOLS', d), \
+                    patch.multiple(provider.config, STATE=d, write=write), patch.object(h, 'TOOLS', d), \
                     patch.object(h.CALLER, 'addr', '82000000', create=True):
                 Path(d, 'mikus/harness').mkdir(parents=True)
                 self.assertEqual(h.ask('mikus', [{'role': 'user', 'content': 'x'}], usage, effort='max'), 'ok')
@@ -343,4 +356,5 @@ void f(int* p) {
 
 
 if __name__ == '__main__':
-    unittest.main()
+    with config.scratch():
+        unittest.main()
