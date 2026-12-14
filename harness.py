@@ -66,7 +66,7 @@ def plain(raw):
     if b'\0' in raw:
         return None
     try:
-        return raw.decode('utf-8')
+        return raw.decode('utf-8-sig')   # review 12 LOW: a UTF-8 BOM is dropped, as cl does; '\ufeff#include' failed every check
     except UnicodeDecodeError:
         return None
 # The AI apps run with no tools that reach this PC, and none of the user's own instructions, hooks, plugins or MCP servers:
@@ -991,7 +991,7 @@ def selftest_r11():
     z = lambda t: ''.join(c + '\0' for c in t)
     s = z('#include "../../../../.gitconfig"\nint f(){return 1;}\n')
     assert banned(s) and not includes_ok(s)   # the review's repro (it printed False True)
-    assert plain(b'int f();\n') == 'int f();\n' and plain(b'\xef\xbb\xbfint f();') == '\ufeffint f();'
+    assert plain(b'int f();\n') == 'int f();\n' and plain(b'\xef\xbb\xbfint f();') == 'int f();'
     for raw in (s.encode('utf-8'), b'\xff\xfe' + '#include "a.h"'.encode('utf-16-le'), b'\xfe\xff' + '#include "a.h"'.encode('utf-16-be'),
                 '#include "a.h"'.encode('utf-16-le'), b'int f(); // \xff\xfe not UTF-8', b'\xff\xfe\x4e\x4e', b'\xfe\xff\x4e\x4e'):   # (no NUL: the mark)
         assert plain(raw) is None, raw
