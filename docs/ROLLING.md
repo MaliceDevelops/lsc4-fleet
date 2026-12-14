@@ -25,3 +25,10 @@ Finished rows also leave after 10 of them, or 15 minutes, when there is nothing 
 
 Ask the repo manager before you turn it on: the hand-out issue gets a claim comment for every 20 rows or so, and a draft
 PR of yours is open all the time.
+
+## Matches per PR, without rolling claims
+
+`"pr_rows": 30` (**Matches per PR**) alone keeps the claims as they are: `batch` rows at a time, once the queue is empty and
+half the slots are free. Only the PRs change: steps 2 and 4 above, at 30 matches. So finished matches don't wait for the
+batch's slowest function, and the slow rows of all batches share one draft instead of holding one each (four of those are
+the PR limit). With rolling claims on as well, it only sets step 4's number.

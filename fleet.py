@@ -3,7 +3,7 @@ every API key it has. When the queue is empty and half of all its slots (keys x 
 batch's matches go up as one PR, its misses are released on the hand-out issue, and the next batch is claimed: one or
 two slow rows never hold the rest. Rows still running then are named in the PR; when they finish, matches are pushed to
 its branch (or carried into the next batch's PR if it has closed) and misses are released. With the agent's `rolling`
-setting one batch goes on instead: free slots get new rows while slow ones run, and every 20 matches or so are a PR (advance).
+setting one batch goes on instead: free slots get new rows while slow ones run, and every 20 matches or so are a PR (advance). `pr_rows` gives the same PRs with a whole batch per claim.
 
   python -I fleet.py --up              start every enabled agent's fleet that is not running (settings.json)
   python -I fleet.py --stop [agent]     stop one fleet, or all of them
@@ -760,7 +760,7 @@ def pr_body(ag, b):
     if b.get('rolling'):
         more = (b.get('claims') or [])[1:][-10:]
         out[0] += ' It takes new rows as others finish%s, and goes for review at about %d matches.' % (
-            ' (later claims: %s)' % ', '.join('[%d](%s)' % x for x in enumerate(more, 1)) if more else '', PR_ROWS)
+            ' (later claims: %s)' % ', '.join('[%d](%s)' % x for x in enumerate(more, 1)) if more else '', pr_rows(ag))
     if b.get('carried'):
         out.append('It also carries %d rows that matched after an earlier batch\'s PR had closed: %s.'
                    % (len(b['carried']), ' '.join('`%s`' % x for x in b['carried'])))
@@ -1144,7 +1144,7 @@ def claim_rows(ag):
             % (ag.name, len(set(first) & set(m.group(1).split())), len(first), os.path.basename(wish)))
 
 
-PR_ROWS = 20     # rolling claims: this many matches in a PR send it for review
+PR_ROWS = 20     # one_batch: this many matches in a PR send it for review, unless the agent's `pr_rows` says another number
 SWEEP = 10       # finished rows that are pushed or released together, so the hand-out issue doesn't get a comment a row
 SWEEP_SECS = 900   # but none waits longer than this
 
@@ -1154,13 +1154,27 @@ def rolling(ag):
     return bool(harness.BACKENDS.get(ag.keys[0], {}).get('rolling'))
 
 
+def pr_rows(ag):
+    return harness.BACKENDS.get(ag.keys[0], {}).get('pr_rows') or PR_ROWS
+
+
+def one_batch(ag):
+    """Whether advance runs the agent's batch: `rolling`, or `pr_rows` alone. That one claims as a plain batch does (`batch`
+    rows, with the queue empty and half the slots free), but its matches go for review pr_rows at a time and one draft
+    names all its slow rows: a draft per batch held finished matches back and filled the open-PR limit."""
+    return rolling(ag) or bool(harness.BACKENDS.get(ag.keys[0], {}).get('pr_rows'))
+
+
 def free_slots(ag):
     return sum(max(0, slots(ag, k) - ag.busy[k]) for k in ag.keys)
 
 
 def refill(ag):
-    """How many slots are free before a rolling batch claims rows for them: 20, a sixth of a big fleet, half of a small one."""
+    """How many slots are free before a batch that goes on claims more rows: rolling, 20, a sixth of a big fleet, half of a
+    small one; with `pr_rows` alone, half."""
     n = sum(slots(ag, k) for k in ag.keys)
+    if not rolling(ag):
+        return max(1, (n + 1) // 2)
     return max(1, min(n // 2, max(20, n // 6)))
 
 
@@ -1208,9 +1222,9 @@ def split(ag, b, new=()):
 
 
 def advance(ag, b):
-    """A rolling batch, once a minute. Finished rows leave it a few at a time: matches go in its draft PR, misses back on
+    """A batch that goes on (one_batch), once a minute. Finished rows leave it a few at a time: matches go in its draft PR, misses back on
     the issue. Free slots then get a new claim while slow rows go on, named in the draft (nextbatch refuses a claim over
-    rows held in no open PR). At PR_ROWS matches the PR is sent for review and the rows still running move to a new one,
+    rows held in no open PR). At pr_rows matches the PR is sent for review and the rows still running move to a new one,
     unless that would use the last PR you may have open: then it just grows, since no more could be claimed."""
     b['rolling'] = True
     with LOCK:
@@ -1234,7 +1248,7 @@ def advance(ag, b):
                 return pr_wait(ag, b, n)
             doing(ag, 'batch %d: opening its draft PR (%d matches, the other rows go on)' % (b['num'], len(new)))
             full = open_pr(ag, b, new) == 'full'
-        elif len(b['pushed']) >= PR_ROWS and open_prs() < max(1, MAX_PRS - 1):
+        elif len(b['pushed']) >= pr_rows(ag) and open_prs() < max(1, MAX_PRS - 1):
             doing(ag, 'batch %d: #%d is full; opening the next draft PR' % (b['num'], b['pr']))
             full = split(ag, b, new) == 'full'
         elif push_late(ag, b) != 'OPEN':
@@ -1310,7 +1324,7 @@ def new_batch(ag, issue, addrs, url):
                    '.[] | select(.user.login=="%s" and (.body|startswith("claim: %s/%s "))) | .html_url' % (me, me, ag.name)]).split()
         url = urls[-1] if urls else 'https://github.com/%s/issues/%s' % (CPP, issue)
     ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(WT + '/matches.csv').read().splitlines()[1:]}
-    cur = ag.cur()   # only a rolling batch claims while it runs
+    cur = ag.cur()   # only a batch that goes on (one_batch) claims while it runs
     if cur and cur['issue'] == issue:
         with LOCK:   # (a row it gave up on and got again starts afresh)
             cur['rows'] = [r for r in cur['rows'] if r[1] not in addrs] + [['-', a, fn[a], ''] for a in addrs]
@@ -1355,7 +1369,7 @@ def tick(ag):
     with LOCK:
         # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
         ready = b and not b['queue'] and 2 * sum(max(0, slots(ag, k) - ag.busy[k]) for k in ag.keys) >= sum(slots(ag, k) for k in ag.keys)
-    if b and rolling(ag):
+    if b and one_batch(ag):
         advance(ag, b)
     elif ready:
         finalize(ag, b)

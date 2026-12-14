@@ -9,7 +9,7 @@ class World:
     def __init__(w, test, keys=2, jobs=16, p_exact=.4, seed=1, others=0):
         w.t, w.rng, w.p = test, random.Random(seed), p_exact
         w.prs, w.held, w.next, w.released, w.refused = {}, set(), 0x82000000, [], []
-        w.others, w.comments, w.fail, w.peak = others, [], set(), 0   # others: ready PRs of another fleet of yours
+        w.others, w.comments, w.fail, w.peak, w.claims = others, [], set(), 0, []   # others: ready PRs of another fleet of yours
         w.ag = types.SimpleNamespace(name='muse', keys=['muse', 'muse2'][:keys], count=200, jobs=jobs, model='m', line='u/muse (m)',
                                      busy={k: 0 for k in ['muse', 'muse2'][:keys]}, batches=[], wait_until=0, matched={},
                                      by=lambda k: k)
@@ -68,7 +68,8 @@ class World:
             w.refused.append(loose)
             ag.wait_until = fleet.time.time() + 600
             return
-        n = fleet.claim_budget(ag)[1]
+        n = fleet.claim_size(ag) if not fleet.rolling(ag) and fleet.one_batch(ag) else fleet.claim_budget(ag)[1]
+        w.claims.append((n, sum(ag.busy.values())))
         rows = ['%08X' % (w.next + 16 * i) for i in range(n)]
         w.next += 16 * n
         w.held |= set(rows)
@@ -271,6 +272,39 @@ class Rolling(unittest.TestCase):
             for i in harness.BACKENDS.values():
                 i['rolling'] = not on
             t.run_minutes(w, 60, merge=5)
+            t.finish(w)
+
+    def pr_rows(t, n=30):
+        for i in harness.BACKENDS.values():
+            i.update(rolling=False, pr_rows=n)
+
+    def test_pr_rows_alone(t):
+        """Claims as a plain batch makes them; PRs of 30 matches or a few more, ready while slow rows run; one draft at most."""
+        t.pr_rows()
+        w = t.rows(t.world(jobs=170))
+        w.ag.count, drafts = 200, []
+        t.run_minutes(w, 400, merge=2, each=lambda i: drafts.append(sum(p['draft'] for p in w.prs.values() if p['state'] == 'OPEN')))
+        t.assertEqual((w.refused, max(drafts)), ([], 1))
+        t.assertGreater(len(w.claims), 5)
+        t.assertTrue(all(n == 200 and busy <= 170 for n, busy in w.claims), w.claims)
+        sizes = [len(b['pushed']) for b in w.ag.batches if b['settled']]
+        t.assertGreater(len(sizes), 10)
+        t.assertTrue(all(30 <= n <= 90 for n in sizes), sizes)
+        t.finish(w)
+
+    def test_pr_rows_hiccups_and_switch(t):
+        for seed in range(4):
+            t.pr_rows(0 if seed % 2 else 30)   # switched on, or off, in mid batch
+            w = t.rows(t.world(seed=seed, jobs=64))
+            rng = random.Random(seed)
+
+            def each(i):
+                if rng.random() < .3:
+                    w.fail = {rng.choice(['pr view', 'pr ready', 'pr edit', 'pr create', 'issue comment'])}
+            t.run_minutes(w, 60, merge=5, each=each)
+            t.pr_rows(30 if seed % 2 else 0)
+            t.run_minutes(w, 150, merge=5, each=each)
+            w.fail = set()
             t.finish(w)
 
     def test_rows_are_named(t):
