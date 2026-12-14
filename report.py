@@ -15,6 +15,9 @@ settings page shows except keys and paths: each agent's fields and its key names
 your GitHub account, the repos, port and PR limit, the Setup check and agents' Test and Dry-run logs, which agents run,
 whether state/fleet.stop is there, and the XDK folder and game image only as found or not found. Your other Codex and
 Claude sessions stay on this PC's own page. Local file paths are blanked everywhere and it all goes through config.scrub.
+And the Workers page (/api/workers) as numbers and states: each row of the agents' current batches, how each agent's
+model answers, the last hour's spending and this PC's CPU and free memory; never a failed call's message (only its
+code). Past MAX, its rows go first, the ones least worth seeing first (workers_part).
 
 Pairing: gh's token never leaves this PC. The signed-in board shows a one-time code (Pair a PC); typed on this PC's
 settings page, it is traded once for this PC's own mailbox token (state/map_pc.json), which is all it sends after that.
@@ -53,7 +56,46 @@ def clean(v):
     return PATH.sub('[path]', v) if isinstance(v, str) else v
 
 
-def payload(state, setup=None):
+# The Workers page's rows as short lists in this order (the board reads the order from 'cols'). Never 'why': a failed
+# call's message stays on this PC. A row's batch and issue are its agent's.
+W_COLS = ('addr', 'bytes', 'agent', 'worker', 'state', 'phase', 'since', 'start', 'last', 'best', 'compiles', 'replies', 'failed', 'tok',
+          'secs', 'restarts', 'listings', 'local', 'empty')
+W_AGENT = ('name', 'model', 'up', 'batch', 'issue', 'pr', 'loop', 'slots', 'pace', 'activity', 'spending', 'provider')
+W_ORDER = ('running', 'stopped', 'error', 'exact', 'missed', 'queued', 'released')   # past MAX the last rows here go first
+
+
+def workers_part(v):
+    """/api/workers (portal/workers.py view()) as the board's Workers card draws it: each agent's totals, which stay right
+    when MAX cuts rows, and its rows by W_ORDER, the latest step first in each state."""
+    if not v:
+        return None
+    tot, rows = {}, sorted(v.get('rows') or [], key=lambda r: (W_ORDER.index(r['state']) if r.get('state') in W_ORDER else 9, -(r.get('last') or 0)))
+    for r in rows:
+        t = tot.setdefault(r.get('agent'), dict.fromkeys(W_ORDER + ('compiles', 'replies', 'tin', 'tout', 'failed', 'known'), 0))
+        t[r.get('state')] = t.get(r.get('state'), 0) + 1
+        tk = r.get('tok') or [0, 0]
+        for k, n in (('compiles', r.get('compiles')), ('replies', r.get('replies')), ('tin', tk[0]), ('tout', tk[1]), ('failed', r.get('failed'))):
+            t[k] += n or 0
+        t['known'] |= r.get('failed') is not None   # the agent keeps a call log: its failed calls are counted
+
+    def short(r):
+        x = [round(r[k]) if isinstance(r.get(k), float) and k in ('since', 'start', 'last', 'secs') else r.get(k) for k in W_COLS]
+        while x and x[-1] is None:
+            x.pop()
+        return x
+    return {'now': round(v.get('now') or time.time()), 'span': v.get('span'), 'machine': v.get('machine'), 'cols': W_COLS, 'cut': 0,
+            'agents': [{k: a.get(k) for k in W_AGENT} for a in v.get('agents') or []], 'tot': tot, 'rows': [short(r) for r in rows]}
+
+
+def read_workers():
+    """This portal's Workers page data; None when it can't say (the board then says so)."""
+    try:
+        return portal('/api/workers')
+    except (RuntimeError, OSError, ValueError):
+        return None
+
+
+def payload(state, setup=None, workers=None):
     """(the board as posted, a digest of it without its timestamps: the same digest means nothing changed)"""
     s = {k: state.get(k) for k in KEEP}
     s['agents'] = [a for a in s.get('agents') or [] if a.get('kind') == 'harness']   # the fleet's own: never other Codex / Claude sessions
@@ -65,9 +107,19 @@ def payload(state, setup=None):
         for k in ('active', 'recent'):
             if a.get(k):
                 a[k] = [dict(r, compiles=(r.get('compiles') or [])[-3:]) for r in a[k]]
+    s['workers'] = workers_part(workers)
     s = clean(s)
-    same = json.dumps({k: v for k, v in s.items() if k not in ('at', 'now')}, sort_keys=True, default=str)
-    return config.scrub(json.dumps(s, separators=(',', ':'), default=str)), hashlib.sha256(same.encode()).hexdigest()
+    body, W = config.scrub(json.dumps(s, separators=(',', ':'), default=str)), s['workers']
+    while W and len(body.encode()) > MAX:   # the mailbox refuses more: a fifth of the rows go each time, then the card
+        if W['rows']:
+            keep = len(W['rows']) * 4 // 5
+            W['cut'] += len(W['rows']) - keep
+            del W['rows'][keep:]
+        else:
+            s['workers'] = W = False
+        body = config.scrub(json.dumps(s, separators=(',', ':'), default=str))
+    same = dict({k: v for k, v in s.items() if k not in ('at', 'now')}, workers=W and dict(W, now=0, machine=0))   # CPU alone isn't a change
+    return body, hashlib.sha256(json.dumps(same, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def portal(path, body=None):
@@ -705,7 +757,7 @@ def tick():
     st, r = portal('/api/state'), None
     alert = max([x.get('id', 0) for x in st.get('alerts') or []] or [0])
     if t - LAST['post'] >= GAP[nx] - 1 or alert != LAST['alert']:   # building the board reads the process list: only when it may go
-        body, dg = payload(st, setup())
+        body, dg = payload(st, setup(), read_workers())
         if dg != LAST['digest'] or alert != LAST['alert'] or t - LAST['post'] >= BEAT[nx] - 1:
             r = post(body)
             LAST.update(post=t, digest=dg, alert=alert)
@@ -827,7 +879,37 @@ def selftest():
     selftest_found()
     selftest_pair()
     selftest_tools()
+    selftest_workers()
     print('report selftest ok')
+
+
+def selftest_workers():
+    """The Workers card: numbers and states only, and under MAX however many rows the batches have."""
+    t, S = 1e9, W_COLS.index('state')
+    row = lambda a, st, **k: dict({'addr': a, 'bytes': 64, 'agent': 'muse', 'worker': 'muse', 'issue': '7', 'batch': 3, 'state': st}, **k)
+    v = {'now': t, 'span': 300, 'machine': {'cpu': 12, 'free': 20.5, 'total': 32},
+         'agents': [{'name': 'muse', 'model': 'm', 'up': True, 'batch': 3, 'slots': 8, 'key': 'sk-' + 'k' * 40, 'provider': {'codes': {'429': 3}}}],
+         'rows': [row('82000000', 'exact', compiles=4, replies=5, tok=[10, 5], failed=None, last=t - 50.5),
+                  row('82000004', 'running', phase='failed', why='429 Too Many Requests for org-SECRET at C:/Users/Jane/x', since=t - 3.2, start=t - 90,
+                      last=t - 3, compiles=2, replies=2, failed=1, tok=[20, 9], best=[3, 9]),
+                  row('82000008', 'queued')]}
+    W = workers_part(v)
+    assert [r[0] for r in W['rows']] == ['82000004', '82000000', '82000008'] and W['rows'][2] == ['82000008', 64, 'muse', 'muse', 'queued'], W
+    assert W['rows'][0][W_COLS.index('since')] == t - 3 and W['tot']['muse'] == dict(dict.fromkeys(W_ORDER, 0), running=1, exact=1, queued=1,
+                                                                                     compiles=6, replies=7, tin=30, tout=14, failed=1, known=1), W
+    body = payload({}, None, v)[0]
+    for never in ('Too Many', 'SECRET', 'Jane', 'kkkk', 'why', '"key"'):   # a failed call's message, a path, a key
+        assert never not in body, never
+    assert json.loads(body)['workers']['agents'][0]['provider'] == {'codes': {'429': 3}} and json.loads(payload({})[0])['workers'] is None
+    # 3000 rows come to ~250 KB: past MAX the rows go, running ones last, and the totals still count them all
+    lots = dict(v, rows=[row('82%06X' % (4 * i), ('running', 'exact', 'queued')[i % 3], tok=[i, i], compiles=1, start=t - i, last=t - i,
+                             best=[i % 9, 9], phase='ask', since=t) for i in range(3000)])
+    body, dg = payload({}, None, lots)
+    W = json.loads(body)['workers']
+    assert len(body.encode()) <= MAX and W['cut'] > 0 and len(W['rows']) + W['cut'] == 3000 and W['tot']['muse']['running'] == 1000, (len(body), W['cut'])
+    assert {r[S] for r in W['rows'][:1000]} == {'running'} and 'running' not in {r[S] for r in W['rows'][1000:]}
+    assert payload({}, None, dict(lots, now=t + 3, machine={'cpu': 99}))[1] == dg != payload({}, None, v)[1]   # CPU or the time alone: no change
+    assert json.loads(payload({'agents': [{'kind': 'harness', 'name': 'x' * MAX}]}, None, v)[0])['workers'] is False   # not even its totals fit
 
 
 def selftest_found():
@@ -1191,6 +1273,6 @@ if __name__ == '__main__':
     elif '--pick' in sys.argv:   # browse(): in its own process, so a picker nobody answers can be closed
         print(pick(sys.argv[-1]))
     else:
-        body = payload(portal('/api/state'), setup())[0]
+        body = payload(portal('/api/state'), setup(), read_workers())[0]
         print('posting %d bytes (cap %d)' % (len(body.encode()), MAX))
         print(post(body))
