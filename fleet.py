@@ -1,5 +1,5 @@
 """Rolling batches for harness.py. Each agent claims a batch with nextbatch.py --cpp, and one queue per batch feeds
-every API key it has. When the queue is empty and 3 keys (all of them, if it has fewer) have nothing left running, the
+every API key it has. When the queue is empty and half of all its slots (keys x jobs) are free, the
 batch's matches go up as one PR, its misses are released on the hand-out issue, and the next batch is claimed: one or
 two slow rows never hold the rest. Rows still running then are named in the PR; when they finish, matches are pushed to
 its branch (or carried into the next batch's PR if it has closed) and misses are released.
@@ -387,6 +387,24 @@ def load():
             b['running'] = {}
 
 
+def hand_back(ag):
+    """state/<agent>-hand-back, written by hand: at this start, the current batch's rows not finished (a restart has put
+    the running ones back in its queue) go back on the issue, the file's text their reason; its matches stay and open
+    its PR. The file goes, so the next start keeps its batch. For a batch of rows not worth running."""
+    f, b = '%s/%s-hand-back' % (T, ag.name), ag.cur()
+    if not os.path.exists(f) or not b:
+        return
+    why = ' '.join(open(f, encoding='utf-8').read().split())
+    left, b['queue'] = b['queue'], []
+    release(ag, b, [dict(addr=a, untried=True) for a in left],
+            ('%s batch %d hands these %d rows back unfinished: %s' % (ag.name.capitalize(), b['num'], len(left), why),
+             'other: handed back unfinished: ' + why))
+    with LOCK:
+        save()
+    os.remove(f)
+    log('%s batch %d: handed back %d unfinished rows (%s)' % (ag.name, b['num'], len(left), why))
+
+
 GUIDE = {}   # origin/main commit -> HOW-TO-MATCH.md at it
 
 
@@ -478,6 +496,26 @@ def check_counts(out):
     return (int(m[1]), int(m[2])) if m else (0, 0)
 
 
+CHECK_EVERY = 3600   # a full check keeps every core (and Defender) busy ~10 min: at most one an hour
+
+
+def check_due():
+    """Whether an hour has passed since a full check last started (either fleet's; the file's time says when)."""
+    f = T + '/fleet-check.last'
+    return not os.path.exists(f) or time.time() - os.path.getmtime(f) >= CHECK_EVERY
+
+
+def fresh_checkout(sha):
+    """The worktree at sha with every tracked file matching it. On Windows git leaves a file another process holds open
+    (each compile's match.py reads matches.csv) at its old text, with only a warning: force it again until it matches."""
+    for _ in range(20):
+        git('checkout', '-q', '-f', '--detach', sha)
+        if not git('status', '--porcelain', '--untracked-files=no').strip():
+            return True
+        time.sleep(3)
+    return False
+
+
 def full_check(sha):
     """match.py --all in the worktree at sha; remembered only when every row is EXACT."""
     with CHECK_LOCK, flock('fleet-check', 2400):   # both fleets check out in the one worktree: never at once
@@ -485,7 +523,10 @@ def full_check(sha):
         if sha in CHECKED:
             return
         # shortcut: the harness compiles in this worktree too; a compile during the checkout may fail once and cost one run
-        git('checkout', '-q', '--detach', sha)
+        if not fresh_checkout(sha):
+            log('full check of main %s: the worktree would not match it (a file stayed open); trying at the next PR' % sha[:8])
+            return
+        open(T + '/fleet-check.last', 'w').close()
         env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + WT + '/src')
         log('full check of main %s started' % sha[:8])
         for ag in AGENTS:
@@ -505,7 +546,7 @@ def base():
     fetch_main()
     sha = git('rev-parse', 'origin/main').strip()
     shared_checks()
-    if sha not in CHECKED and not CHECK_LOCK.locked():
+    if sha not in CHECKED and not CHECK_LOCK.locked() and (not CHECKED or check_due()):   # between checks: the newest that passed
         threading.Thread(target=full_check, args=(sha,), daemon=True).start()
     while not CHECKED:   # the first PR waits for the first passing check (the caller's activity line says so)
         time.sleep(30)
@@ -706,9 +747,11 @@ def open_pr(ag, b, ex):
             return 'full'
         git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
         b['tip'], b['pushed'] = tip, [r['addr'] for r in kept]
+        with LOCK:   # rows still running: a draft, which can't merge and leave them held in no open PR (settle marks it ready)
+            b['draft'] = bool(b['running'] or b['queue'])
         url = gh_body(['pr', 'create', '-R', CPP, '--head', b['branch'], '--base', 'main', '--title',
-                       '%s: %s batch %d matches %d of %d rows' % (b['issue'], ag.name.capitalize(), b['num'], len(kept), len(b['rows']))],
-                      pr_body(ag, b))
+                       '%s: %s batch %d matches %d of %d rows' % (b['issue'], ag.name.capitalize(), b['num'], len(kept), len(b['rows'])),
+                       *(['--draft'] if b['draft'] else [])], pr_body(ag, b))
     b['pr'] = int(url.rstrip('/').split('/')[-1])
     with LOCK:
         save()
@@ -717,7 +760,9 @@ def open_pr(ag, b, ex):
 
 
 def open_prs():
-    return int(sh(['gh', 'pr', 'list', '-R', CPP, '--author', '@me', '--state', 'open', '--json', 'number', '-q', 'length']).strip() or 0)
+    """Your open C++ PRs as JOIN.md counts them: one draft is free."""
+    return int(sh(['gh', 'pr', 'list', '-R', CPP, '--author', '@me', '--state', 'open', '--json', 'isDraft', '-q',
+                   'length - ([.[] | select(.isDraft)] | if length > 0 then 1 else 0 end)']).strip() or 0)
 
 
 def pr_wait(ag, b, n):
@@ -804,6 +849,12 @@ def settle(ag, b):
                 b['pushed'].append(r['addr'])
     release(ag, b, [r for r in b['results'].values() if not r['exact'] and r['addr'] not in b['released']] +
             [r for r in new if r['addr'] not in b['pushed']])
+    if b.get('draft') and b['pr']:   # its last rows are done: the draft may merge now
+        try:
+            sh(['gh', 'pr', 'ready', str(b['pr']), '-R', CPP])
+            b['draft'] = False
+        except RuntimeError as e:   # closed or merged by hand meanwhile
+            log('%s batch %d: #%d not marked ready: %s' % (ag.name, b['num'], b['pr'], str(e)[:150]))
     with LOCK:
         b['settled'] = True
         save()
@@ -852,7 +903,7 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
     first across your systems and systems no hand-out names (other people's after them), none over MAX_BYTES;
     rows functions.csv doesn't list are kept. Rows you gave up on come back last, after every row never tried (JOIN.md:
     the tool won't hand them back unless you claim them by hand): fewest tries, then closest (`rank`, retry_rank's),
-    then smallest. `first` (rows the user wants done now) go before every row past the table, tried or not. A claim stops
+    then smallest; ones functions.csv doesn't list after all of those (mostly other agents' cause-not-found rows). `first` (rows the user wants done now) go before every row past the table, tried or not. A claim stops
     at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
     slow = '    if clash := [x for x in got if x in everyone(listing())]:'
     src = src.replace(slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:')
@@ -866,8 +917,8 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
             '    if not _SIZES:\n'
             "        _SIZES.update((f['address'].upper(), int(f['size'] or 0)) for f in local_csv(INDEX))\n"
             '    return _SIZES.get(a, 0)\n\n\ndef small(a):\n    return size(a) <= MAX_BYTES\n\n\n'
-            'def again(rows):   # lsc4-fleet: rows you gave up on, last: fewest tries, closest to a match, smallest\n'
-            '    return sorted(rows, key=lambda a: (*_RANK.get(a, (1, 0)), size(a), a))\n\n\n'
+            'def again(rows):   # lsc4-fleet: rows you gave up on, last: fewest tries, closest to a match, smallest; unlisted last\n'
+            '    return sorted(rows, key=lambda a: (not size(a), *_RANK.get(a, (1, 0)), size(a), a))\n\n\n'
             'def fit(rows, count):   # lsc4-fleet: stop at BYTES of code once LEAST rows are in\n'
             '    out, total = [], 0\n'
             '    for a in rows[:count]:\n'
@@ -919,10 +970,21 @@ def claim_rows(ag):
 
 
 def drop_tail(ag, addrs):
-    """nextbatch refuses the next claim over rows still running in a batch whose PR has already merged: hand them back,
-    so one slow row never holds the fleet up. If one of them matches later, it is not used (it was handed back)."""
+    """nextbatch refuses the next claim over tail rows held in no open PR: ones still running in a batch whose PR has
+    already merged, and ones that finished between the tick's releases and the claim's read. Hand them back (a match
+    goes in its open PR), so one slow row never holds the fleet up. A row handed back that matches later is not used."""
     hit = False
     for b in ag.batches:
+        # a tail row that finished after this tick's releases and before nextbatch read the claims: settle it now
+        missed = [b['results'][a] for a in addrs if b['final'] and a in b['results'] and not b['results'][a]['exact']
+                  and a not in b['released']]
+        if missed:
+            release(ag, b, missed)
+            hit = True
+        if b['final'] and b.get('pr') and {r['addr'] for r in late(b)} & set(addrs):
+            n = len(b['pushed'])
+            push_late(ag, b)
+            hit |= len(b['pushed']) > n   # a PR no longer open pushes nothing: no claim again over it
         rows = [a for a in addrs if b['final'] and (a in b['running'] or a in b['queue']) and a not in b['released']]
         if rows:
             with LOCK:   # one still queued (a restart puts running rows back) is never started
@@ -995,7 +1057,8 @@ def tick(ag):
                  'Its matches from this batch, if any, go in its PR.' % (ag.name.capitalize(), b['num'], len(left), ag.name.capitalize()),
                  'other: not started'))
     with LOCK:
-        ready = b and not b['queue'] and sum(ag.busy[k] == 0 for k in ag.keys) >= min(3, len(ag.keys))
+        # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
+        ready = b and not b['queue'] and 2 * sum(ag.jobs - ag.busy[k] for k in ag.keys) >= len(ag.keys) * ag.jobs
     if ready:
         finalize(ag, b)
     for x in ag.batches:   # a tail row that missed is released now: an unreleased miss makes nextbatch refuse the next claim
@@ -1026,6 +1089,29 @@ def selftest():
     assert describe('// 0x82000000: a | b.\nint x;') == 'a / b'
     assert check_counts('running all 3\n82000000 f /O2: 1/2 equal, mine 2, theirs 2, same order 50% -> NOT EXACT\n'
                         '2 of 3 EXACT; not exact: 82000000') == (2, 3) and check_counts('') == (0, 0)
+    # a full check of main starts at most once an hour (PRs use the newest one that passed meanwhile)
+    keep_T = T
+    globals()['T'] = tempfile.mkdtemp()
+    try:
+        assert check_due()
+        open(T + '/fleet-check.last', 'w').close()
+        assert not check_due()
+        os.utime(T + '/fleet-check.last', (time.time() - CHECK_EVERY - 1,) * 2)
+        assert check_due()
+    finally:
+        globals()['T'] = keep_T
+    # a full check's checkout leaves no tracked file stale (12-13: matches.csv stayed old while compiles held it open)
+    keep_WT, r = WT, tempfile.mkdtemp()
+    g2 = lambda *a: subprocess.run(['git', '-C', r, *a], capture_output=True, check=True, text=True).stdout
+    g2('init', '-q'); g2('config', 'user.email', 't@t'); g2('config', 'user.name', 't')
+    open(r + '/matches.csv', 'w').write('a\n'); g2('add', '.'); g2('commit', '-qm', 'a'); one = g2('rev-parse', 'HEAD').strip()
+    open(r + '/matches.csv', 'w').write('a\nb\n'); g2('commit', '-qam', 'b'); two = g2('rev-parse', 'HEAD').strip()
+    g2('checkout', '-q', '--detach', one); open(r + '/matches.csv', 'w').write('stale\n')
+    globals()['WT'] = r
+    try:
+        assert fresh_checkout(two) and open(r + '/matches.csv').read() == 'a\nb\n'
+    finally:
+        globals()['WT'] = keep_WT
     config.ME[:] = ['tester']
     mk = lambda agent, model, port=None: dict(agent=agent, model=model, port=port, litellm={'x': 'bedrock/y'} if port else None)
     keep_ws, keep_settings = dict(harness.BACKENDS), dict(SETTINGS)
@@ -1153,6 +1239,15 @@ def selftest():
         config.load = lambda *x: {'agents': [{'name': 'muse'}]}
         tick(ag)
         assert not past_stop(ag) and calls[-1] == ('claim',)
+        # a batch closes once its queue is empty and half of all slots are free (2 keys x 3 jobs: 3 of 6), no key idle needed
+        ag.batches = [dict(num=5, issue='105', rows=[], queue=[], running={'C': 'muse', 'D': 'muse', 'E': 'muse2', 'F': 'muse2'},
+                           results={}, final=False, settled=False, pr=None, released=[])]
+        ag.busy.update(muse=2, muse2=2); calls.clear()
+        tick(ag)
+        assert ('finalize',) not in calls   # 2 of 6 free
+        ag.busy['muse2'] = 1
+        tick(ag)
+        assert ('finalize',) in calls
         # a final batch settles once every row still running was already handed back: its late matches need not wait
         globals().update(settle=lambda ag_, x: calls.append(('settle', x['num'])))
         mk_b = lambda run, rel: dict(num=18, issue='105', rows=[], queue=[], running=run, final=True, settled=False, pr=534,
@@ -1175,6 +1270,47 @@ def selftest():
     finally:
         config.load, f1, f2, f3, f4 = kept
         globals().update(release=f1, finalize=f2, claim=f3, save=f4, settle=keep_settle, push_late=keep_push)
+    # a PR opened while rows still run is a draft (merged, it would leave them held in no open PR and nextbatch would
+    # refuse the next claim); it is marked ready once they are done
+    ran, keep = [], (sh, release, save)
+    globals().update(sh=lambda cmd, **k: ran.append(cmd[:3]) or '', release=lambda *a, **k: None, save=lambda: None)
+    try:
+        settle(Agent('muse=muse:200:3'), dict(num=7, issue='105', rows=[], queue=[], running={}, results={}, final=True,
+                                              settled=False, pr=900, draft=True, released=[], pushed=[]))
+        assert ['gh', 'pr', 'ready'] in ran
+    finally:
+        globals().update(sh=keep[0], release=keep[1], save=keep[2])
+    # nextbatch refuses over a tail row that finished between the tick's releases and the claim's read: a miss is
+    # released and a match pushed now, so the fleet claims again at once instead of waiting 10 minutes; once only
+    rel, keep = [], (release, save, push_late)
+    def fake_push(ag, b):
+        b['pushed'] += [r['addr'] for r in late(b)]
+    globals().update(release=lambda ag, b, m, why=None: rel.append(([r['addr'] for r in m], why)) or b['released'].extend(r['addr'] for r in m),
+                     save=lambda: None, push_late=fake_push)
+    try:
+        ag = Agent('muse=muse:200:3')
+        ag.batches = [dict(num=7, final=True, pr=900, queue=[], running={'R': 'muse'}, released=[], pushed=[],
+                           results={'M': dict(addr='M', exact=False), 'X': dict(addr='X', exact=True)})]
+        assert drop_tail(ag, ['M', 'X']) and rel == [(['M'], None)] and ag.batches[0]['pushed'] == ['X']
+        assert not drop_tail(ag, ['M', 'X'])   # the second refusal over them waits as before
+    finally:
+        globals().update(release=keep[0], save=keep[1], push_late=keep[2])
+    # state/<agent>-hand-back, written by hand, hands the current batch's unfinished rows back at the next start, its
+    # text the reason; the file goes, so the next start keeps its batch
+    rel, keep = [], (release, save, T)
+    globals().update(release=lambda ag, b, m, why=None: rel.append(([r['addr'] for r in m], why)) or b['released'].extend(r['addr'] for r in m),
+                     save=lambda: None, T=tempfile.mkdtemp())
+    try:
+        ag = Agent('muse=muse:200:3')
+        ag.batches = [dict(num=68, final=False, queue=['A', 'B'], running={}, released=[], results={'C': dict(addr='C', exact=True)})]
+        hand_back(ag)
+        assert not rel   # no file: nothing
+        open(T + '/muse-hand-back', 'w').write('rows not worth running\n')
+        hand_back(ag)
+        assert rel[0][0] == ['A', 'B'] and 'rows not worth running' in rel[0][1][0] and ag.batches[0]['queue'] == []
+        assert not os.path.exists(T + '/muse-hand-back') and ag.batches[0]['results'] == {'C': dict(addr='C', exact=True)}
+    finally:
+        globals().update(release=keep[0], save=keep[1], T=keep[2])
     # a restart puts running rows back in the queue, but not ones already handed back
     keep_load = (STATE, shared_checks, AGENTS)
     tmp = os.path.join(tempfile.mkdtemp(), 's.json')
@@ -1213,8 +1349,10 @@ def selftest():
     ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
     exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
     ns['local_csv'] = lambda path: index
+    # rows functions.csv doesn't list (82000114, 82FFFFF0) go after every listed one: 12-13 they were mostly rows other
+    # agents gave up on (cause-not-found) and Muse matched 3% of them, against 25-30% of its own retries
     assert ns['again']({'82000108', '8200010C', '82000104', '82000114', '82FFFFF0'}) == \
-        ['8200010C', '82000104', '82000114', '82FFFFF0', '82000108']   # 82FFFFF0: released by hand, no fleet record
+        ['8200010C', '82000104', '82000108', '82000114', '82FFFFF0']   # 82FFFFF0: released by hand, no fleet record
     # rows named in state/<agent>-first.txt go before every other row past the table (one claim, then the file goes)
     src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), rank, first=['82000108', '8200010C'])
     assert capped and 'cpp_pick(todo + _FIRST + cpp_more(' in src and "_FIRST = ['82000108', '8200010C']" in src
@@ -1296,6 +1434,8 @@ def main():
     AGENTS.extend(Agent(s) for s in a.fleet)
     STATE = '%s/fleet-state-%s.json' % (T, '-'.join(g.name for g in AGENTS))
     load()
+    for ag in AGENTS:
+        hand_back(ag)
     for i in harness.BACKENDS.values():   # a helper of one of these agents waits for its first miss
         if any(i.get('helps') == g.name for g in AGENTS):
             ACTIVITY[i['agent']] = ['waiting for a row %s misses' % i['helps'].capitalize(), time.time()]

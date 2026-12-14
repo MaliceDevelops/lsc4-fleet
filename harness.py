@@ -328,7 +328,7 @@ def rank(out):
     return min(0.999999, 0.999 * (a / at if at else eq / tot) + 0.001 * eq / tot)
 
 
-def feedback(out):
+def feedback(out, packet_text='', repeated=False):
     summ = [l for l in out.splitlines() if SUMMARY.search(l)]
     if not summ:  # compile error: cl's own messages
         return 'It did not compile:\n' + '\n'.join(out.strip().splitlines()[-25:])
@@ -339,9 +339,10 @@ def feedback(out):
     marks = hf.positional(rows)
     extra = []
     if not exact and marks and eq >= .7 * total and summary[3] == summary[4]:
-        tag, hint = hf.symptom(rows, marks)
+        pcs = set(re.findall(r'^([0-9A-F]{8}) loads ', packet_text, re.M))
+        tag, hint = hf.symptom(rows, marks, pcs, ', direct callee) ---' in packet_text)
         if tag:
-            extra.append(tag + '. Try: ' + hint)
+            extra.append(tag + ('. Try: ' + hint if hint and not repeated else ''))
         # Include positional pairs that alignment turns into insert/delete operations.
         pairs = ['+0x%X %s | %s' % (k, u, v) for k, u, v in marks[:8]
                  if not any(('+0x%X:' % k) in l and u in l and v in l for l in diff)]
@@ -403,6 +404,13 @@ def work_row(args, guide, matched, row):
     band, arm = hf.experiment(addr, size, initial, trial)
     log_event(args, 'start', addr, n, best=best, out=best[4])
     rnd, total, resets, eligible = 0, 0, 0, False
+    # Optional A/B. Set the marker in the deployed copy only when starting a trial.
+    flat_trial = (129 <= size <= 256 and start > 0 and os.path.isfile(os.path.join(TOOLS, 'flat-ab.enabled')))
+    flat_arm = flat_trial and hf.compact_arm(addr, 'flat-' + band)
+    flat_stopped = False
+    compact_trial = not flat_trial and os.path.isfile(os.path.join(TOOLS, 'compact-ab.enabled'))
+    compact = compact_trial and hf.compact_arm(addr, band)
+    replies, pass_replies = 0, []
     if not score(best[4])[2]:
         first = packet(args.wt, n, addr, size, hint, matched)
     for pass_no in range(args.passes):
@@ -412,14 +420,17 @@ def work_row(args, guide, matched, row):
         eligible |= poor
         reset = poor and arm == 'adaptive'
         resets += int(reset)
-        prompt = first + hf.history_note(seen)
+        pass_start = best[0]
+        packet_text = hf.compact_retry(first) if compact and pass_no else first
+        prompt = packet_text + hf.history_note(seen)
         if reset:
             prompt += '\nReconstruct from the game listing first. Your earlier best is retained for comparison.'
         else:
-            prompt += seed_note(best)
+            prompt += seed_note(best, packet_text)
         msgs = [{'role': 'system', 'content': RULES + guide}, {'role': 'user', 'content': prompt}]
         runs, empty, hist, extra, rnd = 0, 0, [], 0, 0
-        seen.update(hist=hist, pass_no=pass_no+1, previous=None if reset else best[1], pivots=0)
+        seen.update(hist=hist, pass_no=pass_no+1, previous=None if reset else best[1], pivots=0,
+                    packet=packet_text, compact=bool(compact and pass_no), reset=reset)
         while True:
             rnd += 1
             if rnd > args.rounds or runs >= limit:
@@ -437,26 +448,42 @@ def work_row(args, guide, matched, row):
             if extra:
                 msgs[-1]['content'] += ' Extension %d/%d.' % (extra, EXTRA)
             if pivot:
+                # reserve() chose the retained best. A bad last candidate can be dozens of words away.
+                if seen.get('last_output') != best[4] and best[1]:
+                    eq, tot, _ = score(best[4])
+                    if not any(best[1].strip() in m['content'] for m in msgs):
+                        msgs[-1]['content'] += seed_note(best, packet_text)
+                    msgs[-1]['content'] += '\nReturn to the %d/%d best (%s) for this edit.' % (eq, tot, best[3])
                 msgs[-1]['content'] += '\n' + pivot
             best, exact, used, blank = one_round(args, d, addr, msgs, usage, best, rnd, left, seen)
             runs += used
             empty = empty + 1 if blank else 0
             if exact or empty >= 2:
                 break
+            # Opt-in trial only. Preserve any improvement and keep all of pass one.
+            if flat_arm and pass_no == 1 and rnd == 6 and best[0] <= pass_start and args.rounds > rnd and runs < limit:
+                flat_stopped = True
+                break
             if reset and rnd == 1:
-                msgs[-1]['content'] += seed_note(best)
+                msgs[-1]['content'] += seed_note(best, packet_text)
         total += runs
+        replies += rnd
+        pass_replies.append(rnd)
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(msgs, f, indent=1)
     eq, tot, exact = score(best[4])
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=rnd, runs=total, sym=best[2],
              flags=best[3], src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3),
+             replies=replies, pass_replies=pass_replies, compact_trial=compact_trial, compact=compact,
+             flat_trial=flat_trial, flat_arm=flat_arm, flat_stopped=flat_stopped,
              seed_probes=probes, seed_band=band, seed_arm=arm, seed_resets=resets,
              seed_trial=trial, seed_eligible=eligible, start_aligned=round(initial, 4),
              cached=seen.get('cached', 0), repeated=sum(v-1 for v in seen.get('lst', {}).values()),
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
     log_event(args, 'done', addr, n, rnd, best[4], best, usage, best[3] or '',
-              **{k: r[k] for k in ('runs', 'seed_probes', 'seed_band', 'seed_arm', 'seed_resets',
+              **{k: r[k] for k in ('runs', 'replies', 'pass_replies', 'compact_trial', 'compact',
+                                    'flat_trial', 'flat_arm', 'flat_stopped',
+                                    'seed_probes', 'seed_band', 'seed_arm', 'seed_resets',
                                     'seed_trial', 'seed_eligible', 'start_aligned', 'cached', 'repeated')})
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
@@ -527,7 +554,7 @@ def seed(args, addr, seen=None):
     return best
 
 
-def seed_note(best):
+def seed_note(best, packet_text=''):
     if best[1] is None:
         return ''
     m = SUMMARY.search(best[4])
@@ -535,7 +562,7 @@ def seed_note(best):
                 else 'Use the listing to check the structure. Replace the approach if needed.')
     return ('\n\nEarlier best: %s. %s\n'
             '```cpp\n%s\n```\nsymbol: %s\nflags: %s\nIts compare output:\n%s'
-            % (m.group(0) if m else '', strategy, best[1], best[2], best[3], feedback(best[4])))
+            % (m.group(0) if m else '', strategy, best[1], best[2], best[3], feedback(best[4], packet_text)))
 
 
 def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
@@ -543,6 +570,9 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
     seen: the row's files already compiled ('src': key -> out) and how often each listing came out ('lst')."""
     seen = {} if seen is None else seen
     files = seen.setdefault('src', {})
+    before_tokens = usage[0]
+    prompt = msgs[-1]['content'] if msgs else ''
+    key, times = '', 0
     reply = ask(args.worker, msgs, usage)
     msgs.append({'role': 'assistant', 'content': reply})
     src, sym, flags = parse_reply(reply)
@@ -591,19 +621,24 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
         what = 'compile' if used else 'repeat'
         seen['consecutive_repeats'] = 0 if used else seen.get('consecutive_repeats', 0) + 1
         exact = score(out)[2]
-        note = feedback(out)
+        key = hf.fingerprint([l for l in out.splitlines() if ROW.match(l)])
+        times = seen.get('lst', {}).get(key, 0)
+        note = feedback(out, seen.get('packet', ''), repeated=times >= 3)
         if not used:
             note = 'This is the exact file you sent before or a seed. Reused the result without compiling.\n' + note
         if flags != choices[0]:
             note = 'Better result with %s:\n' % flags + note
-        key = hf.fingerprint([l for l in out.splitlines() if ROW.match(l)])
-        times = seen.get('lst', {}).get(key, 0)
         if key and times >= 3 and not exact:
             note += ('\nYour code has now compiled to exactly this listing %d times. '
                      'Change the source representation, not just the line order.' % times)
             if times == 3 and used:
                 note += hf.history_note(seen, key)
-    log_event(args, what, addr, rnd=rnd, out=out, best=best, usage=usage, flags=flags if used else '')
+    seen['last_output'] = out
+    log_event(args, what, addr, rnd=rnd, out=out, best=best, usage=usage, flags=flags if out else '',
+              pass_no=seen.get('pass_no', 1), input_tokens=usage[0]-before_tokens,
+              listing_id=key, listing_count=times, builds=used, compact=seen.get('compact', False),
+              reset=seen.get('reset', False), had_warning='exactly this listing' in prompt,
+              had_hint='. Try: ' in prompt, had_pivot='Flat near match.' in prompt)
     if not exact:
         msgs.append({'role': 'user', 'content': 'Round %d: %s\nSend the whole corrected file.' % (rnd, note)})
     return best, exact, used, not reply.strip()

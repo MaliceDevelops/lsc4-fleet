@@ -68,7 +68,7 @@ def context(code, pos, reg, as_input=False):
     return ', '.join(parts)
 
 
-def symptom(rows, marks):
+def symptom(rows, marks, literal_pcs=(), has_callee=False):
     """Describe the first connected group rather than treating its uses as separate edits."""
     if not marks:
         return '', ''
@@ -81,7 +81,10 @@ def symptom(rows, marks):
         pairs = [(r, s) for r, s in zip(x, y) if r != s]
         r, s = pairs[0]
         reverse = len(pairs) == 2 and pairs[1] == (s, r) and regs(a)[0] == regs(b)[0]
-        exchanged = any(s in REG.findall(u) and r in REG.findall(v) for _, u, v in marks[1:])
+        # A later use of the other register isn't proof of a second displaced definition.
+        exchanged = (regs(a)[0] == r and regs(b)[0] == s and
+                     any(regs(u)[0] == s and regs(v)[0] == r and REG.sub('_', u) == REG.sub('_', v)
+                         for _, u, v in marks[1:]))
         tag = 'reversed inputs' if reverse else 'exchanged temporaries' if exchanged else 'register choice'
         mine, game = zip(*(tuple(x.strip() for x in l[13:].partition(' | ')[::2]) for l in rows))
         refs = ['yours ' + context(mine, i, r, reverse), 'game ' + context(game, i, s, reverse)]
@@ -95,7 +98,8 @@ def symptom(rows, marks):
         elif reverse:
             hint = 'Name one input at its producer, keeping the other inline.'
         elif op in ('mr', 'fmr'):
-            hint = 'Check the matched callee for a live argument even without a move.'
+            hint = ('Compare the shown callee signature with the call. Correct any missing or extra argument.'
+                    if has_callee else 'Trace the saved argument across calls and check which values must stay live.')
         else:
             hint = 'Change the declaration order of just these temporaries, keeping their uses intact.'
         return '%s %s/%s at %s: %s' % (tag, r, s, ','.join(group[:8]), ' | '.join(refs)), hint
@@ -104,10 +108,15 @@ def symptom(rows, marks):
     if moved is not None or ('lfs' in ops and ('lbz' in ops or 'addi' in ops)):
         tag = ('Moved instruction, yours +0x%X | game +0x%X' % (off, moved)
                if moved is not None else 'Load order at +0x%X' % off)
-        if 'lfs' in ops:
-            return tag, 'For a constant load, try replacing just that read with its verified image literal.'
+        for offset, _, game_op in marks[:6]:
+            if game_op.startswith(('lfs ', 'lfd ')) and rows[offset//4][3:11].upper() in literal_pcs:
+                return tag, 'Try the verified literal for the image load at +0x%X only.' % offset
         if 'li' in ops and any('li r5,' in u for _, u, _ in marks):
             return tag, 'For a fixed-size copy, try assignment of a struct with a byte array.'
+        if a.startswith(('stw ', 'stfs ', 'stb ', 'sth ')) and b.startswith(('stw ', 'stfs ', 'stb ', 'sth ')):
+            return tag, 'Check the order of the two field assignments and preserve the other stores.'
+        if not any(s.startswith(('lis ', 'addi ', 'add ')) for _, u, v in marks[:2] for s in (u, v)):
+            return tag, ''
         return tag, 'Name the address before its first use. Keep unrelated stores in place.'
     return '', ''
 
@@ -122,10 +131,14 @@ def edit(before, after):
         return 'first source'
     if before.strip() == after.strip():
         return 'same source'
-    diff = difflib.unified_diff(before.splitlines(), after.splitlines(), n=0)
+    # One-line comments and indentation churn hide the substantive change in a two-line summary.
+    def code(src):
+        return [line.strip() for line in src.splitlines()
+                if line.strip() and not line.lstrip().startswith('//')]
+    diff = difflib.unified_diff(code(before), code(after), n=0)
     parts = [l[:1] + l[1:].strip()[:54] for l in diff
              if l.startswith(('+', '-')) and not l.startswith(('+++', '---')) and l[1:].strip()]
-    return ' '.join(parts[:2]) or 'whitespace'
+    return ' '.join(parts[:2]) or 'format or comments'
 
 
 def remember(seen, rows, previous, src, flags, where):
@@ -146,6 +159,21 @@ def history_note(seen, only=None):
     lines = [entry + (' (same listing x%d)' % seen['lst'][key] if seen['lst'][key] > 1 else '')
              for key, entry in seen['history'] if only is None or key == only]
     return '\nPrevious edits, listing IDs and unresolved offsets. Avoid repeating these:\n' + '\n'.join(lines)
+
+
+def compact_arm(addr, band):
+    return hashlib.sha256(('muse-compact-v1:' + band + ':' + addr).encode()).digest()[0] < 128
+
+
+def compact_retry(packet):
+    """For the second conversation keep the actual callee and shared-call examples."""
+    header, sep, rest = packet.partition('\nMatched examples:')
+    examples, tail, instructions = rest.rpartition('\nName the function ')
+    if not sep or not tail:
+        return packet
+    blocks = re.split(r'(?=\n--- src/[0-9A-F]{8}\.cpp )', examples)
+    keep = ''.join(b for b in blocks if re.search(r', (direct callee|shared call)\) ---', b.split('\n', 2)[1] if '\n' in b else ''))
+    return header + (sep + keep if keep else '') + tail + instructions
 
 
 def experiment(addr, size, share, enabled):
