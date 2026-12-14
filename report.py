@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves thi
 import config  # noqa: E402
 
 URL = os.environ.get('LSC4_SIGNIN') or 'https://lsc4-signin.billy-60b.workers.dev'
-KEEP = ('me', 'at', 'err', 'now', 'agents', 'fleet', 'usage', 'prs', 'alerts', 'near', 'mycpp', 'setup')
+KEEP = ('me', 'at', 'err', 'now', 'agents', 'fleet', 'usage', 'prs', 'alerts', 'near', 'mycpp', 'sizes', 'setup')   # sizes: the By size table
 MAX = 65536   # the mailbox's cap
 DROP = {'cwd'}   # a Codex thread's working folder
 PATH = config.PATH   # to the end: a path may hold spaces
@@ -763,10 +763,10 @@ def selftest():
                                'see file:/tmp/x', 'https://a.b/file:/x', 'ok: 3/4 equal')] == \
         ['error:[path]', 'at a[path]', 'open [path]', '[path]', 'see [path]', 'https://a.b/[path]', 'ok: 3/4 equal']
     st = {'me': 'x', 'alerts': [{'id': 1, 'kind': 'merged', 'title': 'ran C:\\a\\b'}], 'near': [['82000000', .9, '9/10', 'w', '3']],
-          'mycpp': {'fns': 1, 'bytes': 2}, 'prs': {'cpp': {'prs': [{'state': 'MERGED', 'mergedAt': str(i)} for i in range(30)]}}, 'at': {'x': 1}, 'now': 5}
+          'mycpp': {'fns': 1, 'bytes': 2}, 'sizes': [{'label': 'up to 32 B', 'total': 3, 'held': {'open': 2}}], 'prs': {'cpp': {'prs': [{'state': 'MERGED', 'mergedAt': str(i)} for i in range(30)]}}, 'at': {'x': 1}, 'now': 5}
     body, dg = payload(json.loads(json.dumps(st)))
     got = json.loads(body)
-    assert got['near'] == st['near'] and got['mycpp'] == st['mycpp'] and got['alerts'][0]['title'] == 'ran [path]', got
+    assert got['near'] == st['near'] and got['mycpp'] == st['mycpp'] and got['sizes'] == st['sizes'] and got['alerts'][0]['title'] == 'ran [path]', got
     assert len(got['prs']['cpp']['prs']) == 14 and 'feed' not in got, got
     assert payload(dict(json.loads(json.dumps(st)), at={'x': 2}, now=9))[1] == dg != payload(dict(json.loads(json.dumps(st)), me='y'))[1]
     row = lambda: {'addr': '82000000', 'compiles': [[i, 0, 9, 'compile', 0] for i in range(16)]}
