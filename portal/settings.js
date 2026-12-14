@@ -269,7 +269,9 @@ function drawLive(o) {
   // the setup card shows whichever of Check setup / Set up repos ran last
   const k = o.jobs.setup && (!o.jobs.check || o.jobs.setup.started > o.jobs.check.started) ? 'setup' : 'check', j = o.jobs[k];
   if (j) {
-    $('#check').innerHTML = j.log.map(lines).join('') + (j.running ? '<div class="ck log"><span class="doing">working…</span></div>' : '');
+    const now = j.log.findLast(l => l.startsWith('… '));   // "… <item>": the check started on it (the rest are done)
+    $('#check').innerHTML = j.log.filter(l => !l.startsWith('… ')).map(lines).join('') +
+      (j.running ? `<div class="ck log"><span class="doing">${now ? `checking ${esc(now.slice(2))}…` : 'working…'}</span></div>` : '');
     const bad = j.log.filter(l => /^NO |^error/.test(l)).length, good = j.log.filter(l => /^ok /.test(l)).length;
     $('#check-sum').className = 'tag ' + (j.running ? 'OPEN' : bad ? 'CLOSED' : 'MERGED');
     $('#check-sum').textContent = j.running ? 'checking' : bad ? `${bad} to fix` : k === 'check' ? `all ${good} pass` : 'repos ready';

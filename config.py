@@ -439,7 +439,23 @@ def compile_env(s=None):
     XDK doesn't ship, xbcrash.h for <xboxdbg.h>, would read a src/ file no check saw), and PATH safe_path."""
     s, c = s or load(), pins()['cl']
     return dict(os.environ, XBOX_CL=c + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'), INCLUDE=c + '/include/xbox',
-                PATH=safe_path())
+                PATH=safe_path(), **dict.fromkeys(('TMP', 'TEMP'), cl_tmp()))
+
+
+def cl_tmp():
+    """A temp folder of its own for one match.py run's compiles: cl 14.00 names its intermediate files _CL_<8 hex> in TMP,
+    so compiles at once in one TMP (the fleet's workers, the setup check) share that folder with each other and with
+    whatever else this account runs: the likely cause of a C1083 "Cannot open compiler intermediate file ...\_CL_...:
+    Permission denied" seen in a setup check. Folders from runs over a day old are taken away here."""
+    top = os.path.dirname(RUN) + '/cltmp'   # state/cltmp (the self-tests' own folder in them)
+    os.makedirs(top, exist_ok=True)
+    for e in os.scandir(top):
+        try:
+            if time.time() - e.stat().st_mtime > 86400:
+                shutil.rmtree(e.path, onexc=force)
+        except OSError:
+            pass
+    return tempfile.mkdtemp(dir=top).replace('\\', '/')
 
 
 # ---- the programs it runs: by full path, each checked against its hash as you OK'd it, before every run ------------
@@ -1316,20 +1332,25 @@ def is_image(p):
     return False
 
 
-def check():
-    """The setup checklist the settings page shows: [(item, ok, detail)]."""
+def check(on=None):
+    """The setup checklist the settings page shows: [(item, ok, detail)]. on(row), if given, gets each row as it's decided,
+    and (item, None, '') as each slow one starts, so the page can show what it's checking."""
     s, out = load(), []
-    add = lambda item, ok, good='', fix=None: out.append((item, bool(ok), good if ok or fix is None else fix))
+    now = lambda item: on and on((item, None, ''))
+    add = lambda item, ok, good='', fix=None: (out.append((item, bool(ok), good if ok or fix is None else fix)), on and on(out[-1]))
+    now('Python packages')
     try:
         import capstone  # noqa: F401
         add('Python packages', True, sys.version.split()[0])
     except ImportError:
         add('Python packages', False, '', 'run start.cmd again (it installs requirements.txt)')
     add('git', find('git'), '', 'install Git for Windows')
+    now('GitHub sign-in (gh)')
     try:
         add('GitHub sign-in (gh)', True, me())
     except Exception as e:
         add('GitHub sign-in (gh)', False, '', str(e) if find('gh') else 'install the GitHub CLI, then gh auth login')
+    now('Fleet clones (state/cpp, state/rust)')
     try:
         ok, fix = all(os.path.exists(d + '/.git') and 'gh auth' in subprocess.run([exe('git'), 'config', '--get-all', 'credential.helper'],
                       cwd=d, capture_output=True, text=True, creationflags=NOWIN).stdout for d in (WT, RN)), 'press "Set up repos"'
@@ -1347,6 +1368,7 @@ def check():
     img = s['image']
     ok = bool(img) and is_image(img)
     add('Game image (TU8 image.bin)', ok, img, 'set the image.bin you built (Rust repo JOIN.md, "Build the TU8 image")')
+    now('Test compile')
     if tc := test_compile(s, out[3][1] and out[4][1] and out[5][1]):
         add('Test compile', *tc)
     ws = workers(s)
@@ -1620,6 +1642,8 @@ def selftest_r11():
     assert b'level="asInvoker"' in open(c + '/bin/win32/cl.exe.manifest', 'rb').read() and b'\r\n </trustInfo>\r\n</assembly>' in open(c + '/bin/win32/cl.exe.manifest', 'rb').read()
     ce = compile_env(s)
     assert (ce['XBOX_CL'], ce['INCLUDE'], ce['PATH']) == (c + '/bin/win32/cl.exe', c + '/include/xbox', safe_path())
+    ce2 = compile_env(s)   # each run's compiles get a temp folder of their own, in state/cltmp
+    assert ce['TMP'] == ce['TEMP'] != ce2['TMP'] and os.path.isdir(ce2['TMP']) and os.path.dirname(ce2['TMP']) == os.path.dirname(RUN) + '/cltmp'
     kpath, called = os.environ['PATH'], []   # match.py and nextbatch.py get the safe PATH whatever this process has; git and gh are checked first
     try:
         os.environ['PATH'], exe = 'C:\\elsewhere', lambda n: called.append(n)

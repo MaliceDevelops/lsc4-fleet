@@ -1103,7 +1103,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json(settings_view())
             if path == '/api/job':
                 kind, agent = body.get('kind'), body.get('agent', '')
-                fn = {'check': lambda say: [say('%s %s  %s' % ('ok' if ok else 'NO', item, d)) for item, ok, d in config.check()],
+                fn = {'check': lambda say: config.check(lambda r: say('\u2026 ' + r[0] if r[1] is None else '%s %s  %s' % ('ok' if r[1] else 'NO', *r))),
                       'setup': config.setup_repos,
                       'test': lambda say: test_agent(agent, say),
                       'dryrun': lambda say: dry_run(agent, say)}.get(kind)
