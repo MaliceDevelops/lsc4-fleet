@@ -513,10 +513,13 @@ def codex_quota(home):
 
 
 def codex_windows(rl):
-    w = {x.get('windowDurationMins'): x for x in (rl.get('primary'), rl.get('secondary')) if x}
+    """Codex's limits as quota gives them: a window of up to a day is the short one, a longer one the week's, and one that
+    doesn't say its length counts as both. The fuller one counts when two are of a kind."""
+    w = [x for x in (rl.get('primary'), rl.get('secondary')) if x]
     if not w:
         raise RuntimeError('codex app-server: no limits in its answer')
-    five, week = w.get(300) or {}, w.get(10080) or {}
+    used = lambda x: x.get('usedPercent') or 0
+    five, week = (max([x for x in w if not x.get('windowDurationMins') or (x['windowDurationMins'] <= 1440) == day], key=used, default={}) for day in (True, False))
     return dict(five=100 - (five.get('usedPercent') or 0), week=100 - (week.get('usedPercent') or 0), resets=five.get('resetsAt') or 0,
                 week_resets=week.get('resetsAt') or 0)
 
@@ -1831,6 +1834,8 @@ def selftest_lockdown():
         except RuntimeError as e:
             assert x in str(e)
     assert codex_windows({'primary': {'usedPercent': 87, 'windowDurationMins': 300, 'resetsAt': 9}, 'secondary': None}) == dict(five=13, week=100, resets=9, week_resets=0)
+    for mins, want in ((43200, (100, 5)), (None, (5, 5)), (60, (5, 100))):
+        assert tuple(codex_windows({'primary': {'usedPercent': 95, 'windowDurationMins': mins}})[k] for k in ('five', 'week')) == want, mins
     assert 'model_reasoning_effort="xhigh"' in cli_cmd({'connect': 'codex-cli', 'api_model': '', 'effort': 'max'}, 'W', 'H')[0] and not any(
         'effort' in x for x in cli_cmd({'connect': 'codex-cli', 'api_model': ''}, 'W', 'H')[0])
     for c in ('opencode-cli', 'claude-cli', 'codex-cli', 'agy-cli'):   # the review's case: a model that starts with '-' stays a value

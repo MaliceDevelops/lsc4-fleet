@@ -2082,6 +2082,19 @@ def selftest_lock():
             'ICACLS "%s\\%s" /setowner *S-1-5-32-544 /T /Q',
             'ICACLS "%s\\%s" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /Q')]
         assert [l.strip() for l in r.stdout.splitlines() if l.startswith('ICACLS')] == want, r.stdout
+        # run again: a folder that's an admin's already (here: yours) stays, with what's in it; one somebody else may change doesn't
+        open(pd + '/OpenAI/Codex/requirements.toml', 'w').write('y\n')
+        me = subprocess.run([WINDIR + '\\System32\\whoami.exe', '/user', '/fo', 'csv', '/nh'], capture_output=True, text=True, creationflags=NOWIN).stdout.strip().split('"')[-2]
+        dry = open(pd + '/dry.cmd', 'rb').read()
+        assert dry.count(b"$ok = 'S-1-5-32-544',") == 1
+        open(pd + '/dry.cmd', 'wb').write(dry.replace(b"$ok = 'S-1-5-32-544',", b"$ok = '%s', 'S-1-5-32-544'," % me.encode()))
+        subprocess.run([WINDIR + '\\System32\\icacls.exe', pd + '\\opencode', '/grant', '*S-1-5-32-545:(OI)(CI)M', '/Q'], capture_output=True, creationflags=NOWIN)
+        for f in ('OpenAI', 'Antigravity'):   # (a temp folder may let other accounts in: CodexSandboxUsers)
+            subprocess.run([WINDIR + '\\System32\\icacls.exe', pd + '\\' + f, '/inheritance:r', '/grant', '*%s:(OI)(CI)F' % me, '/Q'], capture_output=True, creationflags=NOWIN)
+        r = run(pd + '\\dry.cmd')
+        assert r.returncode == 0 and r.stdout.count('left as it is') == 2, r.stdout + r.stderr
+        assert open(pd + '/OpenAI/Codex/requirements.toml').read() == 'y\n' and len([n for n in os.listdir(pd) if n.startswith('opencode.old-')]) == 1 == len([
+            n for n in os.listdir(pd) if n.startswith('OpenAI.old-')]), os.listdir(pd)
     finally:
         shutil.rmtree(pd, ignore_errors=True)
 

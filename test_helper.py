@@ -213,11 +213,45 @@ class Line(unittest.TestCase):
         b = t.ag.batches[0]
         for pr, after in ((5, helper.WAIT), (None, helper.ALONE)):
             b.update(pr=pr, results={})
+            b.pop('alone', None)
             helper.wait_for(t.ag, b, miss('A'))
+            helper.sweep(t.ag)
             t.now += after - 5
             t.assertEqual(helper.sweep(t.ag), 0)
             t.now += 10
             t.assertEqual((helper.sweep(t.ag), b['line'], b['running'], b['results']['A']['score']), (1, {}, {}, '7/9'))
+
+    def test_alone(t):
+        """A batch with no match and no PR left with only rows in line: counted from then, they go first, and no
+        conversation holds the agent longer."""
+        b = t.ag.batches[0]
+        b.update(pr=None, running={'B': 'muse'})
+        t.ag.batches.append(dict(t.batch('Z'), running={'Z': 'muse'}, line={}))   # another batch still runs
+        helper.wait_for(t.ag, b, miss('A'))
+        t.now += 840
+        t.assertEqual((helper.sweep(t.ag), helper.pick(t.ag, 'big')), (0, []))
+        b['running'].pop('B')   # B missed too, by far
+        t.assertEqual(helper.sweep(t.ag), 0)
+        (_, _, x, _), = helper.pick(t.ag, 'big')
+        t.now += helper.ALONE - 5
+        t.assertEqual(helper.sweep(t.ag), 0)
+        t.now += 10
+        t.assertEqual((helper.sweep(t.ag), b['running'], b['line'], list(b['results'])), (1, {}, {}, ['A']))
+        helper.deliver(t.ag, x, miss('A', '9/9', exact=True))   # too late: the row is out
+        t.assertFalse(b['results']['A']['exact'])
+
+    def test_quota_never_read(t):
+        def broken(i):
+            raise OSError('not signed in')
+        b, harness.quota = t.ag.batches[0], broken
+        b['running']['Z'] = 'muse'
+        helper.wait_for(t.ag, b, miss('A'))
+        t0 = t.now
+        while b['line']:
+            helper.look(t.ag, 'big')
+            t.now += 60
+        t.assertLess(t.now - t0, 5400)
+        t.assertFalse(helper.wait_for(t.ag, b, miss('B')))   # nor does a new one wait for it
 
     def test_hung_conversation(t):
         b = t.ag.batches[0]
@@ -364,6 +398,7 @@ class Talk(unittest.TestCase):
         t.assertIn('Matched, drop them: %s' % a, sent[1][-1]['content'])
         t.assertIn('is a file you sent before', sent[2][-1]['content'])
         t.assertEqual([m['role'] for m in sent[-1]], ['system'] + ['user', 'assistant'] * 4 + ['user'])
+        t.assertEqual([open(d + '/big/harness/%s.cpp' % x).read() for x in (a, b)], ['int f() { return 9; }\n', 'int f() { return 8; }\n'])   # for harness.seed
         t.assertEqual(len(json.load(open(d + '/big/harness/%s.json' % b, encoding='utf-8'))), 10)
 
 

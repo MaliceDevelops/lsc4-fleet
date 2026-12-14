@@ -1552,6 +1552,7 @@ def tick(ag):
     with LOCK:
         # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
         ready = b and not b['queue'] and 2 * sum(max(0, slots(ag, k) - ag.busy[k]) for k in ag.keys) >= sum(slots(ag, k) for k in ag.keys)
+    helper.sweep(ag)
     if b and one_batch(ag):
         advance(ag, b)
     elif ready:

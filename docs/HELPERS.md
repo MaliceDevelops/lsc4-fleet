@@ -36,8 +36,12 @@ the program on the settings page. The page says so when that's missing.
 
 ## When something goes wrong
 
-The main agent never waits for a helper: a function in line uses none of its slots, and its claims go on. If the helper rests
-for more than an hour, its calls keep failing, or a function has waited 2 hours, the function goes back as the miss it was.
+A function in line uses none of the main agent's slots, and its claims go on. If the helper rests
+for more than an hour, its calls or its quota check keep failing, or a function has waited 2 hours, the function goes back as
+the miss it was. One case can hold the main agent up, for 15 minutes at most: a batch without a single match whose last
+functions are with the helper (a new claim needs a PR that names them).
+
+A better source the helper found without matching is kept, and the function's next try on this PC starts from it.
 After a restart the line is still there, and only a conversation that was running starts again.
 
 Tests: `python -I test_helper.py`.

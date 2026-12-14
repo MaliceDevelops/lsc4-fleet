@@ -9,6 +9,7 @@ rem PC may make them, so the fleet won't run these apps until an admin owns them
 rem
 rem What it does, for each of C:\ProgramData\OpenAI (Codex's is inside it), C:\ProgramData\opencode and
 rem C:\ProgramData\Antigravity:
+rem   0. if this was done before (an admin owns it and all in it, and nobody else may change them), leaves it as it is.
 rem   1. if the folder is there, renames it to <name>.old-<number>. Nothing is deleted.
 rem   2. makes it anew, empty (for Codex: OpenAI\Codex).
 rem   3. makes the Administrators group its owner.
@@ -42,6 +43,14 @@ exit /b 1
 
 rem :lock <folder> <the folder inside it the program reads> (the same folder for OpenCode and Antigravity)
 :lock
+rem 0. Already an admin's, with everything in it: left alone, with the settings an admin put there.
+if exist "%~2" (
+  set "LOCK_TOP=%~1"
+  "%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ok = 'S-1-5-32-544', 'S-1-5-18'; $t = [Security.Principal.SecurityIdentifier]; try { foreach ($p in @($env:LOCK_TOP) + [IO.Directory]::GetFileSystemEntries($env:LOCK_TOP, '*', 'AllDirectories')) { $at = [IO.File]::GetAttributes($p); if ($at -band 1024) { exit 1 }; if ($at -band 16) { $s = [IO.Directory]::GetAccessControl($p) } else { $s = [IO.File]::GetAccessControl($p) }; if ($ok -notcontains $s.GetOwner($t).Value) { exit 1 }; foreach ($a in $s.GetAccessRules($true, $true, $t)) { if ($a.AccessControlType -eq 'Allow' -and $ok -notcontains $a.IdentityReference.Value -and ([int]$a.FileSystemRights -band -bnot 0x1200A9)) { exit 1 } } }; exit 0 } catch { exit 1 }" <nul >nul 2>&1 && (
+    echo %~1: an admin's already, left as it is.
+    exit /b 0
+  )
+)
 rem 1. Renamed aside, never deleted (a file someone put there, or a program still holding it open, goes with it).
 if exist "%~1" (
   ren "%~1" "%~nx1.old-%RANDOM%" || exit /b 1

@@ -19,7 +19,7 @@ F = None   # the running fleet.py
 SOURCES = 5                # per function and reply: the whole file and up to four variants
 STALL = 4                  # this many replies in a row with no function closer: the conversation ends
 GATHER, WAIT = 900, 7200   # seconds: how long the first rows wait for a full group, and the most any row waits for a helper
-ALONE = 600                # ... and the most when its batch has nothing else left to wait for (only_line)
+ALONE = 900                # ... and the most, a conversation included, once its batch has nothing else left to wait for (only_line)
 TALK, HUNG = 7200, 14400    # a conversation asks for no new reply after this long; one past HUNG is taken for dead, its rows go on
 MOST = 40                  # rows waiting at once; a miss past that goes out as before
 SOON = 3600                # a helper back from its rest within this still counts as there
@@ -81,13 +81,18 @@ def end(b, a, r):
 
 
 def sweep(ag):
-    """Rows no helper will take any more end as the misses they were."""
+    """Rows no helper will take any more end as the misses they were. fleet.tick calls it too, each minute: a helper in a
+    conversation, or one that hangs, can't. A match that comes after its row ended is kept in the helper's harness folder
+    (Row.keep), where the function's next try starts."""
     with F.LOCK:
         n = 0
         for b in ag.batches:
-            alone = only_line(b)
+            if not only_line(b):
+                b.pop('alone', None)
+            over = time.time() - b.setdefault('alone', time.time()) > ALONE if only_line(b) else False   # (from when it was left alone)
             for a, x in list((b.get('line') or {}).items()):
-                if x.get('by') and time.time() - x.get('at', 0) > HUNG or not x.get('by') and (a in b.get('released', []) or time.time() - x['since'] > (ALONE if alone else WAIT) or not left(ag, x)):
+                if over or (time.time() - x.get('at', 0) > HUNG if x.get('by') else
+                            a in b.get('released', []) or time.time() - x['since'] > WAIT or not left(ag, x)):
                     end(b, a, x['r'])
                     n += 1
         if n:
@@ -103,6 +108,7 @@ def restore(ag, b):
     if line and not helpers(ag.name):
         b['results'].update({a: x['r'] for a, x in line.items()})
         line = {}
+    b.pop('alone', None)
     if line or 'line' in b:
         b['line'] = line
     return {a: (left(ag, x) or helpers(ag.name))[0] for a, x in line.items()}
@@ -116,19 +122,19 @@ def only_line(b):
 
 
 def pick(ag, w, take=True):
-    """Up to `group` rows for helper w, untried and closest first: [(address, its row, its place in line)]; [] while a fuller
-    group may still come. take=False only looks."""
+    """Up to `group` rows for helper w, those that hold up their batch (only_line) first, then untried and closest first:
+    [(address, its row, its place in line, issue)]; [] while a fuller group may still come. take=False only looks."""
     me, want = h.BACKENDS[w]['agent'], h.BACKENDS[w]['group']
     with F.LOCK:
-        free = [(len(x['tried']), short(x['r']), a, b, x) for b in ag.batches for a, x in (b.get('line') or {}).items()
+        free = [(not only_line(b), len(x['tried']), short(x['r']), a, b, x) for b in ag.batches for a, x in (b.get('line') or {}).items()
                 if not x.get('by') and me not in x['tried'] and a not in b.get('released', []) and short(x['r']) <= h.BACKENDS[w]['close']]
         if not free:
             return []
         more = any(b['queue'] or set(b['running']) - set(b.get('line') or {}) for b in ag.batches)   # the agent still works: more may miss
-        if len(free) < want and more and time.time() - min(x['since'] for *_, x in free) < GATHER:
+        if len(free) < want and more and all(f[0] for f in free) and time.time() - min(x['since'] for *_, x in free) < GATHER:
             return []
         got = []
-        for _, _, a, b, x in sorted(free, key=lambda f: f[:3])[:want]:
+        for *_, a, b, x in sorted(free, key=lambda f: f[:4])[:want]:
             if take:
                 x['by'], x['at'] = w, time.time()
                 b['running'][a] = w
@@ -150,7 +156,7 @@ def too_little(w):
         except Exception as e:
             F.log('%s: its quota could not be read (%d): %s' % (w, go + 1, config.scrub(config.paths(str(e)))[:200]))
             if go == 2:
-                return time.time() + 1800, "its quota can't be read"
+                return failed(w), "its quota can't be read"   # (longer each time: then no row waits for it)
             time.sleep(10)
     if q is None:
         return None
@@ -229,6 +235,13 @@ class Row:
             notes.append('The best so far is still run %d (%s), %s.' % (s.s.best.n, s.s.best.why, s.s.short(s.s.best)))
         return '\n'.join(n for n in notes if n)
 
+    def keep(s, w):
+        """Its best source where harness.seed looks, so a later try of the function, by any agent, starts there."""
+        b = s.exact or s.s.best
+        if b.rank > h.rank(s.first) or s.exact:
+            with open('%s/%s/harness/%s.cpp' % (h.TOOLS, w, s.a), 'w', encoding='utf-8') as f:
+                f.write(b.src)
+
     def result(s, w, usage):
         """The row's result now: its own match, or the miss with the better of the two sources."""
         i, b, r = h.BACKENDS[w], s.exact or s.s.best, s.r
@@ -304,6 +317,8 @@ def talk(w, wt, picked, guide, matched, won):
             for x in open_:
                 x.talk += [{'role': 'assistant', 'content': got.get(x.a, '')}, {'role': 'user', 'content': notes[x.a]}]
                 x.event('compile' if x.s.runs > was[x.a][1] else 'format', turn, share(), builds=x.s.runs - was[x.a][1], loop='search')
+                if x.exact or x.s.best.rank > was[x.a][0]:
+                    x.keep(w)
                 if x.exact:
                     won(x, share())
             stall = 0 if any(x.exact or x.s.best.rank > was[x.a][0] for x in open_) else stall + 1
