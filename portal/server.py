@@ -754,6 +754,11 @@ def every(name, secs, fn):
 
 # ---- settings ------------------------------------------------------------------------------------------------
 
+def check_line(r):
+    """One row of config.check (item, ok or None, detail) as the job's log has it; settings.js reads these lines."""
+    return '\u2026 ' + r[0] if r[1] is None else '%s %s  %s' % ('ok' if r[1] else 'NO', r[0], r[2])
+
+
 HELP = {'close': (1, 50, 'close misses only'), 'group': (1, 10, 'functions per conversation'), 'turns': (1, 30, 'replies per conversation'),
         'keep': (0, 95, 'keep of the 5-hour limit'), 'keep_week': (0, 95, 'keep of the weekly limit')}   # an agent that `helps` another: helper.py
 NAME = re.compile(r'^[a-z][a-z0-9]{0,15}$')   # agent names go into worker names, folder names and branch names
@@ -1120,7 +1125,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json(settings_view())
             if path == '/api/job':
                 kind, agent = body.get('kind'), body.get('agent', '')
-                fn = {'check': lambda say: config.check(lambda r: say('\u2026 ' + r[0] if r[1] is None else '%s %s  %s' % ('ok' if r[1] else 'NO', *r))),
+                fn = {'check': lambda say: config.check(lambda r: say(check_line(r))),
                       'setup': config.setup_repos,
                       'test': lambda say: test_agent(agent, say),
                       'dryrun': lambda say: dry_run(agent, say)}.get(kind)
@@ -1310,6 +1315,7 @@ def selftest():
                 assert call('/api/fleet', ok, json.dumps({'action': act}).encode()) == 400 and not ran
             jobs = []   # the review's ACL case: Check setup, Set up, Test and Dry-run are held the same way
             g['run_job'], kj = (lambda name, fn: jobs.append(name)), g['run_job']
+            assert [check_line(r) for r in (('git', None, ''), ('git', True, ''), ('git', False, '100% gone'))] == ['\u2026 git', 'ok git  ', 'NO git  100% gone']
             for kind in ('check', 'setup', 'test', 'dryrun'):
                 assert call('/api/job', ok, json.dumps({'kind': kind, 'agent': 'muse'}).encode()) == 400 and not jobs, kind
             assert call('/api/fleet', ok, b'{"action": "stop"}') == 200 and ran == [('--stop',)]   # stopping is never held
