@@ -9,7 +9,7 @@ It binds 127.0.0.1, refuses other Host headers, answers /api/* only with this st
 config.token_file(): only this user can read it), takes POSTs only from its own page (X-Portal header, same Origin),
 and never returns a key.
 """
-import argparse, collections, csv, glob, hmac, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, collections, csv, glob, hashlib, hmac, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -758,6 +758,42 @@ STOP = config.STATE + '/fleet.stop'   # fleet.py's: finish the batches in hand a
 JOBS = {}   # long settings-page jobs (setup, check, dry run): name -> {'running', 'log', 'result'}
 
 
+HIDDEN = config.STATE + '/hidden.json'   # warning boxes at the settings page's top you hid: box -> box_key of what it said
+
+
+def box_key(x):
+    return hashlib.sha256(json.dumps(x).encode()).hexdigest()[:16]
+
+
+def hidden_now():
+    try:
+        with open(HIDDEN, encoding='utf-8') as f:
+            h = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return h if isinstance(h, dict) else {}
+
+
+def hide(box, key, on):
+    """Hide (on) a warning box at the settings page's top, or show it again, on this PC (any browser): kept with what it
+    said (box_key), so it shows again by itself once that changes."""
+    h = {k: v for k, v in hidden_now().items() if k != box}
+    config.write(HIDDEN, dict(h, **{box: key}) if on else h)
+
+
+def acl_view(s):
+    """The warning boxes at the settings page's top: this app's folder, code or keys that other accounts on this PC can
+    change (said plainly, with the fix), and what Codex and OpenCode each wait for (an admin's step or your OK), each
+    only while an enabled agent uses it. keys: each box's box_key; hidden: the ones you hid, as they say now."""
+    used = {a.get('connect', '')[:-4] for a in s['agents'] if a.get('enabled', True) and a.get('connect', '').endswith('-cli')}
+    v = {'open': (o := config.acl_open()), 'ok': config.acl_ok(o), 'home': os.path.expanduser('~'),
+         'policy': {n: w for n in config.SETTINGS if n in used and config.find(n) and (w := config.policy(n))}}
+    v['keys'] = dict({n: box_key(w) for n, w in v['policy'].items()}, **({'acl': box_key(o)} if o else {}))
+    h = hidden_now()
+    v['hidden'] = sorted(b for b, k in v['keys'].items() if h.get(b) == k and (b != 'acl' or v['ok']))
+    return v
+
+
 def settings_view():
     """The settings for the page: key names only, never a key."""
     s = config.load()
@@ -780,10 +816,7 @@ def settings_view():
                      or k.startswith(('add_', 'pair_')) or k.startswith('addkey_') and x.get('agent') in names
                      or k[5:] in kn and k.startswith('drop_') or k in ('cpp_repo', 'rust_repo', 'portal_port', 'path_xdk', 'path_image')},
             'tools': tools,   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
-            # this app's folder, code or keys that other accounts on this PC can change: said plainly, with the fix
-            'acl': {'open': (o := config.acl_open()), 'ok': config.acl_ok(o), 'home': os.path.expanduser('~'),
-                    'policy': {n: w for n in config.SETTINGS if config.find(n) and (w := config.policy(n))}},   # (the admin step or OK
-                    # Codex and OpenCode wait for)
+            'acl': acl_view(s),   # the warning boxes: folders others can change, what Codex and OpenCode wait for
             'map': report.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
 
 
@@ -1019,6 +1052,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json(dict(S, now=time.time()))
         if path == '/api/settings':
             return self.send_json(settings_view())
+        if path == '/lock-ai-settings.cmd':   # the admin's step, as text to read here first (the page never runs it)
+            b = open(config.HERE + '/lock-ai-settings.cmd', 'rb').read()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain; charset=utf-8')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Length', str(len(b)))
+            self.end_headers()
+            return self.wfile.write(b)
         return super().do_GET()
 
     def do_POST(self):
@@ -1077,6 +1118,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     raise ValueError('the list changed since this page showed it: look at it again')
                 config.pin_ok(seen)   # (each program it listed as the page showed it, hashes and all: config.pin_ok)
                 config.write(config.ACL_OK, {'at': int(time.time()), 'open': seen})
+                hide('acl', box_key(seen), True)   # (OK'd: the box folds to one line, until the list changes)
+                return self.send_json(settings_view())
+            if path == '/api/hide':   # hide a warning box (or show it again), as the page showed it; blocks nothing less
+                v, box = acl_view(config.load()), str(body.get('box'))
+                if v['keys'].get(box) != body.get('key'):
+                    raise ValueError('that warning changed since this page showed it: look at it again')
+                if box == 'acl' and body.get('hide') and not v['ok']:
+                    raise ValueError("OK it first (OK, start anyway): until then the fleet won't start")
+                hide(box, body['key'], body.get('hide') is True)
                 return self.send_json(settings_view())
             if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this
                 config.tools_record({k: str(v) for k, v in (body.get('trees') or {}).items() if k in ('cpp', 'rust')})
@@ -1216,6 +1266,7 @@ def selftest():
         g, ran = globals(), []
         ka = config.acl_open, config.ACL_OK, g['fleet_cmd'], g['settings_view'], config.tools_record
         config.acl_open, config.ACL_OK = (lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users'])]), td + '/acl_ok.json'
+        kh, g['HIDDEN'] = HIDDEN, td + '/hidden.json'
         g['fleet_cmd'], g['settings_view'], config.tools_record = (lambda *a: ran.append(a) or 'started'), (lambda: {}), (lambda trees=None: None)
         try:
             ok = dict(post, **{'X-Portal-Token': TOKEN[0]})
@@ -1240,18 +1291,32 @@ def selftest():
                 assert call('/api/acl-ok', ok, json.dumps({'seen': shown}).encode()) == 400 and not config.acl_ok() and not pins   # showed
                 assert call('/api/acl-ok', ok, json.dumps({'seen': shown[:1]}).encode()) == 200 and config.acl_ok() and pins == [shown[:1]]
                 assert json.load(open(config.ACL_OK))['open'] == shown[:1]   # (the OK takes the programs the page listed: config.pin_ok)
+                v = acl_view(config.load())   # billy's ask: OK'd, the box folds to one line, kept on this PC (state/), not the browser
+                assert v['hidden'] == ['acl'] and json.load(open(HIDDEN)) == {'acl': v['keys']['acl']}
+                assert call('/api/hide', ok, json.dumps({'box': 'acl', 'key': v['keys']['acl']}).encode()) == 200 and acl_view(config.load())['hidden'] == []
+                assert call('/api/hide', ok, json.dumps({'box': 'acl', 'key': 'f' * 16, 'hide': True}).encode()) == 400   # not as it is now
+                assert call('/api/hide', ok, json.dumps({'box': 'codex', 'key': v['keys']['acl'], 'hide': True}).encode()) == 400
+                assert call('/api/hide', post, json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()) == 403   # (the pass)
+                assert call('/api/hide', ok, json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()) == 200
+                assert acl_view(config.load())['hidden'] == ['acl']
+                os.rename(config.ACL_OK, config.ACL_OK + '.x')   # not OK'd any more, the same list: in full again
+                assert acl_view(config.load())['hidden'] == []
+                os.rename(config.ACL_OK + '.x', config.ACL_OK)
             finally:
                 config.pin_ok = kp
             assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and ran[-1] == ('--up',)
             assert call('/api/job', ok, b'{"kind": "check"}') == 200 and jobs == ['check']
             config.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state', ['INTERACTIVE'])]
             assert call('/api/job', ok, b'{"kind": "check"}') == 400 and jobs == ['check']   # newly open since the OK: held again
+            v = acl_view(config.load())   # and the box shows again, in full; it can't be hidden until it's OK'd again
+            assert v['hidden'] == [] and not v['ok'] and call('/api/hide', ok, json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()) == 400
             os.remove(config.ACL_OK); config.acl_open = lambda paths=None: []   # fixed: no OK needed
             assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and len(ran) == 3
             assert call('/api/job', ok, b'{"kind": "check"}') == 200 and jobs == ['check', 'check']
             g['run_job'] = kj
         finally:
             config.acl_open, config.ACL_OK, g['fleet_cmd'], g['settings_view'], config.tools_record = ka
+            g['HIDDEN'] = kh
         srv.shutdown()
     finally:
         config.token_file, TOKEN[0] = kt, ''
@@ -1525,15 +1590,27 @@ def selftest():
             assert False, 'a config with no account should read as not signed in'
         except FileNotFoundError:
             pass
-    kf, kp = config.find, config.policy   # review 11's case: the page shows what Codex and OpenCode each wait for (an admin's
-    d = tempfile.mkdtemp().replace('\\', '/')   # step or your OK), with each installed (here: an empty file)
+    kf, kp, kl, kh = config.find, config.policy, config.load, HIDDEN   # review 11's case: the page shows what Codex and OpenCode
+    d = tempfile.mkdtemp().replace('\\', '/')   # each wait for (an admin's step or your OK), with each installed (here: an empty file)
     for x in ('codex', 'opencode'):
         open('%s/%s.exe' % (d, x), 'w').close()
-    config.find, config.policy = (lambda n: '%s/%s.exe' % (d, n) if n in ('codex', 'opencode') else kf(n)), (lambda n: 'why ' + n if n == 'opencode' else '')
-    try:
-        assert settings_view()['acl']['policy'] == {'opencode': 'why opencode'}
+    why = {'codex': 'why codex', 'opencode': 'why opencode'}
+    config.find, config.policy = (lambda n: '%s/%s.exe' % (d, n) if n in ('codex', 'opencode') else kf(n)), (lambda n: why.get(n, ''))
+    agents = [{'name': 'cx', 'connect': 'codex-cli', 'enabled': False}, {'name': 'oc', 'connect': 'opencode-cli'}, {'name': 'm', 'connect': 'direct'}]
+    config.load = lambda *a, **k: dict(kl(), agents=[dict(x, keys=[]) for x in agents])
+    g = globals()
+    g['HIDDEN'] = d + '/hidden.json'
+    try:   # billy's case: only a box for a program an enabled agent uses (Codex installed, its agent off: none for it)
+        v = settings_view()['acl']
+        assert v['policy'] == {'opencode': 'why opencode'} and v['hidden'] == [] and 'opencode' in v['keys'] and 'codex' not in v['keys'], v
+        hide('opencode', v['keys']['opencode'], True)   # hidden: kept on this PC, for what it says
+        assert settings_view()['acl']['hidden'] == ['opencode']
+        why['opencode'] = 'why opencode, now another'   # what it says changed: it shows again
+        assert settings_view()['acl']['hidden'] == []
+        agents[0]['enabled'] = True
+        assert settings_view()['acl']['policy'] == why
     finally:
-        config.find, config.policy = kf, kp
+        config.find, config.policy, config.load, g['HIDDEN'] = kf, kp, kl, kh
     print('selftest ok')
 
 

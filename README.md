@@ -61,10 +61,13 @@ checks and installs what's missing (with your OK), and does the setup. It starts
    each request), and OpenCode what's in `%ProgramData%\opencode` (`opencode.json`: MCP servers it starts, its agents'
    prompts), over all their other settings. Those folders aren't there on most PCs and any account may make them, so
    the fleet runs each only once an admin has made its folder, owned by Administrators and read-only for everyone
-   else. The settings page shows one line to paste into a Command Prompt or PowerShell window, which makes each folder
-   that isn't right yet: Windows asks for an admin's OK, and a window titled "Administrator: ..." renames any old
-   `OpenAI` or `opencode` folder aside (`<name>.old-<number>`: look in it, then delete it), makes a new empty one, sets
-   its owner, then its permissions. If a file is there anyway (one put there before the folder became an admin's,
+   else. Only if you use Codex or OpenCode: an admin right-clicks `lock-ai-settings.cmd` in this folder > Run as
+   administrator, once (read it first: each line says what it does; the settings page links its text, and never asks you
+   to paste a command). It renames any old `OpenAI` or `opencode` folder in `%ProgramData%` aside
+   (`<name>.old-<number>`: look in it, then delete it; nothing is deleted), makes a new empty one, makes Administrators
+   its owner, then gives Administrators and SYSTEM full control and Users read only. Machine-wide Codex or OpenCode
+   settings and MCP servers that were there stop applying until moved back. Undo: delete the new folder and rename the
+   `.old-<number>` one back. The settings page shows that box only while an enabled agent uses Codex or OpenCode. If a file is there anyway (one put there before the folder became an admin's,
    say), that program isn't run until you OK the files on the settings page, which shows each one's sha256, and again
    whenever one changes; if you didn't write them, don't.
    The fleet runs with a PATH of only those programs' folders
