@@ -387,6 +387,24 @@ def load():
             b['running'] = {}
 
 
+def hand_back(ag):
+    """state/<agent>-hand-back, written by hand: at this start, the current batch's rows not finished (a restart has put
+    the running ones back in its queue) go back on the issue, the file's text their reason; its matches stay and open
+    its PR. The file goes, so the next start keeps its batch. For a batch of rows not worth running."""
+    f, b = '%s/%s-hand-back' % (T, ag.name), ag.cur()
+    if not os.path.exists(f) or not b:
+        return
+    why = ' '.join(open(f, encoding='utf-8').read().split())
+    left, b['queue'] = b['queue'], []
+    release(ag, b, [dict(addr=a, untried=True) for a in left],
+            ('%s batch %d hands these %d rows back unfinished: %s' % (ag.name.capitalize(), b['num'], len(left), why),
+             'other: handed back unfinished: ' + why))
+    with LOCK:
+        save()
+    os.remove(f)
+    log('%s batch %d: handed back %d unfinished rows (%s)' % (ag.name, b['num'], len(left), why))
+
+
 GUIDE = {}   # worktree commit -> HOW-TO-MATCH.md at it
 
 
@@ -1268,6 +1286,22 @@ def selftest():
         assert not drop_tail(ag, ['M', 'X'])   # the second refusal over them waits as before
     finally:
         globals().update(release=keep[0], save=keep[1], push_late=keep[2])
+    # state/<agent>-hand-back, written by hand, hands the current batch's unfinished rows back at the next start, its
+    # text the reason; the file goes, so the next start keeps its batch
+    rel, keep = [], (release, save, T)
+    globals().update(release=lambda ag, b, m, why=None: rel.append(([r['addr'] for r in m], why)) or b['released'].extend(r['addr'] for r in m),
+                     save=lambda: None, T=tempfile.mkdtemp())
+    try:
+        ag = Agent('muse=muse:200:3')
+        ag.batches = [dict(num=68, final=False, queue=['A', 'B'], running={}, released=[], results={'C': dict(addr='C', exact=True)})]
+        hand_back(ag)
+        assert not rel   # no file: nothing
+        open(T + '/muse-hand-back', 'w').write('rows not worth running\n')
+        hand_back(ag)
+        assert rel[0][0] == ['A', 'B'] and 'rows not worth running' in rel[0][1][0] and ag.batches[0]['queue'] == []
+        assert not os.path.exists(T + '/muse-hand-back') and ag.batches[0]['results'] == {'C': dict(addr='C', exact=True)}
+    finally:
+        globals().update(release=keep[0], save=keep[1], T=keep[2])
     # a restart puts running rows back in the queue, but not ones already handed back
     keep_load = (STATE, shared_checks, AGENTS)
     tmp = os.path.join(tempfile.mkdtemp(), 's.json')
@@ -1388,6 +1422,8 @@ def main():
     AGENTS.extend(Agent(s) for s in a.fleet)
     STATE = '%s/fleet-state-%s.json' % (T, '-'.join(g.name for g in AGENTS))
     load()
+    for ag in AGENTS:
+        hand_back(ag)
     for i in harness.BACKENDS.values():   # a helper of one of these agents waits for its first miss
         if any(i.get('helps') == g.name for g in AGENTS):
             ACTIVITY[i['agent']] = ['waiting for a row %s misses' % i['helps'].capitalize(), time.time()]
