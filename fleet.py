@@ -1166,7 +1166,8 @@ def tick(ag):
                  'other: not started'))
     with LOCK:
         # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
-        ready = b and not b['queue'] and 2 * sum(ag.jobs - ag.busy[k] for k in ag.keys) >= len(ag.keys) * ag.jobs
+        # (a batch with none of its own rows running has nothing to wait for, whoever's rows fill the slots)
+        ready = b and not b['queue'] and (not b['running'] or 2 * sum(ag.jobs - ag.busy[k] for k in ag.keys) >= len(ag.keys) * ag.jobs)
     if ready:
         finalize(ag, b)
     for x in ag.batches:   # a tail row that missed is released now: an unreleased miss makes nextbatch refuse the next claim
@@ -1578,6 +1579,12 @@ def selftest():
         tick(ag)
         assert ('finalize',) not in calls   # 2 of 6 free
         ag.busy['muse2'] = 1
+        tick(ag)
+        assert ('finalize',) in calls
+        # a batch with no rows of its own left closes even with every slot busy on the next batch's rows
+        ag.batches = [dict(num=6, issue='105', rows=[], queue=[], running={}, results={}, final=False, settled=False, pr=None, released=[]),
+                      dict(num=7, issue='105', rows=[], queue=['G'], running={}, results={}, final=False, settled=False, pr=None, released=[])]
+        ag.busy.update(muse=3, muse2=3); calls.clear()
         tick(ag)
         assert ('finalize',) in calls
         # a final batch settles once every row still running was already handed back: its late matches need not wait
