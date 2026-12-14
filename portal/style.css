@@ -126,7 +126,7 @@ section { margin-bottom: 22px; }
 /* pull requests */
 .repo { margin-bottom: 14px; }
 .repo-h { display: flex; justify-content: space-between; font-size: 13px; color: var(--ink-2); margin-bottom: 8px; }
-.slots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
 .slot { border-radius: var(--radius-sm); padding: 10px 12px; background: var(--glass-2); border: 1px solid var(--line); min-height: 92px;
   font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; }
 .slot.free { border-style: dashed; color: var(--faint); align-items: center; justify-content: center; }

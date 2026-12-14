@@ -289,9 +289,11 @@ function drawPRs(P, gates) {
   for (const key of ['cpp', 'rust']) {
     const R = P[key];
     if (!R) continue;
-    const open = R.prs.filter(p => p.state === 'OPEN').sort((a, b) => a.createdAt < b.createdAt ? -1 : 1);
-    const cells = [0, 1, 2].map(i => open[i] ? slot(key, open[i]) : '<div class="slot free">Free slot</div>').concat(open.slice(3).map(p => slot(key, p)));
-    slots += `<div class="repo"><div class="repo-h"><b>${REPO[key]} repo</b><span class="${open.length >= 3 ? 'bad' : 'muted'}">${open.length} of 3 open</span></div><div class="slots">${cells.join('')}</div></div>`;
+    const all = R.prs.filter(p => p.state === 'OPEN').sort((a, b) => a.createdAt < b.createdAt ? -1 : 1);
+    const draft = all.find(p => p.isDraft), open = all.filter(p => p !== draft);   // one draft is free; a second counts toward the 3
+    const cells = [0, 1, 2].map(i => open[i] ? slot(key, open[i]) : '<div class="slot free">Free slot</div>').concat(open.slice(3).map(p => slot(key, p)))
+      .concat(draft ? slot(key, draft) : '<div class="slot free">Free draft slot<span class="small">for one stuck PR</span></div>');
+    slots += `<div class="repo"><div class="repo-h"><b>${REPO[key]} repo</b><span class="${open.length >= 3 ? 'bad' : 'muted'}">${open.length} of 3 open &middot; ${draft ? 1 : 0} of 1 draft</span></div><div class="slots">${cells.join('')}</div></div>`;
     claims.push(...R.claims.map(c => ({ ...c, key })));
     past.push(...R.prs.filter(p => p.state !== 'OPEN').map(p => ({ ...p, key })));
   }
@@ -357,7 +359,7 @@ function drawNear(N) {
 function drawWarnings(S) {
   const w = [];
   for (const [k, R] of Object.entries(S.prs || {})) {
-    const open = R.prs.filter(p => p.state === 'OPEN').length;
+    const all = R.prs.filter(p => p.state === 'OPEN'), open = all.length - (all.some(p => p.isDraft) ? 1 : 0);
     if (open >= 3) w.push(`${REPO[k]} repo: all 3 PR slots are full. No new PR there until one merges.`);
     for (const c of R.claims) if (days(c.updatedAt) >= 6) w.push(`${REPO[k]} #${c.number} has had no activity for ${Math.floor(days(c.updatedAt))} days. At 7, others may take it.`);
   }
