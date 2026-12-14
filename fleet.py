@@ -927,6 +927,13 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
                                      'and small(a)], count)'), True
 
 
+def claim_wait(out):
+    """Seconds before claiming again after nextbatch posted no claim. Its pick losing rows to another agent's claim
+    while it ran (vexel-ac's Muse fleet shares the small-row pool since 12-13) is a race: the next tick's fresh read
+    skips those rows. Anything else (PR limit, held rows) waits 10 minutes."""
+    return 60 if 'were claimed while this ran' in out else 600
+
+
 def claim_rows(ag):
     with RN_LOCK, flock('fleet-rn', 300):   # every agent's claim, in either fleet process, shares the nextbatch checkout
         sh(['git', '-C', RN, *CRED, 'fetch', '-q', 'origin', 'main'])
@@ -950,7 +957,7 @@ def claim_rows(ag):
     if held and adopt(ag, held.group(1), held.group(2)):
         return
     if 'CLAIMED' not in out or not m:
-        ag.wait_until = time.time() + 600
+        ag.wait_until = time.time() + claim_wait(out)
         doing(ag, 'no claim; trying again at %s: %s' % (time.strftime('%H:%M', time.localtime(ag.wait_until)),
                                                        out.strip().splitlines()[-1][:200] if out.strip() else 'no output'))
         return
@@ -1197,6 +1204,9 @@ def selftest():
     assert '| `82000010` | 24 | x | Muse (key 1) | 2 |' in body and '**Still running** when this opened: 82000020' in body
     assert body.endswith('Agent: tester/muse (muse-ember-1.1)') and '1 match so far' in body
     assert 'up to 8 rounds per conversation, plus up to %d more while its score is still rising' % harness.EXTRA in body
+    # a pick that lost rows to someone else's claim mid-run is tried again at the next tick; other refusals wait 10 min
+    assert claim_wait('8299AF40 822DB7E8 were claimed while this ran: run it again') == 60
+    assert claim_wait('REFUSED: MaliceDevelops has 3 open C++ pull requests (3 count: one draft is free)') == 600
     harness.BACKENDS['muse']['max_tokens'] = 64000   # the PR states the agent's own reply cap (settings: max_tokens)
     assert 'a 64,000-token reply budget' in pr_body(ag, b)
     del harness.BACKENDS['muse']['max_tokens']
