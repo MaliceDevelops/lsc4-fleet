@@ -9,7 +9,7 @@ It binds 127.0.0.1, refuses other Host headers, answers /api/* only with this st
 config.token_file(): only this user can read it), takes POSTs only from its own page (X-Portal header, same Origin),
 and never returns a key.
 """
-import argparse, csv, glob, hmac, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, collections, csv, glob, hmac, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -564,10 +564,10 @@ SIZES = [(0, 32, 'up to 32 B'), (33, 64, '33-64 B'), (65, 128, '65-128 B'), (129
          (257, 512, '257-512 B'), (513, 1024, '513 B-1 KB'), (1025, 2048, '1-2 KB'), (2049, 4096, '2-4 KB'), (4097, None, 'over 4 KB')]
 
 
-def by_size(index, matched, results, spans):
+def by_size(index, matched, results, spans, held=None):
     """Every function with code, by size: how many, how many matched on C++ main, and Muse's record there (each row's
     latest try: matched or not, compiles, minutes from its first event to its last). `index` is functions.csv's text,
-    `results` the batches' results oldest first, `spans` address -> seconds."""
+    `results` the batches' results oldest first, `spans` address -> seconds, `held` holders.py's address -> who holds it."""
     rows = [(r['address'].upper(), int(r['size'] or 0)) for r in csv.DictReader(io.StringIO(index))
             if r['status'] != 'not code' and not r['status'].startswith('part of')]
     last = {}
@@ -580,10 +580,28 @@ def by_size(index, matched, results, spans):
         mins = [spans[a] / 60 for a, _ in mine if a in last and a in spans]
         out.append({'label': label, 'hi': hi, 'total': len(mine), 'bytes': sum(n for _, n in mine),
                     'matched': sum(a in matched for a, _ in mine), 'matched_bytes': sum(n for a, n in mine if a in matched),
+                    'held': dict(collections.Counter(held[a] for a, _ in mine if a not in matched and a in held)) if held else None,
                     'muse': {'tried': len(tried), 'exact': sum(bool(r.get('exact')) for r in tried),
                              'compiles': statistics.median(r.get('runs') or 0 for r in tried),
                              'minutes': round(statistics.median(mins), 1) if mins else None} if tried else None})
     return out
+
+
+HELD = {'t': 0, 'v': None}   # holders.py reads every open issue (about 25 s): at most once every 15 min
+
+
+def holders():
+    """holders.py's answer, or None. It runs the Rust repo's nextbatch.py, so as Dry run: never while that repo's tools/ waits
+    for your OK, never while a fleet claim checks the clone out, and with git and gh only where you OK'd them."""
+    if time.time() - HELD['t'] >= 900:
+        HELD['t'] = time.time()
+        if 'rust' in config.tools_held():
+            HELD['v'] = None
+            return None
+        import fleet
+        with fleet.RN_LOCK, fleet.flock('fleet-rn', fleet.CLAIM_STALE):
+            HELD['v'] = json.loads(run([config.PY, '-I', os.path.dirname(HERE) + '/holders.py'], timeout=300, env=config.tool_env()))
+    return HELD['v']
 
 
 def sizes():
@@ -607,7 +625,7 @@ def sizes():
         for a, v in seen.items():
             if v[1] > span.get(a, (0, 0))[1]:
                 span[a] = v
-    return by_size(index, matched, results, {a: v[1] - v[0] for a, v in span.items()})
+    return by_size(index, matched, results, {a: v[1] - v[0] for a, v in span.items()}, holders())
 
 
 # ---- usage -----------------------------------------------------------------------------------------------------
@@ -1120,6 +1138,10 @@ def selftest():
     assert v[0]['muse'] == {'tried': 1, 'exact': 1, 'compiles': 3, 'minutes': 2.0}
     assert v[2]['total'] == 1 and v[2]['muse'] == {'tried': 1, 'exact': 0, 'compiles': 5, 'minutes': 10.0}
     assert v[1]['total'] == 0 and v[1]['muse'] is None and v[-1]['total'] == 1 and sum(r['total'] for r in v) == 4
+    assert v[0]['held'] is None   # holders.py not read yet
+    # who holds each row left (holders.py): counted per size, matched rows never
+    v = by_size(idx, {'82000000'}, res, spans, {'82000000': 'open', '82000004': 'yours', '82000008': 'network', '8200000C': 'open'})
+    assert v[0]['held'] == {'yours': 1} and v[1]['held'] == {} and v[2]['held'] == {'network': 1} and v[-1]['held'] == {'open': 1}
     f = {'generated_at': 'x', 'charts': {'days': [['2026-12-11', 10, 0, 0, 10, 0, 80, 100, 0, 0, 100, 0, 800, 20, 300]],
                                          'lb': [['d', {'Tester': [5, 1], 'tester': [2, 0]}]],
                                          'cpp': [['d', {'Tester': 6, 'a': 9, 'b': 2}]]},
@@ -1459,6 +1481,22 @@ def selftest():
             assert nb[0][2] == config.safe_path() and config.SYS_PATH[0] in nb[0][2]   # gh and git by name: only where you OK'd them
         finally:
             config.tools_held, config.git, config.workers, subprocess.run = kw
+        kr, ran = globals()['run'], []   # By size's holders.py runs nextbatch.py too: the same hold, lock and PATH
+        globals()['run'] = lambda cmd, timeout=60, env=None: ran.append((cmd, env and env['PATH'])) or '{"82000000": "open"}'
+        try:
+            config.tools_held, HELD['t'] = (lambda: ['rust']), 0
+            assert holders() is None and ran == []
+            config.tools_held, HELD['t'] = (lambda: []), 0
+            assert holders() == {'82000000': 'open'} and ran[0][0][-1].endswith('/holders.py') and ran[0][1] == config.safe_path()
+            with fleet.flock('fleet-rn', 60):
+                HELD['t'], th = 0, threading.Thread(target=holders)
+                th.start(); time.sleep(1)
+                assert len(ran) == 1   # waits while a claim holds the clone
+            th.join(30)
+            assert len(ran) == 2
+        finally:
+            config.tools_held, globals()['run'] = kw[0], kr
+            HELD.update(t=0, v=None)
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
                     {'agents': [{'name': 'x', 'connect': 'direct'}, {'name': 'x', 'connect': 'direct'}]}):
             try:

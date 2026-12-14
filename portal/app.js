@@ -108,13 +108,17 @@ function drawSizes(Z) {
   if (!Z || !Z.length) return;
   const pc = (a, b) => b ? 100 * a / b : 0;
   $('#sizes').innerHTML = `<table class="sizes"><thead><tr><th scope="col">Size</th><th scope="col" class="w">Matched</th>
-    <th scope="col">Done</th><th scope="col">Left</th><th scope="col">Total</th><th scope="col">Muse tried</th>
+    <th scope="col">Done</th><th scope="col">Left</th><th scope="col" title="Free for you to claim now, tried before or not">Open to you</th><th scope="col" title="A fleet batch runs it, a first-list queues it for the next claim, or you claimed it">Yours now</th><th scope="col" title="The network system: not handed out yet (JOIN.md section 7)">Network</th><th scope="col" title="In another manager's hand-out table: ask its owner first">Others' hand-outs</th><th scope="col" title="Someone else's live claim (under 7 days old)">Claimed by others</th><th scope="col" title="Named in an open pull request, or SDK-supplied / not here yet">Other</th><th scope="col">Total</th><th scope="col">Muse tried</th>
     <th scope="col">Muse matched</th><th scope="col">Typical compiles</th><th scope="col">Typical time a row</th></tr></thead><tbody>` +
     Z.map(r => {
-      const p = pc(r.matched, r.total), m = r.muse;
+      const p = pc(r.matched, r.total), m = r.muse, h = r.held, hc = k => h ? num(h[k] || 0) : '…';
       return `<tr${r.hi === 256 ? ' class="cap"' : ''}><th scope="row">${esc(r.label)}</th>
         <td class="w" title="${kb(r.matched_bytes)} of ${kb(r.bytes)} of code matched"><div class="track slim"><div class="fill" style="width:${p}%"></div></div><span class="num small">${p.toFixed(1)}%</span></td>
-        <td class="num ok">${num(r.matched)}</td><td class="num">${num(r.total - r.matched)}</td><td class="num muted">${num(r.total)}</td>
+        <td class="num ok">${num(r.matched)}</td><td class="num">${num(r.total - r.matched)}</td>
+        <td class="num"><b>${hc('open')}</b></td><td class="num">${hc('yours')}</td><td class="num muted">${hc('network')}</td>
+        <td class="num muted">${hc('handout')}</td><td class="num muted">${hc('claimed')}</td>
+        <td class="num muted" title="${h ? `${num(h.pr || 0)} named in open pull requests, ${num(h.not_out || 0)} SDK or not here yet` : ''}">${h ? num((h.pr || 0) + (h.not_out || 0)) : '…'}</td>
+        <td class="num muted">${num(r.total)}</td>
         ${m ? `<td class="num">${num(m.tried)}</td><td class="num">${Math.round(pc(m.exact, m.tried))}%</td><td class="num">${num(m.compiles)}</td>
         <td class="num">${m.minutes == null ? '–' : m.minutes + ' min'}</td>` : '<td colspan="4" class="muted">not tried</td>'}</tr>`;
     }).join('') + '</tbody></table>';
