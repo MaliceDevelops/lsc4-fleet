@@ -877,7 +877,7 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
     first across your systems and systems no hand-out names (other people's after them), none over MAX_BYTES;
     rows functions.csv doesn't list are kept. Rows you gave up on come back last, after every row never tried (JOIN.md:
     the tool won't hand them back unless you claim them by hand): fewest tries, then closest (`rank`, retry_rank's),
-    then smallest. `first` (rows the user wants done now) go before every row past the table, tried or not. A claim stops
+    then smallest; ones functions.csv doesn't list after all of those (mostly other agents' cause-not-found rows). `first` (rows the user wants done now) go before every row past the table, tried or not. A claim stops
     at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
     slow = '    if clash := [x for x in got if x in everyone(listing())]:'
     src = src.replace(slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:')
@@ -891,8 +891,8 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
             '    if not _SIZES:\n'
             "        _SIZES.update((f['address'].upper(), int(f['size'] or 0)) for f in local_csv(INDEX))\n"
             '    return _SIZES.get(a, 0)\n\n\ndef small(a):\n    return size(a) <= MAX_BYTES\n\n\n'
-            'def again(rows):   # lsc4-fleet: rows you gave up on, last: fewest tries, closest to a match, smallest\n'
-            '    return sorted(rows, key=lambda a: (*_RANK.get(a, (1, 0)), size(a), a))\n\n\n'
+            'def again(rows):   # lsc4-fleet: rows you gave up on, last: fewest tries, closest to a match, smallest; unlisted last\n'
+            '    return sorted(rows, key=lambda a: (not size(a), *_RANK.get(a, (1, 0)), size(a), a))\n\n\n'
             'def fit(rows, count):   # lsc4-fleet: stop at BYTES of code once LEAST rows are in\n'
             '    out, total = [], 0\n'
             '    for a in rows[:count]:\n'
@@ -1306,8 +1306,10 @@ def selftest():
     ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
     exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
     ns['local_csv'] = lambda path: index
+    # rows functions.csv doesn't list (82000114, 82FFFFF0) go after every listed one: 12-13 they were mostly rows other
+    # agents gave up on (cause-not-found) and Muse matched 3% of them, against 25-30% of its own retries
     assert ns['again']({'82000108', '8200010C', '82000104', '82000114', '82FFFFF0'}) == \
-        ['8200010C', '82000104', '82000114', '82FFFFF0', '82000108']   # 82FFFFF0: released by hand, no fleet record
+        ['8200010C', '82000104', '82000108', '82000114', '82FFFFF0']   # 82FFFFF0: released by hand, no fleet record
     # rows named in state/<agent>-first.txt go before every other row past the table (one claim, then the file goes)
     src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), rank, first=['82000108', '8200010C'])
     assert capped and 'cpp_pick(todo + _FIRST + cpp_more(' in src and "_FIRST = ['82000108', '8200010C']" in src
