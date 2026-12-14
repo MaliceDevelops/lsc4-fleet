@@ -405,7 +405,13 @@ def hand_back(ag):
     log('%s batch %d: handed back %d unfinished rows (%s)' % (ag.name, b['num'], len(left), why))
 
 
-GUIDE = {}   # worktree commit -> HOW-TO-MATCH.md at it
+GUIDE = {}   # origin/main commit -> HOW-TO-MATCH.md at it
+
+
+def fetch_main():
+    """Fetch the C++ repo's main into the worktree's origin/main; one fetch at a time, since two at once fail on the ref."""
+    with flock('fleet-fetch', 300):
+        git(*CRED, 'fetch', '-q', 'origin', 'main')
 
 
 def fleet_version():
@@ -418,14 +424,16 @@ HARNESS = fleet_version()   # each row's result names it, and the guide it read,
 
 
 def current_guide():
-    """HOW-TO-MATCH.md at the commit the worktree is on. Each full check moves it to the newest main, so a trick merged
-    while the fleet runs (Codex's rounds) reaches the next row without a restart. Read from git, never the file, which
-    a checkout may be rewriting."""
-    head = git('rev-parse', 'HEAD').strip()
-    if head not in GUIDE:
+    """HOW-TO-MATCH.md at the newest main fetched (every claim and every PR fetches it), so a trick merged while the fleet
+    runs reaches the next batch without a restart, a PR or a full check. Read from git, never the file, which is at the
+    commit the last full check left and which a checkout may be rewriting."""
+    head = git('rev-parse', 'origin/main').strip()
+    text = GUIDE.get(head)
+    if text is None:
+        text = git('show', head + ':HOW-TO-MATCH.md')
         GUIDE.clear()
-        GUIDE[head] = git('show', head + ':HOW-TO-MATCH.md')
-    return GUIDE[head]
+        GUIDE[head] = text
+    return text
 
 
 def worker(ag, key):
@@ -535,7 +543,7 @@ def full_check(sha):
 
 def base():
     """The newest main commit whose full check passed; starts a check of origin/main in the background when it is newer."""
-    git(*CRED, 'fetch', '-q', 'origin', 'main')
+    fetch_main()
     sha = git('rev-parse', 'origin/main').strip()
     shared_checks()
     if sha not in CHECKED and not CHECK_LOCK.locked() and (not CHECKED or check_due()):   # between checks: the newest that passed
@@ -927,6 +935,7 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
 
 
 def claim_rows(ag):
+    fetch_main()   # the batch's rows read the newest HOW-TO-MATCH.md, also when the last batch opened no PR
     with RN_LOCK, flock('fleet-rn', 300):   # every agent's claim, in either fleet process, shares the nextbatch checkout
         sh(['git', '-C', RN, *CRED, 'fetch', '-q', 'origin', 'main'])
         sh(['git', '-C', RN, 'checkout', '-q', '--detach', 'origin/main'])
@@ -1347,7 +1356,7 @@ def selftest():
     # rows named in state/<agent>-first.txt go before every other row past the table (one claim, then the file goes)
     src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), rank, first=['82000108', '8200010C'])
     assert capped and 'cpp_pick(todo + _FIRST + cpp_more(' in src and "_FIRST = ['82000108', '8200010C']" in src
-    # each row reads the guide at the commit the worktree is on (a full check moves it to the newest main), so a trick
+    # each row reads the guide at the newest main fetched (each claim fetches), wherever the worktree is, so a trick
     # merged while the fleet runs reaches the next row without a restart; a file half-written by a checkout is never read
     keep_wt, d = WT, tempfile.mkdtemp()
     globals()['WT'] = d
@@ -1357,8 +1366,11 @@ def selftest():
             open(d + '/HOW-TO-MATCH.md', 'w', encoding='utf-8').write(t)
             git('add', 'HOW-TO-MATCH.md')
             git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', t)
+            git('update-ref', 'refs/remotes/origin/main', 'HEAD')
             open(d + '/HOW-TO-MATCH.md', 'w', encoding='utf-8').write('half-writ')
             assert current_guide() == t
+        git('checkout', '-q', '-f', '--detach', 'HEAD~1')   # a worktree still at an older commit changes nothing
+        assert current_guide() == 'two'
     finally:
         globals()['WT'] = keep_wt
     # build checks several rows at once (each compile is its own process) and hands them back in the rows' order
