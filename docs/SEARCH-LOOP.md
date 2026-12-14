@@ -32,7 +32,7 @@ reported back and not compiled.
 | Setting | Default | |
 |---|---|---|
 | `loop` | empty | `search` switches it on |
-| `runs` | by size | the compile budget per row |
+| `runs` | by size | the compile budget per row, and as many replies. A row still ends early after a fifteenth of it (at least 6) in replies in a row without a new listing |
 | `local_tries` | 40 | the barrier compiles after a near miss; 0 turns them off |
 
 The PR states the budget that was used, counts every compile as a run, and names the rows a barrier settled.

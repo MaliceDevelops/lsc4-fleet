@@ -813,6 +813,16 @@ def pr_body(ag, b):
     return body
 
 
+def spent(ag, misses):
+    """The budget the missed rows had, in words: each of the two loops has its own, and a batch can hold rows of both."""
+    import search
+    by = {r.get('loop') == 'search' for r in misses if r.get('runs')} or {harness.BACKENDS.get(ag.keys[0], {}).get('loop') == 'search'}
+    own = ('up to two fresh conversations of up to 8 rounds each (plus up to %d more while the score still rises) and 10-15 '
+           'compile runs, each from the best earlier source' % harness.EXTRA)
+    return '; or, on the harness\'s other loop, '.join([own] * (False in by) + [
+        search.describe_budget(harness.BACKENDS.get(ag.keys[0], {}))] * (True in by))
+
+
 def release(ag, b, misses, why=None):
     """why: (the comment's opening line, the gave-up line after "gave up: ", reason first) when these rows didn't simply miss."""
     if not misses:
@@ -820,17 +830,16 @@ def release(ag, b, misses, why=None):
     misses = sorted(misses, key=lambda r: int(r['addr'], 16))
     out = ['release ' + ' '.join(r['addr'] for r in misses), '',
            why[0] if why else
-           '%s batch %d missed these %d rows within the harness budget: up to two fresh conversations of up to 8 rounds each '
-           '(plus up to %d more while the score still rises) and 10-15 compile runs, each from the best earlier source. '
+           '%s batch %d missed these %d rows within the harness budget: %s. '
            'Their best sources stay on %s\'s machine. Differing words are written as ours | the game\'s.'
-           % (ag.name.capitalize(), b['num'], len(misses), harness.EXTRA, config.me()), '']
+           % (ag.name.capitalize(), b['num'], len(misses), spent(ag, misses), config.me()), '']
     for r in misses:
         out.append('- %s: %s' % (r['addr'], 'not started' if r.get('untried') else
                                  'still running on %s, not finished' % r['stopped'] if r.get('stopped') else
                                  'the model calls kept failing; not tried' if r.get('error') else
                                  'best %s.%s%s' % (r['score'], ' First differing words: ' + words(r['diff']) if r.get('diff') else '',
                                                    ' Also given one more conversation on %s.' % r['helped'] if r.get('helped') else '')))
-    out += ['', 'gave up: ' + (why[1] if why else 'out-of-budget: missed within the harness budget of two conversations of up to 8 rounds and 10-15 compile runs'),
+    out += ['', 'gave up: ' + (why[1] if why else 'out-of-budget: missed within the harness budget above'),
             '', 'Agent: ' + ag.line]
     url = gh_body(['issue', 'comment', b['issue'], '-R', CPP], '\n'.join(out))
     b['released'] += [r['addr'] for r in misses]

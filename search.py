@@ -45,13 +45,18 @@ def budget(size, info, passes=2):
     return info.get('runs') or passes * h.cap(size)
 
 
+def most_replies(info, passes=2, rounds=8):
+    """Replies a row gets: harness.py's rounds, or with the agent's own `runs` enough to use them (a reply often holds one new file)."""
+    return max(passes * rounds, info.get('runs') or 0)
+
+
 def describe_budget(info, passes=2, rounds=8):
     """The budget in the PR's words (MODEL-TIERS.md asks each PR to state it)."""
     runs = '%d compile runs per row' % info['runs'] if info.get('runs') else (
         '%d compile runs per row up to 100 bytes, %d up to 200, %d above' % tuple(budget(s, info, passes) for s in (100, 200, 201)))
     local = info.get('local_tries', LOCAL)
     return ('%s, plus up to %d more while its score is still rising; up to %d sources per reply and %d replies per row%s'
-            % (runs, STRETCH, VARIANTS, passes * rounds, '; then, for a row at most %d instructions short, up to %d tries '
+            % (runs, STRETCH, VARIANTS, most_replies(info, passes, rounds), '; then, for a row at most %d instructions short, up to %d tries '
                'that only add compiler barriers, without the model' % (GAP, local) if local else ''))
 
 
@@ -283,8 +288,10 @@ def work_row(args, guide, matched, row):
         s.add(best[1], best[2], best[3], 'your best source from before', best[4], counts=False)
     start, probes, told = best[0], len(files), set()
     h.log_event(args, 'start', addr, n, best=best, out=best[4])
-    limit, most = budget(size, info, args.passes), args.passes * args.rounds
-    stall, per = max(5, limit // 3), 2 if int(addr, 16) >= h.O1_FROM else VARIANTS
+    limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
+    # a big `runs` buys more fresh starts, not longer stuck ones, and more of them before the row counts as done
+    stale = max(STALE, limit // 15)
+    stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= h.O1_FROM else VARIANTS
     replies = quiet = blank = 0
     hardest = -4   # the last reply that was asked for at the highest effort
     exact, talk = h.score(best[4])[2], None
@@ -293,7 +300,7 @@ def work_row(args, guide, matched, row):
         talk = Talk(h.RULES + guide + FORMAT, packet)
         if best[1]:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far')
-    while not exact and replies < most and quiet < STALE and blank < 3:
+    while not exact and replies < most and quiet < stale and blank < 3:
         if s.runs >= limit and not (s.runs < limit + STRETCH and s.runs - s.rose < RISING and s.rose):
             break
         left = max(limit, min(s.rose + RISING, limit + STRETCH)) - s.runs

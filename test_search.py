@@ -124,6 +124,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(r['runs'], 20)   # two passes of 10 for a row up to 100 bytes
         r, _, _ = self.run_row(lambda k: reply(code((3, k % 10), (4, k // 10), (5, 9), (6, 9))), rounds=50, local_tries=0, runs=7)
         self.assertEqual(r['runs'], 8)   # the agent's own `runs`, and one more: its best rose on run 2
+        r, _, _ = self.run_row(lambda k: reply(code((3, k % 10), (4, k // 10 % 10), (5, k // 100), (6, 9))), local_tries=0, runs=200)
+        self.assertEqual(r['runs'], 200)   # a big one is used up: not cut off at harness.py's 16 replies
+        self.assertGreater(r['restarts'], 10)   # and it still starts over when stuck
         long = ['li r3, %d' % k for k in range(60)] + ['blr']
 
         def rising(wt, src, addr, sym, flags):   # one more instruction right each time: it goes on, but not forever
@@ -225,6 +228,8 @@ void f(int* p) {
         self.assertIn('20 compile runs per row up to 100 bytes, 24 up to 200, 30 above', search.describe_budget({}))
         self.assertNotIn('barriers', search.describe_budget({'local_tries': 0}))
         self.assertIn('50 compile runs per row, plus', search.describe_budget({'runs': 50}))
+        self.assertIn('and 16 replies per row', search.describe_budget({}))
+        self.assertIn('and 200 replies per row', search.describe_budget({'runs': 200}))
 
     def test_shared_rest(self):
         """A 429 rests every row of that key, for as long as the provider asked."""
