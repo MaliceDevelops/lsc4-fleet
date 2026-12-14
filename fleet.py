@@ -45,10 +45,10 @@ def log(*a):
     print(time.strftime('%H:%M:%S'), config.scrub(' '.join(map(str, a))), flush=True)
 
 
-def sh(cmd, cwd=None, inp=None, env=None):
+def sh(cmd, cwd=None, inp=None, env=None, ok=(0,)):
     r = subprocess.run(config.argv(cmd), cwd=cwd, input=inp, capture_output=True, env=env, timeout=600)   # a stalled git or gh raises
     out = r.stdout.decode('utf-8', 'replace')
-    if r.returncode:
+    if r.returncode not in ok:
         raise RuntimeError('%s failed: %s' % (' '.join(cmd[:5]), (r.stderr.decode('utf-8', 'replace') or out)[-500:]))
     return out
 
@@ -1049,6 +1049,92 @@ def push_late(ag, b):
     return state
 
 
+LISTS = {'matches.csv': r'([0-9A-F]{8}),', 'README.md': r'\| ([0-9A-F]{8}) \|'}   # files with a row an address, in address order
+
+
+def add_rows(old, ours, main, pat):
+    """main's text with the rows ours added since old, each at its address; None when ours did more than add rows, or main
+    has another row for one of their addresses."""
+    key = lambda line: (m := re.match(pat, line)) and m[1]
+    was, now, out = (collections.Counter(old.split('\n')), collections.Counter(ours.split('\n')), main.split('\n'))
+    new, have = list((now - was).elements()), {key(x): x for x in out if key(x)}
+    if was - now or not have or not all(map(key, new)) or len({key(x) for x in new}) < len(new):
+        return None
+    for x in new:
+        if key(x) in have:
+            if have[key(x)] != x:
+                return None
+            continue
+        rows = [i for i, y in enumerate(out) if key(y)]
+        out.insert(next((i for i in rows if int(key(out[i]), 16) > int(key(x), 16)), rows[-1] + 1), x)
+    return '\n'.join(out)
+
+
+def merge_main(ag, b):
+    """Merge main into the batch's branch when the two conflict; returns whether it did. Every match adds a row to the same
+    two lists, so a PR merged from anyone else can put each open one in conflict. Only what has one right answer is
+    resolved: the lists keep both sides' rows; a near miss that either side deleted (it matched) goes, and one that both
+    changed stays as main has it. Any other conflict raises: a person decides. Nothing is checked out, no source changes."""
+    fetch_main()
+    main, tip, near = git('rev-parse', 'origin/main').strip(), b['tip'], harness.NEAR_DIR + '/'
+    tree, *clash = git('-c', 'merge.renames=false', 'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', main, tip, ok=(0, 1)).rstrip('\0').split('\0')
+    if not clash:
+        return False
+    if odd := [f for f in clash if f not in LISTS and not f.startswith(near)]:
+        raise RuntimeError('both sides changed %s' % ', '.join(odd[:3]))
+    old, env = git('merge-base', main, tip).strip(), dict(os.environ, GIT_INDEX_FILE=os.path.join(tempfile.gettempdir(), 'fleet-%s.idx' % ag.name))
+    git('read-tree', tree, env=env)
+    for f in clash:
+        if f in LISTS:
+            text = add_rows(*(git('show', '%s:%s' % (x, f)) for x in (old, tip, main)), LISTS[f])
+            if text is None:
+                raise RuntimeError('both sides changed the same rows of %s' % f)
+            blob = git('hash-object', '-w', '--stdin', inp=text.encode('utf-8')).strip()
+        else:
+            here = [git('ls-tree', '--format=%(objectname)', x, f).strip() for x in (main, tip)]
+            blob = here[0] if all(here) else ''
+        git('update-index', *(['--add', '--cacheinfo', '100644,%s,%s' % (blob, f)] if blob else ['--force-remove', f]), env=env)
+    tree = git('write-tree', '--missing-ok', env=env).strip()   # (the clone fetches contents when they're read: main's own needn't be here)
+    files = lambda x, y: set(git('diff', '--no-renames', '--name-only', x, y).splitlines())
+    mine = files(old, tip)   # the PR must still change only what it changed, and its sources must be as they were checked
+    if more := files(main, tree) - mine | {f for f in files(tip, tree) & mine if f not in LISTS and not f.startswith(near)}:
+        raise RuntimeError('the merge would also change %s' % ', '.join(sorted(more)[:3]))
+    new = git('commit-tree', tree, '-p', tip, '-p', main, '-m', "%s: merge main, keeping both sides' rows\n\nAgent: %s" % (b['issue'], ag.line)).strip()
+    git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (new, b['branch']))   # (refused if anyone else pushed there)
+    with LOCK:
+        b['tip'] = new
+        save()
+    log('%s batch %d: #%d conflicted with main; merged main into it (%s)' % (ag.name, b['num'], b['pr'], ', '.join(sorted(clash)[:3])))
+    return True
+
+
+LOOK_SECS, LOOKED = 600, {}   # agent -> when unblock last asked GitHub
+
+
+def unblock(ag):
+    """Every 10 minutes: merge main into the agent's PRs that are out for review and conflict with it. Drafts wait: settle
+    does it right before one goes out, so main moving on doesn't fill them with merges."""
+    mine = {b['pr']: b for b in ag.batches if b.get('pr') and b.get('tip') and not b.get('draft')}
+    if not mine or time.time() - LOOKED.get(ag.name, 0) < LOOK_SECS:
+        return
+    LOOKED[ag.name] = time.time()
+    for p in json.loads(sh(['gh', 'pr', 'list', '-R', CPP, '--author', '@me', '--state', 'open', '--limit', '200',
+                            '--json', 'number,isDraft,mergeable,headRefOid']) or '[]'):
+        b = mine.get(p['number'])
+        if b and not p['isDraft'] and p['mergeable'] == 'CONFLICTING' and p['headRefOid'] == b['tip']:   # (else someone works on it)
+            unblock_one(ag, b)
+
+
+def unblock_one(ag, b):
+    try:
+        merge_main(ag, b)
+    except Exception as e:   # the PR stays as it is: GitHub shows the conflict, and the next look tries again
+        why = re.sub(r'\b[0-9a-f]{40}\b', '(commit)', str(e))[:200]
+        if b.get('stuck') != why:
+            b['stuck'] = why
+            log("%s batch %d: #%d: main is not merged in: %s" % (ag.name, b['num'], b['pr'], why))
+
+
 def settle(ag, b):
     """A finalized batch whose last rows are done: push their matches to its PR (or carry them on) and release the rest."""
     new = late(b)
@@ -1071,6 +1157,7 @@ def settle(ag, b):
             [r for r in new if r['addr'] not in b['pushed']])
     if b.get('draft') and b['pr']:   # its last rows are done: the draft may merge now
         try:
+            unblock_one(ag, b)
             try:
                 share(ag, b)
             except Exception as e:   # never worth holding the matches back
@@ -1472,6 +1559,7 @@ def tick(ag):
     for x in ag.batches:
         if x['final'] and not x['settled'] and set(x['running']) <= set(x['released']) and not x['queue']:
             settle(ag, x)   # a row still running that was already handed back is not ours: its batch need not wait for it
+    unblock(ag)
     if not ag.cur() and may_claim(ag) and (not rolling(ag) or free_slots(ag) >= refill(ag)):
         claim(ag)
 
