@@ -214,9 +214,7 @@ def ask_cli(b, messages, usage):
 
 
 def compile_check(wt, path, sym, flags):
-    env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + wt + '/src')
-    r = subprocess.run([PY, 'tools/match.py', path, sym, *flags.split()], cwd=wt, env=env, capture_output=True, text=True,
-                       creationflags=config.NOWIN)
+    r = config.match(wt, [path, sym, *flags.split()])
     return r.stdout + r.stderr
 
 

@@ -19,6 +19,7 @@ LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker aft
 
 DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
+            'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'agents': [], 'report_to_map': False}   # report_to_map: report.py sends your board to the map's sign-in mailbox
 # (on for a new install, see load(); an older settings.json without it keeps it off)
 
@@ -211,6 +212,17 @@ def compile_env(s=None):
                 INCLUDE=xdk(s) + '/include/xbox;' + WT + '/src')
 
 
+def match(wt, args, timeout=None):
+    """Run wt's tools/match.py with args: on this PC, or inside the `sandbox` Docker image when one is set."""
+    s = load()
+    if s['sandbox']:
+        import sandbox
+        return sandbox.match(s, wt, args, timeout)
+    env = dict(compile_env(s), INCLUDE=xdk(s) + '/include/xbox;' + wt + '/src')
+    return subprocess.run([PY, 'tools/match.py', *args], cwd=wt, env=env, capture_output=True, text=True, errors='replace',
+                          timeout=timeout, creationflags=NOWIN)
+
+
 # ---- setup ---------------------------------------------------------------------------------------------------------
 
 CRED = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential']   # git through your gh sign-in
@@ -263,9 +275,16 @@ def check():
     ok = all(os.path.exists(d + '/.git') and 'gh auth' in subprocess.run(['git', 'config', '--get-all', 'credential.helper'],
              cwd=d, capture_output=True, text=True, creationflags=NOWIN).stdout for d in (WT, RN))
     add('Fleet clones (state/cpp, state/rust)', ok, '', 'press "Set up repos"')
-    cl = xdk(s) + '/bin/win32/cl.exe'
-    ok = os.path.exists(cl) and '14.00.6251' in open(cl, 'rb').read().decode('utf-16le', 'ignore')
-    add('XDK compiler (cl 14.00.6251)', ok, cl, 'set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')
+    if s['sandbox']:
+        r = subprocess.run(['docker', 'run', '--pull=never', '--rm', '--network', 'none', '-v', s['sandbox_volume'] + ':/work:ro',
+                            '--entrypoint', 'test', s['sandbox'], '-f', '/work/stage1/XDK/bin/win32/cl.exe'],
+                           capture_output=True, text=True, errors='replace', creationflags=NOWIN) if shutil.which('docker') else None
+        add('XDK compiler (in the Docker sandbox)', r and not r.returncode, s['sandbox'] if r and not r.returncode else
+            r.stderr.strip()[-200:] if r else 'docker is not on PATH', 'start Docker Desktop; docs/DOCKER.md says what the image and volume hold')
+    else:
+        cl = xdk(s) + '/bin/win32/cl.exe'
+        ok = os.path.exists(cl) and '14.00.6251' in open(cl, 'rb').read().decode('utf-16le', 'ignore')
+        add('XDK compiler (cl 14.00.6251)', ok, cl, 'set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')
     img = s['image']
     ok = bool(img) and os.path.exists(img) and open(img, 'rb').read(2) == b'MZ'
     add('Game image (TU8 image.bin)', ok, img, 'set the image.bin you built (Rust repo JOIN.md, "Build the TU8 image")')
@@ -297,8 +316,10 @@ def opencode_exe():
 def smoke(s):
     """match.py on the first matched row: proves compiler, image and clone agree."""
     row = open(WT + '/matches.csv', encoding='utf-8').read().splitlines()[1].split(',')
-    r = subprocess.run([PY, 'tools/match.py', 'src/%s.cpp' % row[0], row[1], *row[2].split()], cwd=WT, env=compile_env(s),
-                       capture_output=True, text=True, errors='replace', timeout=300, creationflags=NOWIN)
+    try:
+        r = match(WT, ['src/%s.cpp' % row[0], row[1], *row[2].split()], timeout=300)
+    except RuntimeError as e:   # the sandbox did not run
+        return False, str(e)
     ok = '-> EXACT' in r.stdout
     return ok, '%s EXACT' % row[0] if ok else (r.stdout + r.stderr).strip()[-300:]
 

@@ -527,12 +527,11 @@ def full_check(sha):
             log('full check of main %s: the worktree would not match it (a file stayed open); trying at the next PR' % sha[:8])
             return
         open(T + '/fleet-check.last', 'w').close()
-        env = dict(config.compile_env(), INCLUDE=config.xdk() + '/include/xbox;' + WT + '/src')
         log('full check of main %s started' % sha[:8])
         for ag in AGENTS:
             if ACTIVITY.get(ag.name, [''])[0].startswith('batch'):
                 ACTIVITY[ag.name][0] += '; waiting for the full check of main %s (about 10 min)' % sha[:8]
-        r = subprocess.run([PY, 'tools/match.py', '--all'], cwd=WT, env=env, capture_output=True, text=True, errors='replace')
+        r = config.match(WT, ['--all'])
         n, tot = check_counts(r.stdout)
         log('full check of main %s: %d of %d EXACT, exit %d' % (sha[:8], n, tot, r.returncode))
         if r.returncode == 0 and tot and n == tot:
@@ -1462,6 +1461,9 @@ def main():
                 threading.Thread(target=worker, args=(ag, k), daemon=True).start()
     threading.Thread(target=base, daemon=True).start()   # the first full check runs while the first batch does
     threading.Thread(target=keepup, daemon=True).start()
+    if SETTINGS['sandbox']:
+        import sandbox
+        sandbox.ON = True   # only this process keeps containers open (settings: sandbox_warm)
     log('fleet up: ' + ', '.join('%s on %d keys x %d, %d rows a claim' % (g.name, len(g.keys), g.jobs, g.count) for g in AGENTS))
     for ag in AGENTS:   # one supervisor per agent: a 10-minute nextbatch claim for one never holds up another
         threading.Thread(target=supervise, args=(ag,), daemon=True).start()
