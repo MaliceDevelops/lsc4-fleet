@@ -808,8 +808,10 @@ def release(ag, b, misses, why=None):
     out += ['', 'gave up: ' + (why[1] if why else 'out-of-budget: missed within the harness budget of two conversations of up to 8 rounds and 10-15 compile runs'),
             '', 'Agent: ' + ag.line]
     url = gh_body(['issue', 'comment', b['issue'], '-R', CPP], '\n'.join(out))
-    b['released'] += [r['addr'] for r in misses]
-    b.setdefault('release_urls', []).append(url)
+    with LOCK:   # saved as it posts: a restart before some later save posted the same release again
+        b['released'] += [r['addr'] for r in misses]
+        b.setdefault('release_urls', []).append(url)
+        save()
     log('%s batch %d: released %d (%s)' % (ag.name, b['num'], len(misses), url))
 
 
@@ -1546,12 +1548,12 @@ def selftest():
         body = pr_body(ag, dict(b, rows=[['-', a, 24, ''] for a in big], results=big, pushed=list(big), running={}))
         assert len(body) <= PR_BODY_MAX and body.endswith('Agent: tester/muse (muse-ember-1.1)') and '**Check:**' in body
         assert ('| Function |' not in body) == short and '82%06X' % (n - 1) in body
-    said, keep_gh, keep_log = [], gh_body, log   # a release comment states the same budget
-    globals().update(gh_body=lambda args, text: said.append(text) or 'u', log=lambda *a: None)
+    said, keep_gh, keep_log, keep_save = [], gh_body, log, save   # a release comment states the same budget
+    globals().update(gh_body=lambda args, text: said.append(text) or 'u', log=lambda *a: None, save=lambda: None)
     try:
         release(ag, dict(b, released=[]), [dict(addr='82000020', score='3/7', diff=[])])
     finally:
-        globals().update(gh_body=keep_gh, log=keep_log)
+        globals().update(gh_body=keep_gh, log=keep_log, save=keep_save)
     assert 'up to two fresh conversations of up to 8 rounds each (plus up to %d more while the score still rises)' % harness.EXTRA in said[0]
     # settings stop_at: from then on the agent starts nothing; rows nobody started go back, running ones finish
     kept, calls, keep_settle, keep_push = (config.load, release, finalize, claim, save), [], settle, push_late
@@ -1753,7 +1755,23 @@ def selftest():
     selftest_claim_lock()
     selftest_r7()
     selftest_r8()
+    selftest_release_saves()
     print('selftest ok')
+
+
+def selftest_release_saves():
+    """a release is saved as it posts: the tail-miss release in tick() saved nothing, so a restart before the next save
+    posted 82393068's release on #105 again (12-14)"""
+    saved, keep = [], (gh_body, save, log, config.me)
+    globals().update(gh_body=lambda args, text: 'url', save=lambda: saved.append(1), log=lambda *a: None)
+    config.me = lambda: 'me'
+    try:
+        b = dict(num=73, issue='105', released=[])
+        release(Agent('muse=muse:200:3'), b, [dict(addr='82393068', exact=False, score='0/0')])
+        assert b['released'] == ['82393068'] and saved
+    finally:
+        globals().update(gh_body=keep[0], save=keep[1], log=keep[2])
+        config.me = keep[3]
 
 
 def main():
