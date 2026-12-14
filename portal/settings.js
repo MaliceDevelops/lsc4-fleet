@@ -40,6 +40,10 @@ function agentForm(a, i) {
     a.connect === 'litellm' ? field(a, 'litellm_model', 'LiteLLM model', 'provider/model, as LiteLLM names it') : '',
     a.connect === 'litellm' ? field(a, 'base_url', 'API address', 'empty unless the provider needs one') : '',
     field(a, 'model', 'Model in your Agent line', 'empty: the model id'),
+    `<label class="f"><span>Search loop</span><select data-k="loop">${[['', 'One file per reply'], ['search', 'Several variants per reply']].map(([k, v]) => `<option value="${k}" ${(a.loop || '') === k ? 'selected' : ''}>${v}</option>`).join('')}</select><small>several variants: more compiles per reply, best with the Docker sandbox's open containers</small></label>`,
+    cli ? '' : `<label class="f"><span>Reasoning effort</span><select data-k="effort">${['', 'low', 'medium', 'high', 'max'].map(k => `<option value="${k}" ${(a.effort || '') === k ? 'selected' : ''}>${k || 'not sent'}</option>`).join('')}</select><small>the several-variants loop asks for max on near misses and low after an unusable reply</small></label>`,
+    cli ? '' : `<label class="f"><span>Stream replies</span><input type="checkbox" class="switch" data-k="stream" ${a.stream === true ? 'checked' : ''}><small>for a provider that drops long requests</small></label>`,
+    p.usage_url ? field(a, 'usd_per_hour', 'Spending limit, dollars an hour', 'of the whole account, whoever uses it. 0: no limit', 'type="number" min="0" step="any"') : '',
     field(a, 'helps', 'Only retries the misses of', 'another agent\'s name: this one then claims nothing and gives each row that agent misses one more try. Empty: it claims its own rows'),
     cli ? '' : field(a, 'max_tokens', 'Max tokens per reply', 'empty: 24000. Lower it if the provider refuses; 0 sends none', 'type="number" min="0"'),
   ].join('');
@@ -53,7 +57,8 @@ function agentForm(a, i) {
       <label class="f"><span>How it connects</span><select data-k="connect">${Object.entries(CONNECT).map(([k, v]) => `<option value="${k}" ${a.connect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       ${a.connect === 'direct' ? field(a, 'base_url', 'API address', 'base URL, before /chat/completions') : ''}
       ${field(a, 'api_model', 'Model id', cli ? 'empty: the CLI\'s default' : 'exactly as the provider names it')}
-      ${field(a, 'jobs', 'Functions at the same time', '', 'type="number" min="1" max="16"')}
+      ${!cli && a.adaptive === true ? '' : field(a, 'jobs', 'Functions at the same time', '', 'type="number" min="1" max="16"')}
+      ${cli ? '' : `<label class="f"><span>As many as the provider keeps up with</span><input type="checkbox" class="switch" data-k="adaptive" ${a.adaptive === true ? 'checked' : ''}><small>${a.adaptive === true ? 'on: functions at the same time rise while more of them bring more output, and drop when the provider refuses' : 'sets the functions at the same time by itself, from the replies that come back'}</small></label>`}
       ${field(a, 'batch', 'Functions per batch (one PR)', '', 'type="number" min="1" max="200"')}
     </div>
     <details class="more"><summary>More options</summary><div class="fields">${more}</div></details>
@@ -324,7 +329,7 @@ $('#agents').onclick = async e => {
     let name = k.replace(/[^a-z0-9]/g, '');
     for (let n = 2; taken.has(name); n++) name = k.replace(/[^a-z0-9]/g, '') + n;
     s.agents.push({ name, preset: k, connect: p.connect, base_url: p.base_url || '', api_model: p.api_model || '', litellm_model: p.litellm_model,
-      litellm_params: p.litellm_params, jobs: p.connect.endsWith('-cli') ? 1 : 3, batch: p.connect.endsWith('-cli') ? 20 : 60, enabled: true, keys: [] });
+      litellm_params: p.litellm_params, jobs: p.connect.endsWith('-cli') ? 1 : 3, batch: p.connect.endsWith('-cli') ? 20 : 60, enabled: true, keys: [], ...(p.defaults || {}) });
     V.settings = s;
     draw(V);
     setDirty(true);
@@ -351,7 +356,7 @@ $('#agents').onclick = async e => {
   } catch (err) { /* shown in #err */ }
 };
 // a change of connection shows that connection's fields
-$('#agents').onchange = e => { if (e.target.dataset.k === 'connect') { V.settings = readForm(); draw(V); } };
+$('#agents').onchange = e => { if (['connect', 'adaptive'].includes(e.target.dataset.k)) { V.settings = readForm(); draw(V); } };
 const fleet = action => async () => {
   try {
     if (dirty) await save();

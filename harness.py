@@ -16,10 +16,11 @@ Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: 
 (the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
 matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
 """
-import argparse, concurrent.futures as cf, difflib, glob, hashlib, json, os, posixpath, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, concurrent.futures as cf, contextlib, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config
 import harness_feedback as hf
+import provider
 from functools import lru_cache
 
 TOOLS, PY, HERE = config.STATE, config.PY, config.HERE
@@ -246,6 +247,7 @@ The repo's guide, HOW-TO-MATCH.md:
 
 def parse_reply(text):
     """(source, symbol, flags) from a model reply; source or symbol None when missing."""
+    text = re.sub(r'```(?:variant|json)[ \t]*\n.*?```', '', text, flags=re.S)   # search.py's edits of the block
     blocks = re.findall(r'```(?:cpp|c\+\+|c)?[ \t]*\n(.*?)```', text, re.S)
     sym = re.search(r'symbol:\s*`?([A-Za-z_][\w:~]*)`?', text)
     fl = re.search(r'flags:\s*`?(%s)`?' % config.FLAGS.pattern, text)
@@ -278,6 +280,7 @@ def score(out):
 MAX_TOKENS = 24000  # --max-tokens; a reply that spends it all on reasoning comes back empty
 
 
+REST = {}   # worker -> when its calls may go on after a 429: one wait for all its rows, not a retry storm
 RATE, LOG_LOCK = {}, threading.Lock()  # latest x-ratelimit-* response headers per worker; one writer at a time
 
 
@@ -293,6 +296,21 @@ def log_event(args, what, addr, n='', rnd=0, out='', best=(-1.0,), usage=(0, 0),
         f.write(line + '\n')
 
 
+CALLER = threading.local()   # .addr: the row this thread works on, for log_call
+
+
+def log_call(worker, what, **more):
+    """One line in state/<worker>/harness/calls.jsonl for the portal's Workers page. what: ask (a model call goes out),
+    reply, failed (it is tried again, or the row is given up), hold (waiting for the spending limit), line (waiting for a
+    call of the same key to end, provider.Pace)."""
+    if getattr(CALLER, 'addr', None):
+        if 'why' in more:   # an error can quote the key it was sent
+            more['why'] = config.scrub(more['why'])[:200]
+        line = json.dumps(dict(t=round(time.time(), 1), addr=CALLER.addr, what=what, **more))
+        with LOG_LOCK, open('%s/%s/harness/calls.jsonl' % (TOOLS, worker), 'a', encoding='utf-8') as f:
+            f.write(line + '\n')
+
+
 def http_error(code, body):
     """A failed call's error: the body's start, plus `[reset <ms>]` when the body says when a rate limit resets
     (OpenRouter's daily free allowance), so the fleet can rest the worker until then."""
@@ -300,30 +318,77 @@ def http_error(code, body):
     return '%s %s%s' % (code, body[:300], ' [reset %s]' % m.group(1) if m else '')
 
 
-def ask(worker, messages, usage):
+def ask(worker, messages, usage, effort=None):
+    """The worker's reply, its tokens added to usage. effort: this call's reasoning effort, when the agent sets one."""
     b = BACKENDS[worker]
     if b['connect'].endswith('-cli'):
-        return ask_cli(b, messages, usage)
+        t0, before = time.time(), list(usage)
+        log_call(worker, 'ask')
+        try:
+            reply = ask_cli(b, messages, usage)
+        except Exception as e:
+            log_call(worker, 'failed', why=str(e))
+            raise
+        log_call(worker, 'reply', secs=round(time.time() - t0, 1), tok=[usage[0] - before[0], usage[1] - before[1]])
+        return reply
+
+    def say(*a, **k):   # wait_for_budget's one line when it holds a call
+        log_call(worker, 'hold')
+        print(*a, **k)
     body = {'model': b['api_model'], 'messages': messages}
     if b.get('max_tokens', MAX_TOKENS):   # some providers cap it lower (settings: max_tokens, 0 = don't send)
         body['max_tokens'] = b.get('max_tokens', MAX_TOKENS)
+    if b.get('effort'):
+        body['reasoning_effort'] = effort or b['effort']
+    if b.get('stream'):
+        body.update(stream=True, stream_options={'include_usage': True})
     key = b['key'] if b['connect'] == 'direct' else config.proxy_key(worker)   # a LiteLLM proxy holds the real key itself
+    pace = provider.pace(b)   # None: the agent has a fixed number of rows
     for attempt in range(4):
+        while (wait := REST.get(worker, 0) - time.time()) > 0:
+            time.sleep(min(wait, 5) + random.random())   # not all at once when it ends
+        provider.wait_for_budget(b, say)
         try:
-            req = urllib.request.Request(b['url'], json.dumps(body).encode(), {'Content-Type': 'application/json',
-                                                                               'Authorization': 'Bearer ' + key})
-            resp = urllib.request.urlopen(req, timeout=900)
-            RATE[worker] = {k.lower(): v for k, v in resp.headers.items() if 'ratelimit' in k.lower()} or None
-            r = json.load(resp)
-            u = r.get('usage') or {}
+            with pace.call(lambda: log_call(worker, 'line')) if pace else contextlib.nullcontext({}) as out:
+                t0 = time.time()
+                log_call(worker, 'ask', **({'effort': body['reasoning_effort']} if body.get('reasoning_effort') else {}))
+                try:
+                    req = urllib.request.Request(b['url'], json.dumps(body).encode(), {'Content-Type': 'application/json',
+                                                                                       'Authorization': 'Bearer ' + key})
+                    resp = urllib.request.urlopen(req, timeout=900)
+                    RATE[worker] = {k.lower(): v for k, v in resp.headers.items() if 'ratelimit' in k.lower()} or None
+                    r = provider.read_stream(resp) if b.get('stream') else json.load(resp)
+                    u = r.get('usage') or {}
+                    out.update(ok=True, tokens=u.get('completion_tokens') or 0)
+                except urllib.error.HTTPError as e:
+                    if e.code in (408, 429) or e.code >= 500:   # (a bad request or key says nothing about how many calls it takes)
+                        after = (e.headers or {}).get('Retry-After') or ''
+                        out.update(status=e.code, retry_after=min(int(after), 900) if after.isdigit() else 0)
+                    raise
+                except Exception:
+                    out.update(status=0)
+                    raise
             usage[0] += u.get('prompt_tokens', 0); usage[1] += u.get('completion_tokens', 0)
-            return r['choices'][0]['message'].get('content') or ''
+            text = r['choices'][0]['message'].get('content') or ''
+            log_call(worker, 'reply', secs=round(time.time() - t0, 1), tok=[u.get('prompt_tokens', 0), u.get('completion_tokens', 0)])
+            return text
         except urllib.error.HTTPError as e:
             err = http_error(e.code, e.read().decode('utf-8', 'replace'))
+            log_call(worker, 'failed', code=e.code, why=' '.join(re.sub(r'<[^>]*>', ' ', err).split()))
+            if e.code in (400, 422) and body.get('reasoning_effort') not in (None, b['effort']):
+                body['reasoning_effort'] = b['effort']   # it doesn't know this call's effort: the agent's own
+                continue
             if 400 <= e.code < 500 and e.code not in (408, 429):   # a bad request or key: retrying won't help
                 break
+            if e.code == 429 and pace:   # its line rests for everyone already
+                continue
+            if e.code == 429:
+                after = (e.headers or {}).get('Retry-After') or ''
+                REST[worker] = max(REST.get(worker, 0), time.time() + (min(int(after), 900) if after.isdigit() else 20 * (attempt + 1)))
+                continue
         except Exception as e:  # rate limits and network hiccups: back off and retry
             err = e
+            log_call(worker, 'failed', why='%s: %s' % (type(e).__name__, e))
         time.sleep(20 * (attempt + 1))
     raise RuntimeError('model call failed: %s' % err)
 
@@ -523,8 +588,7 @@ def compile_bytes(wt, name, raw, sym, flags):
                 os.makedirs(os.path.dirname(os.path.join(d, n)), exist_ok=True)
                 open(os.path.join(d, n), 'wb').write(b)
         open(os.path.join(d, name), 'wb').write(raw)
-        r = config.run_tree([PY, wt + '/tools/match.py', os.path.join(d, name), sym, *flags.split()], config.COMPILE_SECS,
-                            cwd=d, env=config.compile_env())
+        r = config.match(wt, [os.path.join(d, name), sym, *flags.split()], config.COMPILE_SECS, cwd=d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     out = Run(unroot(unroot(unroot(r.stdout + r.stderr, d, ''), config.pins()['cl'], 'XDK/'), config.xdk(), 'XDK/'))   # (feedback
@@ -685,6 +749,8 @@ def packet(wt, n, addr, size, hint, matched):
                         creationflags=config.NOWIN).stdout
     a0, end = int(addr, 16), int(addr, 16) + size
     words = [l for l in gx.splitlines() if re.match(r'[0-9A-F]{8} ', l) and a0 <= int(l[:8], 16) < end]
+    if not words:   # without the game's code the model can only guess
+        raise RuntimeError('gx.py printed no listing for %s: check the game image and state/rust' % addr)
     try:
         image = open(config.compile_env()['GTA4_IMAGE'], 'rb')
     except (KeyError, OSError):
@@ -703,11 +769,17 @@ def packet(wt, n, addr, size, hint, matched):
 
 
 def work(args, guide, matched, row):
+    CALLER.addr = row[1]
     try:
+        if BACKENDS.get(args.worker, {}).get('loop') == 'search':   # the agent's `loop` setting: several sources per reply
+            import search
+            return search.work_row(args, guide, matched, row)
         return work_row(args, guide, matched, row)
     except Exception:
         log_event(args, 'error', row[1], row[0])   # so the portal stops showing the row as running
         raise
+    finally:
+        CALLER.addr = None
 
 
 def work_row(args, guide, matched, row):
@@ -1703,4 +1775,5 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.modules['harness'] = sys.modules['__main__']   # search.py imports it by name: one copy, with these arguments
     main()

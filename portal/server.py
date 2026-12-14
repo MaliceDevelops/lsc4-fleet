@@ -13,9 +13,10 @@ import argparse, collections, csv, glob, hashlib, hmac, http.server, io, json, o
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))   # config.py and harness.py live one folder up
+sys.path[:0] = [os.path.dirname(HERE), HERE]   # config.py and harness.py live one folder up, workers.py here
 import config  # noqa: E402
 import report  # noqa: E402
+import workers  # noqa: E402
 
 HOME = os.path.expanduser('~').replace('\\', '/')
 TOOLS = config.STATE   # every worker's harness logs and the fleet's state files
@@ -453,7 +454,7 @@ def fleet_setup(s=None):
     """Per agent from settings.json: keys, jobs per key, claim size, stop time, and its harness workers (one per key)."""
     s = s or config.load()
     ws = config.workers(s)
-    return {a['name']: dict(keys=len(a.get('keys') or []), jobs=a.get('jobs'), claim=a.get('batch'), stop_at=a.get('stop_at'),
+    return {a['name']: dict(keys=len(a.get('keys') or []), jobs=workers.per_key(a), adaptive=a.get('adaptive') is True, claim=a.get('batch'), stop_at=a.get('stop_at'),
                             workers=[w for w, i in ws.items() if i.get('agent') == a['name']]) for a in s.get('agents', [])}
 
 
@@ -488,7 +489,7 @@ def fleet_timeline(path=None, setup=None):
         ts = [(t, w) for (a, w), t in last.items()]
         su = setup.get(ag) or {}
         done = [e for w in su.get('workers', []) for e in list(EVENTS.get(w, [])) if e.get('what') == 'done' and now - e['t'] < 1800]
-        out.append({'keys': su.get('keys'), 'jobs': su.get('jobs'), 'claim': su.get('claim'), 'stop_at': su.get('stop_at'),
+        out.append({'keys': su.get('keys'), 'jobs': su.get('jobs'), 'adaptive': su.get('adaptive'), 'claim': su.get('claim'), 'stop_at': su.get('stop_at'),
                     'pace': 2 * len(done), 'pace_exact': 2 * sum(bool(e.get('exact')) for e in done),'agent': ag, 'started': min((t for t, w in ts if w == 'start'), default=None),
                     'ended': max((t for t, w in ts if w == 'done'), default=None) if b['final'] else None, 'batch': b['num'], 'issue': b.get('issue'), 'pr': b.get('pr'), 'final': b['final'],
                     'cells': cells, 'tips': tips, 'activity': act[0] if act else None, 'bytes': sum(r[2] for r in b['rows']),
@@ -871,7 +872,7 @@ def map_wait(name, ok, seen=None):
     report.waits(w)
 
 
-RUNNING = [0, []]   # when read, what: the settings page polls every 2 s, PowerShell takes about one
+RUNNING = [0, [], {}]   # when read, what, and since when each runs: the settings page polls every 2 s, PowerShell takes about one
 
 
 def fleet_running():
@@ -882,13 +883,14 @@ def fleet_running():
         procs = processes()
     except Exception:
         return []
-    out = []
+    out, since = [], {}
     for r in procs:
         c = (r.get('CommandLine') or '').replace('\\', '/')
         m = re.search(r'--fleet\s+"?(\w+)=', c)
         if m and config.HERE + '/fleet.py' in c:
             out.append(m.group(1))
-    RUNNING[:] = [time.time(), sorted(set(out))]
+            since[m.group(1)] = max(since.get(m.group(1), 0), created_at(r))
+    RUNNING[:] = [time.time(), sorted(set(out)), since]
     return RUNNING[1]
 
 
@@ -913,7 +915,21 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps') if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
+            if b.get('loop') != 'search':
+                b.pop('loop', None)   # harness.py's own loop
+            if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
+                b.pop('adaptive', None)   # `jobs` rows at once
+            if b.get('stream') is not True:
+                b.pop('stream', None)
+            if b.get('effort') not in ('low', 'medium', 'high', 'max'):
+                b.pop('effort', None)   # not sent
+            if str(b.get('usd_per_hour', '')).strip():
+                b['usd_per_hour'] = float(b['usd_per_hour'])
+                if not 0 <= b['usd_per_hour'] < 1e6:
+                    raise ValueError('agent %s: dollars an hour takes a number, 0 for no limit' % name)
+            else:
+                b.pop('usd_per_hour', None)
             b['helps'] = str(b.get('helps') or '').strip().lower()
             if b['helps'] and (b['helps'] == name or not NAME.match(b['helps'])):
                 raise ValueError('agent %s: "helps" takes another agent\'s name, or nothing' % name)
@@ -925,8 +941,9 @@ def save_settings(new):
                 else:
                     b.pop(k, None)   # an empty box means the default
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
-            if old.get(name, {}).get('stop_at'):   # set by hand (fleet.py past_stop), not on the page: keep it
-                b['stop_at'] = old[name]['stop_at']
+            for k in ('stop_at', 'runs', 'local_tries'):   # set by hand (fleet.py past_stop, search.py), not on the page: keep them
+                if k in old.get(name, {}):
+                    b[k] = old[name][k]
             agents.append(b)
         s['agents'] = agents
     config.save(s)
@@ -1050,6 +1067,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == '/api/state':
             with LOCK:
                 return self.send_json(dict(S, now=time.time()))
+        if path == '/api/workers':
+            return self.send_json(workers.view({a: RUNNING[2].get(a, 0) for a in fleet_running()}))
         if path == '/api/settings':
             return self.send_json(settings_view())
         if path == '/lock-ai-settings.cmd':   # the admin's step, as text to read here first (the page never runs it)
@@ -1227,7 +1246,7 @@ def selftest():
                 return e.code
         post = {'X-Portal': '1', 'Content-Type': 'application/json'}
         for h in ({}, {'X-Portal-Token': ''}, {'X-Portal-Token': TOKEN[0][:-1]}, {'X-Portal-Token': TOKEN[0] + 'x'}):   # the review's case: no pass
-            assert call('/api/state', h) == 403 and call('/api/settings', h) == 403 and call('/api/settings', dict(h, **post), b'{"max_prs": 1}') == 403
+            assert call('/api/state', h) == 403 and call('/api/workers', h) == 403 and call('/api/settings', h) == 403 and call('/api/settings', dict(h, **post), b'{"max_prs": 1}') == 403
         assert call('/api/state', {'X-Portal-Token': TOKEN[0]}) == 200 and call('/style.css', {}) == 200   # its own files hold no secret
         assert call('/api/nothing', dict(post, **{'X-Portal-Token': TOKEN[0]}), b'{}') == 404
         kp, report.PORT = report.PORT, srv.server_port   # the PC's own calls (the map's commands) carry it
@@ -1347,7 +1366,7 @@ def selftest():
                         {'t': 3.0, 'addr': 'Z', 'what': 'start'},   # Z: not in the batch
                         {'t': time.time() - 60, 'addr': 'Y', 'what': 'done', 'exact': True}]   # Y: an earlier batch's, 1 min ago
     setup = {'muse': dict(keys=2, jobs=4, claim=200, stop_at=9e9, workers=['t-muse'])}
-    assert fleet_timeline(d + '/fl.json', setup) == [{'keys': 2, 'jobs': 4, 'claim': 200, 'stop_at': 9e9, 'pace': 2, 'pace_exact': 2,
+    assert fleet_timeline(d + '/fl.json', setup) == [{'keys': 2, 'jobs': 4, 'adaptive': None, 'claim': 200, 'stop_at': 9e9, 'pace': 2, 'pace_exact': 2,
                                                'agent': 'muse', 'started': 5.0, 'ended': None, 'batch': 2, 'issue': None, 'pr': None, 'final': False,
                                                'cells': 'emrq', 'tips': [['A', 4, 'muse', None], ['B', 4, 'muse2', None],
                                                                                  ['C', 4, 'muse2', None], ['D', 4, None, None]],
@@ -1412,6 +1431,9 @@ def selftest():
         assert st['xdk'] == 'C:/x/XDK' and st['agents'][0]['keys'] == ['muse_1'] and st['agents'][0]['jobs'] == 4
         st['agents'][0]['stop_at'] = 123
         config.save(st)
+        for on, connect, want in ((True, 'direct', True), ('yes', 'direct', None), (True, 'claude-cli', None)):
+            save_settings({'agents': [{'name': 'muse', 'connect': connect, 'jobs': 4, 'adaptive': on}]})
+            assert config.load()['agents'][0].get('adaptive') is want, (on, connect)
         save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}]})
         assert config.load()['agents'][0]['stop_at'] == 123   # the page never sends it; saving keeps it
         assert st['report_to_map'] is True   # a new install starts with it on

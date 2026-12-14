@@ -24,7 +24,7 @@ every batch and claim no more.
 """
 import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
-import config, harness
+import config, harness, provider
 
 T, PY = harness.TOOLS, harness.PY
 SETTINGS = config.load()
@@ -104,13 +104,19 @@ def change(r):
     p = '%s/%s/harness/%s.json' % (T, r.get('helper') or r['key'], r['addr'])
     msgs = json.load(open(p, encoding='utf-8')) if os.path.exists(p) else []
     srcs = [harness.parse_reply(m['content'])[0] for m in msgs if m['role'] == 'assistant']
-    prev = next((s for s in reversed(srcs) if s and s.strip() != r['src'].strip()), None)
+    prev = r.get('before') or next((s for s in reversed(srcs) if s and s.strip() != r['src'].strip()), None)
     if prev is None:
         return 'the same source, built with %s' % r['flags']
     d = [l for l in difflib.unified_diff(prev.splitlines(), r['src'].splitlines(), lineterm='', n=0)
          if l[:1] in '+-' and l[:3] not in ('+++', '---') and l[1:].strip()]
     side = lambda c: ' / '.join(['`%s`' % config.plain(l[1:].strip()) for l in d if l[0] == c][:2]) or 'nothing'
     return '%s in place of %s' % (side('+'), side('-'))
+
+
+def slots(ag, key):
+    """How many rows this key works on at once: the agent's `jobs`, or what its provider keeps up with (`adaptive`)."""
+    p = provider.pace(harness.BACKENDS.get(key))
+    return p.rows() if p else ag.jobs
 
 
 class Agent:
@@ -264,6 +270,12 @@ def start_portal():
     return launch([PY, '-I', 'server.py'], PORTAL[0], T + '/portal.log')
 
 
+def revive_portal():
+    """The portal, started by a process of its own that ends: as this fleet's child it would go with it when stop() ends
+    the fleet's whole process tree, and the Stop button runs in the portal: the fleets after this one then kept running."""
+    return launch([PY, '-I', config.HERE + '/fleet.py', '--portal'], config.HERE, T + '/portal-start.log')
+
+
 def start_proxy(k):
     argv, d, env = config.proxy_argv(k, harness.BACKENDS[k])
     return launch(argv, d, d + '/proxy.log', env)
@@ -273,7 +285,7 @@ def services():
     """name -> (port, how to start it): every LiteLLM proxy this fleet's keys use, and the portal."""
     out = {k: (harness.BACKENDS[k]['port'], lambda k=k: start_proxy(k)) for ag in AGENTS for k in ag.keys if harness.BACKENDS[k]['port']}
     if KEEP_PORTAL:
-        out['portal'] = (PORTAL[1], start_portal)
+        out['portal'] = (PORTAL[1], revive_portal)
     return out
 
 
@@ -494,8 +506,8 @@ def worker(ag, key):
                 time.sleep(15)
             log('%s: proxy back' % key)
         with LOCK:
-            while not (b := next((b for b in ag.batches if b['queue']), None)):
-                LOCK.wait()
+            while not (b := next((b for b in ag.batches if b['queue']), None)) or ag.busy[key] >= slots(ag, key):
+                LOCK.wait(15)   # (how many rows an adaptive key takes changes without a word)
             addr = b['queue'].pop(0)
             b['running'][addr] = key
             ag.busy[key] += 1
@@ -609,7 +621,7 @@ def full_check(sha):
             if ACTIVITY.get(ag.name, [''])[0].startswith('batch'):
                 ACTIVITY[ag.name][0] += '; waiting for the full check of main %s (about 10 min)' % sha[:8]
         # (run from this app's folder, not the clone: see config's top; a row that never ends stops the whole check)
-        r = config.run_tree([PY, WT + '/tools/match.py', '--all'], full_secs(WT + '/matches.csv'), cwd=config.HERE, env=config.compile_env())
+        r = config.match(WT, ['--all'], full_secs(WT + '/matches.csv'))
         n, tot = check_counts(r.stdout)
         log('full check of main %s: %d of %d EXACT, exit %d' % (sha[:8], n, tot, r.returncode))
         if r.returncode == 0 and tot and n == tot:
@@ -742,14 +754,29 @@ def pr_body(ag, b):
     if b.get('carried'):
         out.append('It also carries %d rows that matched after an earlier batch\'s PR had closed: %s.'
                    % (len(b['carried']), ' '.join('`%s`' % x for x in b['carried'])))
-    out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness, every row. Budget: '
-            '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above, and up to 8 rounds per '
-            'conversation, plus up to %d more while its score is still rising; up to two fresh '
-            'conversations per row, each from the best earlier source; a %s-token reply budget. %d of the %d finished '
-            'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
-            % (ag.model, harness.EXTRA, '{:,}'.format(harness.BACKENDS[ag.keys[0]].get('max_tokens', harness.MAX_TOKENS)),
-               len(miss), len(res), tin / 1e6, tout / 1e6),
-            'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]   # None: the table, below
+    info = harness.BACKENDS[ag.keys[0]]
+    if info.get('loop') == 'search':
+        import search
+        local = [r['addr'] for r in ex if r.get('local')]
+        out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness\'s search loop, every '
+                'row. Budget: %s; a %s-token reply budget. Every compile counts as a run. %d of the %d finished rows missed within '
+                'it. The batch used %.1fM input and %.1fM output tokens.%s'
+                % (ag.model, search.describe_budget(info), '{:,}'.format(info.get('max_tokens', harness.MAX_TOKENS)), len(miss), len(res),
+                   tin / 1e6, tout / 1e6, ' A compiler barrier added without the model settled %s.' % ' '.join('`%s`' % a for a in local)
+                   if local else ''), 'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]
+    else:
+        out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness, every row. Budget: '
+                '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above, and up to 8 rounds per '
+                'conversation, plus up to %d more while its score is still rising; up to two fresh '
+                'conversations per row, each from the best earlier source; a %s-token reply budget. %d of the %d finished '
+                'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
+                % (ag.model, harness.EXTRA, '{:,}'.format(harness.BACKENDS[ag.keys[0]].get('max_tokens', harness.MAX_TOKENS)),
+                   len(miss), len(res), tin / 1e6, tout / 1e6),
+                'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]   # None: the table, below
+    other = [r for r in res if r['runs'] and (r.get('loop') == 'search') != (info.get('loop') == 'search')]
+    if other:   # the agent's loop setting changed while the batch ran
+        out.insert(-3, '%d of the rows ran on the harness\'s other loop, before this batch switched: %s.' % (
+            len(other), ' '.join('`%s`' % r['addr'] for r in other)))
     by = lambda r: '%s after %s' % (r['helper'].capitalize(), ag.by(r['key'])) if r.get('helper') else ag.by(r['key'])
     tables = (['| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|'] +
               ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), by(r), r['runs']) for r in ex],
@@ -962,7 +989,7 @@ CLAIM_BYTES_PER_ROW = 64   # a claim holds about this many bytes of code per row
 
 def claim_budget(ag):
     """(bytes of code a claim may hold, the fewest rows it takes): one row a slot, so every slot starts with one."""
-    return ag.count * CLAIM_BYTES_PER_ROW, len(ag.keys) * ag.jobs
+    return ag.count * CLAIM_BYTES_PER_ROW, sum(slots(ag, k) for k in ag.keys)
 
 
 MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut
@@ -1022,7 +1049,7 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
 
 def claim_wait(out):
     """Seconds before claiming again after nextbatch posted no claim. Its pick losing rows to another agent's claim
-    while it ran (vexel-ac's Muse fleet shares the small-row pool since 12-13) is a race: the next tick's fresh read
+    while it ran (several fleets share the small-row pool) is a race: the next tick's fresh read
     skips those rows. Anything else (PR limit, held rows) waits 10 minutes."""
     return 60 if 'were claimed while this ran' in out else 600
 
@@ -1159,7 +1186,7 @@ def tick(ag):
                  'other: not started'))
     with LOCK:
         # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
-        ready = b and not b['queue'] and 2 * sum(ag.jobs - ag.busy[k] for k in ag.keys) >= len(ag.keys) * ag.jobs
+        ready = b and not b['queue'] and 2 * sum(max(0, slots(ag, k) - ag.busy[k]) for k in ag.keys) >= sum(slots(ag, k) for k in ag.keys)
     if ready:
         finalize(ag, b)
     for x in ag.batches:   # a tail row that missed is released now: an unreleased miss makes nextbatch refuse the next claim
@@ -1403,7 +1430,15 @@ def selftest():
     assert list(services()) == ['ergo'] and services()['ergo'][0] == 4100
     global KEEP_PORTAL
     KEEP_PORTAL = True
-    assert services()['portal'][0] == PORTAL[1]
+    port, start = services()['portal']
+    assert port == PORTAL[1]
+    keep_launch, argv = globals()['launch'], []
+    globals()['launch'] = lambda a, *_: argv.append(a)
+    try:
+        start()
+    finally:
+        globals()['launch'] = keep_launch
+    assert argv == [[PY, '-I', config.HERE + '/fleet.py', '--portal']], argv   # never its own child: stop() ends those
     KEEP_PORTAL = False
     AGENTS.clear()
     with flock('fleet-selftest', 60):   # taken, held, released; a stale one is taken over
@@ -1517,6 +1552,12 @@ def selftest():
     harness.BACKENDS['muse']['max_tokens'] = 64000   # the PR states the agent's own reply cap (settings: max_tokens)
     assert 'a 64,000-token reply budget' in pr_body(ag, b)
     del harness.BACKENDS['muse']['max_tokens']
+    harness.BACKENDS['muse']['loop'] = 'search'   # its own budget, and the rows that ran before the switch
+    text = pr_body(ag, b)
+    assert '20 compile runs per row up to 100 bytes' in text and 'per conversation' not in text and 'on the harness\'s other loop' in text, text
+    assert text.index('other loop') < text.index('Runs until EXACT')
+    harness.BACKENDS['muse']['loop'] = ''
+    assert 'other loop' not in pr_body(ag, b)
     # GitHub refuses a PR body over 65,536 characters (batch 20's 593 rows): the table drops its Function column, then
     # becomes a plain address list, and the body always ends with its Check and Agent lines
     for n, short in ((300, False), (700, True), (2500, True)):
@@ -1768,11 +1809,16 @@ def main():
         ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(WT + '/matches.csv').read().splitlines()[1:]}
         for k in ag.keys:
             os.makedirs('%s/%s/harness' % (T, k), exist_ok=True)
-            for _ in range(ag.jobs):
+            p = provider.pace(harness.BACKENDS[k])
+            for _ in range(type(p).MOST + type(p).MOST // 4 if p else ag.jobs):   # (an adaptive key's threads mostly wait for their turn)
                 threading.Thread(target=worker, args=(ag, k), daemon=True).start()
     threading.Thread(target=base, daemon=True).start()   # the first full check runs while the first batch does
     threading.Thread(target=keepup, daemon=True).start()
-    log('fleet up: ' + ', '.join('%s on %d keys x %d, %d rows a claim' % (g.name, len(g.keys), g.jobs, g.count) for g in AGENTS))
+    if SETTINGS['sandbox']:
+        import sandbox
+        sandbox.ON = True   # only this process keeps containers open (settings: sandbox_warm)
+    log('fleet up: ' + ', '.join('%s on %d keys x %s, %d rows a claim' % (g.name, len(g.keys), '%d (adaptive)' % slots(g, g.keys[0]) if provider.pace(
+        harness.BACKENDS[g.keys[0]]) else g.jobs, g.count) for g in AGENTS))
     for ag in AGENTS:   # one supervisor per agent: a 10-minute nextbatch claim for one never holds up another
         threading.Thread(target=supervise, args=(ag,), daemon=True).start()
     while True:

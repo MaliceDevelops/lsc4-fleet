@@ -11,7 +11,8 @@ When you're done, their agents are matching rows, and they know how to see it, s
 - `fleet.py` runs one process per agent they set up. Each one claims a batch of C++ rows with the Rust repo's
   `tools/nextbatch.py --cpp` and asks its model for C++ that the Xbox 360 compiler turns into the game's exact bytes
   (`harness.py`). It then opens one PR per batch, with one commit per matched row, and releases the misses.
-- `portal/server.py` serves the portal (http://127.0.0.1:8787) and its settings page (`/settings.html`).
+- `portal/server.py` serves the portal (http://127.0.0.1:8787), its live view of every row (`/workers.html`) and its
+  settings page (`/settings.html`).
 - `config.py` reads every path and agent from `settings.json`, and the keys from `keys.json`. Both files, and the
   fleet's own clones and logs in `state/`, are theirs and gitignored.
 
@@ -167,6 +168,7 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | OpenRouter, Groq, xAI, Mistral | `openrouter`, `groq`, `xai`, `mistral` | that provider's site. Set `api_model` |
 | An OpenRouter key with no credit | `openrouter` | openrouter.ai/keys. Only `:free` models work: set `api_model` to the biggest (e.g. `nvidia/nemotron-3-ultra-550b-a55b:free`). It gets 50 requests a day (1000 once the account has bought $10 of credit, ever; `GET https://openrouter.ai/api/v1/key` shows `free_model_daily_requests`), so make it a helper: `helps` = their main agent's name (below) |
 | OpenCode Console credit or a Go plan | `opencode` | opencode.ai/console. Set `api_model` to a paid model id. Its free models (`*-free`, `big-pickle`) don't work with a key |
+| An invite code for Mikus's proxy | `mikus` | from him. Copy `$pre.defaults` into the agent too; read docs/MIKUS-PROXY.md first |
 | Any other OpenAI-compatible API | `custom` | set `base_url` and `api_model` |
 | A Claude API key | `anthropic` | platform.claude.com, API keys |
 | AWS credits | `bedrock` | no key: **them**, `aws login` |

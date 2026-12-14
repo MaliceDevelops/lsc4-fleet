@@ -441,8 +441,8 @@ def add_agent(ags, presets, preset):
         name = base + str(n)
     cli = p['connect'].endswith('-cli')
     return [dict(x) for x in ags] + [{k: x for k, x in dict(name=name, preset=preset, connect=p['connect'], base_url=p.get('base_url', ''),
-            api_model=p.get('api_model', ''), litellm_model=p.get('litellm_model'), litellm_params=p.get('litellm_params'), jobs=1 if cli else 3,
-            batch=20 if cli else 60, enabled=True).items() if x is not None}], name
+            api_model=p.get('api_model', ''), litellm_model=p.get('litellm_model'), litellm_params=p.get('litellm_params'),
+            **{**dict(jobs=1 if cli else 3, batch=20 if cli else 60, enabled=True), **(p.get('defaults') or {})}).items() if x is not None}], name
 
 
 def waits(new=None):
@@ -1091,6 +1091,8 @@ def selftest_wait():
         assert dest(ags[0]) == 'litellm  openrouter/x' and dest(dict(ags[0], connect='direct')) == 'direct  ' and \
             dest({'connect': 'direct', 'litellm_model': 'z'}) == 'direct  z'   # unchanged for an agent off LiteLLM
         ags[:] = [{'name': 'b', 'connect': 'direct', 'base_url': '', 'keys': []}]
+        new = add_agent(ags, config.PRESETS, 'mikus')[0][-1]   # a preset's own settings come with it
+        assert (new['loop'], new['jobs'], new['usd_per_hour'], new['stream']) == ('search', 10, 13, True), new
         assert add_agent(ags, P, 'opencode-free')[1] == 'opencodefree' and add_agent(ags, P, 'opencode-free')[0][-1]['connect'] == 'opencode-cli'
         # paths: typed on the map they wait; the board learns only that one waits, never the path
         opened = {}

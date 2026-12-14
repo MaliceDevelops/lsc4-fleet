@@ -31,6 +31,7 @@ LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker aft
 
 DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
+            'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'agents': [], 'report_to_map': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
 # (on for a new install, see load(); an older settings.json without it keeps it off)
@@ -41,6 +42,10 @@ DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'Sup
 PRESETS = {
     'muse': dict(label='Meta Muse', connect='direct', base_url='https://api.meta.ai/v1', api_model='muse-ember-1.1', logo='meta.svg'),
     'deepseek': dict(label='DeepSeek', connect='direct', base_url='https://api.deepseek.com/v1', api_model='deepseek-chat'),
+    # Mikus's proxy, for who has an invite code from him: docs/MIKUS-PROXY.md. defaults: the new agent's other settings.
+    'mikus': dict(label='Mikus proxy (DeepSeek V4.1 Flash)', connect='direct', base_url='https://llm.cappu.ch/v1',
+                  api_model='deepseek-v4-1-flash-1017', usage_url='https://llm.cappu.ch/api/usage',
+                  defaults=dict(loop='search', adaptive=True, jobs=10, batch=60, max_tokens=48000, stream=True, effort='high', usd_per_hour=13)),
     'openai': dict(label='OpenAI API', connect='direct', base_url='https://api.openai.com/v1', api_model='', logo='openai.svg'),
     'gemini': dict(label='Google Gemini', connect='direct', base_url='https://generativelanguage.googleapis.com/v1beta/openai', api_model=''),
     'openrouter': dict(label='OpenRouter', connect='direct', base_url='https://openrouter.ai/api/v1', api_model=''),
@@ -251,7 +256,12 @@ def workers(s=None):
             w = a['name'] + (str(i + 1) if i else '')
             model = plain(a.get('model') or a.get('api_model') or a['connect'])   # shown in PRs and claims
             d = dict(agent=a['name'], model=model, connect=a['connect'], api_model=a.get('api_model', ''), port=None,
-                     key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
+                     key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), loop=a.get('loop', ''),
+                     runs=int(a.get('runs') or 0), local_tries=int(a.get('local_tries', 40)),
+                     adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
+                     stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
+                     # (asked with the key, so only while the calls go to the preset's own address)
+                     usage_url=p.get('usage_url') if a.get('base_url', '').rstrip('/') == p.get('base_url') else None, line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
             if a['connect'] == 'direct':
                 d['url'] = a.get('base_url', '').rstrip('/') + '/chat/completions'
             elif a['connect'] == 'litellm':
@@ -401,6 +411,24 @@ def launch(argv, cwd, logpath, env=None):
                                 creationflags=0x08000000 | 0x200 | 0x01000000).pid
 
 
+NOBOX = []   # the self-tests put something here (scratch): they test this PC's own compiles, whatever its settings say
+
+
+def boxed(s=None):
+    """The Docker image every compile runs in (settings: sandbox), or '' when they run on this PC."""
+    return '' if NOBOX else (s or load()).get('sandbox') or ''
+
+
+def match(wt, args, secs, cwd=HERE, s=None):
+    """wt's tools/match.py with args, ended past secs: on this PC, or inside the sandbox (sandbox.py). Whoever calls it has
+    checked the sources it compiles and the flags it reads (harness.compile_bytes, smoke, fleet.full_check)."""
+    s = s or load()
+    if boxed(s):
+        import sandbox
+        return sandbox.match(s, wt, args, secs)
+    return run_tree([PY, wt + '/tools/match.py', *args], secs, cwd=cwd, env=compile_env(s))
+
+
 def xdk(s=None):
     return (s or load())['xdk'].replace('\\', '/').rstrip('/')
 
@@ -436,6 +464,7 @@ PINS = STATE + '/pins.json'   # what you OK'd (or what was first used): each pro
 # file's hash, and the XDK the compiler's copy came from
 RUN = STATE + '/run'   # the copies it runs: made at your OK (or first use), where only this app's folder's accounts may write
 EXES = ('git', 'gh', 'powershell', 'taskkill')   # run where they're installed (Program Files, Windows: admins only there)
+DOCKER = ('docker',)   # one of EXES while compiles run in the sandbox (exes)
 COPY = ('claude', 'codex', 'opencode')   # run from a copy (copy_in): where these are installed (.local\bin, ...)
 SIGNERS = {'claude': 'Anthropic, PBC', 'codex': 'OpenAI OpCo, LLC', 'opencode': 'Anomaly Innovations, Inc https://anoma.ly/'}   # (each
 # .exe of theirs: whom Windows names as its signer, a signature it checks out; another, or none, isn't run)
@@ -509,10 +538,18 @@ def pins():
                            "OK at the top of this PC's settings page" % (PINS, type(e).__name__)) from None
 
 
+def exes(s=None):
+    """EXES, and docker while compiles run in the sandbox: without it the fleet never starts docker, nor asks you to OK it."""
+    return EXES + (DOCKER if boxed(s) else ())
+
+
 def find(name):
     """Where Windows finds name on the PATH this started with (never in the working folder: see the top); opencode, else
-    as the OpenCode desktop app ships it."""
+    as the OpenCode desktop app ships it. Git for Windows' own mingw64/bin/git.exe, first on PATH in Git Bash, gives way to
+    its cmd/git.exe: only that one finds Git's shell with PATH as safe_path has it, and every sign-in through gh needs it."""
     p = shutil.which(name, path=FIND_PATH)
+    if name == 'git' and p and (m := re.fullmatch(r'(.+)[\\/](?:mingw64|clangarm64|usr)[\\/]bin[\\/]git\.exe', p, re.I)) and os.path.isfile(m[1] + '/cmd/git.exe'):
+        p = m[1] + '/cmd/git.exe'
     oc = os.path.expandvars(r'%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe')
     return (p or (oc if name == 'opencode' and os.path.isfile(oc) else '')).replace('\\', '/')
 
@@ -782,7 +819,10 @@ def ps_env(**kw):
 def compiler_changed(s=None):
     """'' when the copy of the XDK's compiler and headers that compiles run (copy_in 'cl') is as it was made, else why not
     to compile. It's made from the XDK in Settings at your OK, or at first use, or when Settings names another XDK. While no
-    other account may write the copy, a file is read only if its NTFS change number moved since it was hashed (unlike fast)."""
+    other account may write the copy, a file is read only if its NTFS change number moved since it was hashed (unlike fast).
+    In the sandbox nothing of that copy runs: its compiler is the one in the volume, which containers only read."""
+    if boxed(s):
+        return ''
     try:
         p, x = pins(), xdk(s)
         if p['xdk'] != x or not p['cl']:
@@ -807,7 +847,7 @@ def changes(p, s=None):
     for n, w in [(n, os.path.dirname(e)) for n, e in p['exe'].items() if e and n in COPY] + ([('cl', p['cl'])] if p['cl'] else []):
         out += [(f, "(gone since you OK'd it)" if not os.path.exists(f) else "(added since you OK'd it)" if f not in p['sha']
                  else "(changed since you OK'd it)", n, None) for f in unlike(p, w, SEEN)]
-    for n in list(dict.fromkeys([*p['exe'], *EXES, *COPY])) + (['cl'] if p['cl'] and p['xdk'] == xdk(s) else []):
+    for n in list(dict.fromkeys([*p['exe'], *exes(s), *COPY])) + (['cl'] if p['cl'] and p['xdk'] == xdk(s) else []):
         base, fs = source(n, s)
         inst = n not in COPY and n != 'cl'   # (run where it's installed, as EXES)
         if not fs:
@@ -846,7 +886,7 @@ def pin_ok(seen, s=None):
     try:
         p = pins()
     except RuntimeError:
-        return pin([n for n in EXES + COPY if not unsigned(n, *source(n, s))], s=s) if (
+        return pin([n for n in exes(s) + COPY if not unsigned(n, *source(n, s))], s=s) if (
             PINS, "(can't be read: OK records the programs again)") in shown else None
     want, cur = {}, changes(p, s)
     if {(f, w) for f, w in shown if w.startswith('(')} - {(f, why) for f, why, _, _ in cur}:
@@ -1075,7 +1115,7 @@ def programs():
     folder searched before it: whoever can write one of those can put a program of their own in its place."""
     dirs, out = [d for d in FIND_PATH.split(os.pathsep) if d], []   # (where your OK finds them: find)
     key = lambda p: os.path.normcase(os.path.abspath(p))
-    for p in [find(n) for n in EXES + COPY]:
+    for p in [find(n) for n in exes() + COPY]:
         if p and os.path.exists(p):
             k = next((i for i, d in enumerate(dirs) if key(d) == key(os.path.dirname(p))), 0)
             out += dirs[:k] + [os.path.dirname(p), p]
@@ -1099,7 +1139,7 @@ def guarded():
     return [HERE, HERE + '/portal', KEYS_FILE, SETTINGS_FILE, STATE, RUN] + [STATE + '/' + f for f in (
         'map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json', 'acl_ok.json')] + [
         d + s for d in (WT, RN) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')] + sorted(
-        p.replace('\\', '/') for g in ('*.py', '*.cmd', 'requirements.txt', 'portal/*', 'state/*/litellm.yaml') for p in glob.glob(HERE + '/' + g)) + [
+        p.replace('\\', '/') for g in ('*.py', '*.cmd', '*.sh', 'requirements.txt', 'portal/*', 'state/*/litellm.yaml') for p in glob.glob(HERE + '/' + g)) + [
         p.replace('\\', '/') for p in dict.fromkeys(py)]
 
 
@@ -1317,9 +1357,14 @@ def check(on=None):
     except RuntimeError as e:   # git changed since you OK'd it
         ok, fix = False, str(e)
     add('Fleet clones (state/cpp, state/rust)', ok, '', fix)
-    cl = xdk(s) + '/bin/win32/cl.exe'
-    ok = os.path.exists(cl) and '14.00.6251' in open(cl, 'rb').read().decode('utf-16le', 'ignore')
-    add('XDK compiler (cl 14.00.6251)', ok, cl, 'set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')
+    if boxed(s):
+        import sandbox
+        bad = sandbox.missing(s)
+        add('XDK compiler (in the Docker sandbox)', not bad, boxed(s), '%s (docs/DOCKER.md says what the image and volume hold)' % bad)
+    else:
+        cl = xdk(s) + '/bin/win32/cl.exe'
+        ok = os.path.exists(cl) and '14.00.6251' in open(cl, 'rb').read().decode('utf-16le', 'ignore')
+        add('XDK compiler (cl 14.00.6251)', ok, cl, 'set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')
     img = s['image']
     ok = bool(img) and is_image(img)
     add('Game image (TU8 image.bin)', ok, img, 'set the image.bin you built (Rust repo JOIN.md, "Build the TU8 image")')
@@ -1368,7 +1413,10 @@ def smoke(s):
         return False, '%s %s: not compiled' % (bad, harness.REPO_BAD)
     if why := compiler_changed(s):
         return False, why
-    r = run_tree([PY, WT + '/tools/match.py', WT + '/src/%s.cpp' % a], COMPILE_SECS, cwd=HERE, env=compile_env(s))
+    try:
+        r = match(WT, [WT + '/src/%s.cpp' % a], COMPILE_SECS, s=s)
+    except RuntimeError as e:   # the sandbox did not run
+        return False, str(e)
     ok = '-> EXACT' in r.stdout
     return ok, '%s EXACT' % a if ok else (r.stdout + r.stderr).strip()[-300:]
 
@@ -1390,10 +1438,12 @@ def scratch():
     d = tempfile.mkdtemp(prefix='lsc4-selftest-')
     keep = tempfile.tempdir, {k: os.environ.get(k) for k in ('TMP', 'TEMP')}, PINS, RUN
     tempfile.tempdir = os.environ['TMP'] = os.environ['TEMP'] = d
+    NOBOX.append(1)
     PINS, RUN = d + '/pins.json', d.replace('\\', '/') + '/run'   # (and never this PC's own record and copies)
     try:
         yield d
     finally:
+        NOBOX.pop()
         tempfile.tempdir, PINS, RUN = keep[0], keep[2], keep[3]
         for k, v in keep[1].items():
             if v is None:
@@ -1405,6 +1455,22 @@ def scratch():
 
 BASE_PY = getattr(sys, '_base_executable', sys.executable)   # the self-tests' Python itself: a venv's python.exe is a
 # launcher that, ended, ends all under it, so a test of ending a tree would pass with no tree ending done
+
+
+def selftest_find():
+    """Started from Git Bash, git is still Git for Windows' cmd/git.exe (find)."""
+    g, keep = globals(), FIND_PATH
+    d = tempfile.mkdtemp().replace('\\', '/')
+    try:
+        for p in ('/Git/mingw64/bin', '/Git/cmd', '/Other/mingw64/bin'):
+            os.makedirs(d + p)
+            open(d + p + '/git.exe', 'w').close()
+        for first, want in (('/Git/mingw64/bin', '/Git/cmd'), ('/Git/cmd', '/Git/cmd'), ('/Other/mingw64/bin', '/Other/mingw64/bin')):
+            g['FIND_PATH'] = d + first
+            assert os.path.normcase(find('git')) == os.path.normcase(d + want + '/git.exe'), (first, find('git'))
+    finally:
+        g['FIND_PATH'] = keep
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def selftest_r10():
@@ -2010,6 +2076,7 @@ def selftest():
     ku, unsigned = unsigned, lambda *a, **k: ''   # (their fake programs are copies of Windows' own: signed by Microsoft, or not at all)
     kpo, policy = policy, lambda n: '' if n == 'opencode' else kpo(n)   # (and OpenCode's settings folder came later: round 14)
     try:
+        selftest_find()
         selftest_r10()
         selftest_r11()
         selftest_r12()
@@ -2157,6 +2224,9 @@ def selftest():
         assert list(ws) == ['muse', 'muse2', 'ergo', 'cc', 'oc'], ws
         assert ws['muse']['url'] == 'https://api.meta.ai/v1/chat/completions' and ws['muse']['key'] == 'sk-a'
         assert ws['muse2']['key'] == 'sk-env' and ws['muse2']['of'] == 2
+        assert not ws['muse']['stream'] and not ws['muse']['effort'] and not ws['muse']['usd_per_hour']   # only for who sets them
+        ags = [dict(name=n, preset='mikus', connect='direct', base_url=u) for n, u in (('mk', PRESETS['mikus']['base_url']), ('mk', 'https://x.example/v1'))]
+        assert [workers(dict(DEFAULTS, agents=[x]))['mk']['usage_url'] for x in ags] == [PRESETS['mikus']['usage_url'], None]   # the key goes nowhere else
         assert ws['ergo']['port'] == 4100 and ws['ergo']['key'] == '' and ws['cc']['url'] is None
         p = ws['ergo']['litellm']['model_list'][0]['litellm_params']
         assert p == {'model': 'bedrock/converse/global.amazon.ergo-1.0', 'aws_profile_name': 'default', 'aws_region_name': 'us-east-1'}
