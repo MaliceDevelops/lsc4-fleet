@@ -257,8 +257,10 @@ def workers(s=None):
             model = plain(a.get('model') or a.get('api_model') or a['connect'])   # shown in PRs and claims
             d = dict(agent=a['name'], model=model, connect=a['connect'], api_model=a.get('api_model', ''), port=None,
                      key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), loop=a.get('loop', ''),
-                     runs=int(a.get('runs') or 0), local_tries=int(a.get('local_tries', 40)),
+                     runs=int(a.get('runs') or 0), early_stop=int(a.get('early_stop') or 0), local_tries=int(a.get('local_tries', 40)),
+                     rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # fleet.advance
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
+                     share_near=a.get('share_near') is True,   # fleet.share
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
                      # (asked with the key, so only while the calls go to the preset's own address)
                      usage_url=p.get('usage_url') if a.get('base_url', '').rstrip('/') == p.get('base_url') else None, line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))

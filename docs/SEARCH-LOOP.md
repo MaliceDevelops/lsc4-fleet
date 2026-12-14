@@ -27,12 +27,15 @@ decides what is EXACT.
 A variant is a text edit of the reply's own file. One that doesn't apply, or that brings in something the rules ban, is
 reported back and not compiled.
 
-## Settings (by hand, in the agent's entry)
+## Settings
+
+`loop` and `runs` (**Tries per function**) and `early_stop` are under the agent's More options; `local_tries` is set by hand in its entry.
 
 | Setting | Default | |
 |---|---|---|
 | `loop` | empty | `search` switches it on |
-| `runs` | by size | the compile budget per row |
+| `runs` | by size | the compile budget per row, and as many replies. A row still ends early after a fifteenth of it (at least 6) in replies in a row without a new listing |
+| `early_stop` | empty | **Stop early after**: a row below 80% stops after this many compiles in a row without a better score, and any row after 5 hours. A closer row keeps its whole budget: its next gain is often the match |
 | `local_tries` | 40 | the barrier compiles after a near miss; 0 turns them off |
 
 The PR states the budget that was used, counts every compile as a run, and names the rows a barrier settled.

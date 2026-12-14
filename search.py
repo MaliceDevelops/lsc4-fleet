@@ -22,6 +22,7 @@ KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded awa
 REPEATS = 4          # this many known listings in a row: start over
 STALE = 6            # this many replies in a row without a new listing: the row is done
 STRETCH, RISING = 10, 6   # up to 10 compiles past the budget while the best rose within the last 6
+CLOSE, LONGEST = 0.8, 5 * 3600   # with the agent's `early_stop`: a row this close keeps its whole budget, and none goes on longer (seconds)
 LOCAL, GAP = 40, 6   # local tries per row, on sources at most 6 instructions from the game's
 
 FORMAT = """
@@ -45,14 +46,35 @@ def budget(size, info, passes=2):
     return info.get('runs') or passes * h.cap(size)
 
 
+def most_replies(info, passes=2, rounds=8):
+    """Replies a row gets: harness.py's rounds, or with the agent's own `runs` enough to use them (a reply often holds one new file)."""
+    return max(passes * rounds, info.get('runs') or 0)
+
+
 def describe_budget(info, passes=2, rounds=8):
     """The budget in the PR's words (MODEL-TIERS.md asks each PR to state it)."""
     runs = '%d compile runs per row' % info['runs'] if info.get('runs') else (
         '%d compile runs per row up to 100 bytes, %d up to 200, %d above' % tuple(budget(s, info, passes) for s in (100, 200, 201)))
     local = info.get('local_tries', LOCAL)
+    if info.get('early_stop'):
+        runs += ' (a row below %d%% stops after %d without a better score, any row after %d hours)' % (100 * CLOSE, info['early_stop'], LONGEST // 3600)
     return ('%s, plus up to %d more while its score is still rising; up to %d sources per reply and %d replies per row%s'
-            % (runs, STRETCH, VARIANTS, passes * rounds, '; then, for a row at most %d instructions short, up to %d tries '
+            % (runs, STRETCH, VARIANTS, most_replies(info, passes, rounds), '; then, for a row at most %d instructions short, up to %d tries '
                'that only add compiler barriers, without the model' % (GAP, local) if local else ''))
+
+
+def hopeless(s, early, secs):
+    """Whether a row stops before its budget is used (`early_stop`): that many compiles in a row brought no better score and
+    the best is not close, or it ran for LONGEST. A close row's next gain is often the match itself, so it goes on."""
+    if not early:
+        return False
+    return secs >= LONGEST or s.runs - s.rose >= early and not (s.best and max(near(s.best.out)) >= CLOSE)
+
+
+def near(out):
+    """The shares of a compile's instructions that are equal: lined up, and by position."""
+    (a, at, _), (eq, tot, _) = h.aligned(out), h.score(out)
+    return a / at if at else 0, eq / tot if tot else 0
 
 
 def refused(src):
@@ -283,17 +305,26 @@ def work_row(args, guide, matched, row):
         s.add(best[1], best[2], best[3], 'your best source from before', best[4], counts=False)
     start, probes, told = best[0], len(files), set()
     h.log_event(args, 'start', addr, n, best=best, out=best[4])
-    limit, most = budget(size, info, args.passes), args.passes * args.rounds
-    stall, per = max(5, limit // 3), 2 if int(addr, 16) >= h.O1_FROM else VARIANTS
+    limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
+    # a big `runs` buys more fresh starts, not longer stuck ones, and more of them before the row counts as done
+    stale = max(STALE, limit // 15)
+    stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= h.O1_FROM else VARIANTS
+    used = min(getattr(args, 'used', 0), limit)   # compiles it had before the fleet restarted: they count
+    limit, early = max(limit - used, per), False
     replies = quiet = blank = 0
     hardest = -4   # the last reply that was asked for at the highest effort
     exact, talk = h.score(best[4])[2], None
     if not exact:
         packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(args.wt, n, addr, size, hint, matched))
         talk = Talk(h.RULES + guide + FORMAT, packet)
+        if tried := h.near_shared(args.wt, addr)[3] if args.seed else []:   # (a shared near miss says what failed)
+            talk.packet += '\n\nSomeone tried this function before. Their last ideas, none EXACT:\n' + '\n'.join('- ' + x for x in tried)
+            talk.head = talk.packet
         if best[1]:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far')
-    while not exact and replies < most and quiet < STALE and blank < 3:
+    while not exact and replies < most and quiet < stale and blank < 3:
+        if early := hopeless(s, info.get('early_stop'), time.time() - t0):
+            break
         if s.runs >= limit and not (s.runs < limit + STRETCH and s.runs - s.rose < RISING and s.rose):
             break
         left = max(limit, min(s.rose + RISING, limit + STRETCH)) - s.runs
@@ -308,17 +339,17 @@ def work_row(args, guide, matched, row):
             'Send a complete file; up to %d variants are welcome.' % (few - 1)))), usage, **effort)
         replies += 1
         tried, sym, flags, notes = candidates(reply, few)
-        used, fresh, top = 0, 0, None
+        new, fresh, top = 0, 0, None
         for k, (src, why) in enumerate(tried):
             for option in ([flags, '/O1'] if flags == '/O2' and int(addr, 16) >= h.O1_FROM else [flags]):
                 if (src.strip(), sym, option) in files:
                     notes.append('`%s` is a file you sent before; it was not compiled again.' % (why or 'the file'))
                     s.flat, s.repeats = s.flat + 1, s.repeats + 1
                     continue
-                if used >= left:
+                if new >= left:
                     break
                 t, same = s.add(src, sym, option, why, h.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
-                used += 1
+                new += 1
                 fresh += same is None and bool(h.score(t.out)[1])
                 if s.best is t and t.rank > best[0]:
                     best = (t.rank, src, sym, option, t.out)
@@ -341,9 +372,9 @@ def work_row(args, guide, matched, row):
         elif top:
             notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, h.feedback(top.out, packet)))
         key = hf.fingerprint([l for l in top.out.splitlines() if h.ROW.match(l)]) if top else ''
-        h.log_event(args, 'compile' if used else 'repeat' if tried else 'empty' if not reply.strip() else 'banned' if h.parse_reply(reply)[0] and sym else 'format',
+        h.log_event(args, 'compile' if new else 'repeat' if tried else 'empty' if not reply.strip() else 'banned' if h.parse_reply(reply)[0] and sym else 'format',
                     addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
-                    pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=used, fresh=fresh, loop='search')
+                    pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search')
         if exact:
             talk.log.append({'role': 'assistant', 'content': reply})
             break
@@ -374,11 +405,12 @@ def work_row(args, guide, matched, row):
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(talk.log, f, indent=1)
     eq, tot, exact = h.score(best[4])
-    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs, sym=best[2], flags=best[3],
+    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used, sym=best[2], flags=best[3],
              src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
              seed_probes=probes, restarts=s.restarts, local_runs=tries, local=bool(exact and s.runs > by_model),
              listings=len(s.listings), before=s.best.base if exact and s.best else None,
-             diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
+             diff=[l for l in best[4].splitlines() if l.startswith('**')][:3],
+             early=early, tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[-12:]])
     h.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
                 **{k: r[k] for k in ('runs', 'replies', 'loop', 'seed_probes', 'restarts', 'local_runs', 'local', 'listings')})
     if exact:
