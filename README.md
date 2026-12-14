@@ -5,7 +5,7 @@ something else.
 
 - Each agent claims a batch of rows with the Rust repo's `tools/nextbatch.py --cpp` and works through it.
 - Each batch becomes one PR, with one commit per matched row.
-- With **Rolling claims** on (an agent's More options), free slots get new functions while slow ones keep running: see
+- With **Rolling claims** on (a switch on the agent's card), free slots get new functions while slow ones keep running: see
   [docs/ROLLING.md](docs/ROLLING.md).
 - The smallest functions are claimed first, none over 256 bytes (an agent's **Biggest function**
   changes that). Ones your fleets missed come back after every untried one, those that used up their tries last.

@@ -61,8 +61,6 @@ function agentForm(a, i) {
     a.helps && a.close ? '' : `<label class="f"><span>Search loop</span><select data-k="loop">${[['', 'One file per reply'], ['search', 'Several variants per reply']].map(([k, v]) => `<option value="${k}" ${(a.loop || '') === k ? 'selected' : ''}>${v}</option>`).join('')}</select><small>several variants: more compiles per reply, best with the Docker sandbox's open containers</small></label>`,
     a.helps && a.close ? '' : field(a, 'runs', 'Tries per function', 'compiles of the model\'s code, with several variants per reply. Empty: 20, 24 or 30 by size. More tries hold a hard function\'s slot longer', 'type="number" min="1" max="1000"'),
     a.helps ? '' : field(a, 'early_stop', 'Stop early after', 'with several variants per reply: a function below 80% of its instructions right is released after this many tries without a better score, and any function after 5 hours. Empty: never', 'type="number" min="0" max="1000"'),
-    a.helps ? '' : field(a, 'pr_rows', 'Matches per PR', 'this many matches go out for review as soon as they are there, while the batch\'s slow functions run on in a draft. Empty: one PR per batch, a draft until its last function ends', 'type="number" min="1" max="200"'),
-    a.helps ? '' : `<label class="f"><span>Rolling claims</span><input type="checkbox" class="switch" data-k="rolling" ${a.rolling === true ? 'checked' : ''}><small>free slots get new functions while slow ones keep running: small claims, and a PR for about every 20 matches (or Matches per PR). Off: a whole batch per claim</small></label>`,
     a.helps ? '' : `<label class="f"><span>Share near misses</span><input type="checkbox" class="switch" data-k="share_near" ${a.share_near === true ? 'checked' : ''}><small>the best code for functions that used all their tries and got 80% or more of the instructions right goes in the C++ repo\'s near-misses folder, with its PRs</small></label>`,
     a.helps ? '' : effort,
     cli ? '' : `<label class="f"><span>Stream replies</span><input type="checkbox" class="switch" data-k="stream" ${a.stream === true ? 'checked' : ''}><small>for a provider that drops long requests</small></label>`,
@@ -82,7 +80,9 @@ function agentForm(a, i) {
       <label class="f"><span>Its job</span><select data-k="helps"><option value="">Claims functions of its own</option>${jobs.map(n => `<option value="${esc(n)}" ${a.helps === n ? 'selected' : ''}>Helps ${esc(n)}</option>`).join('')}</select><small>${a.helps ? `claims nothing: it takes over functions ${esc(a.helps)} missed, and its matches go in ${esc(a.helps)}'s PRs. Restart ${esc(a.helps)} after a change here` : 'or takes over functions another agent missed'}</small></label>
       ${a.helps ? effort + helperFields(a) : `${!cli && a.adaptive === true ? '' : field(a, 'jobs', 'Functions at the same time', (a.keys || []).length > 1 ? `for each key: with your ${a.keys.length} keys, up to ${a.keys.length} times as many` : 'for each key', 'type="number" min="1" max="16"')}
       ${cli ? '' : `<label class="f"><span>As many as the provider keeps up with</span><input type="checkbox" class="switch" data-k="adaptive" ${a.adaptive === true ? 'checked' : ''}><small>${a.adaptive === true ? 'on: functions at the same time rise while more of them bring more output, and drop when the provider refuses' : 'sets the functions at the same time by itself, from the replies that come back'}</small></label>`}
-      ${field(a, 'batch', 'Functions per batch (one PR)', a.rolling === true ? 'not used: rolling claims are on (More options)' : '', 'type="number" min="1" max="200"')}
+      <label class="f"><span>Rolling claims</span><input type="checkbox" class="switch" data-k="rolling" ${a.rolling === true ? 'checked' : ''}><small>${a.rolling === true ? 'on: free slots get new functions while slow ones keep running' : 'off: a whole batch per claim, once half the slots are free. On: free slots get new functions while slow ones keep running. Ask the repo manager first: more, smaller claims'}</small></label>
+      ${a.rolling === true ? '' : field(a, 'batch', 'Functions per claim', a.pr_rows ? 'claimed together, as one batch' : 'claimed together, as one batch with one PR', 'type="number" min="1" max="200"')}
+      ${field(a, 'pr_rows', 'Matches per PR', `a PR goes out for review at this many matches, while slow functions run on in a draft. It grows past that while your other open PRs reach the PR limit. Empty: ${a.rolling === true ? '20' : 'one PR per batch'}`, 'type="number" min="1" max="200"')}
       ${field(a, 'max_bytes', 'Biggest function, bytes', 'the agent claims none bigger, and the smallest first. Empty: 256. Bigger ones match less often and make longer prompts', 'type="number" min="1" max="100000"')}`}
     </div>
     <details class="more"><summary>More options</summary><div class="fields">${more}</div></details>
@@ -382,7 +382,7 @@ $('#agents').onclick = async e => {
 // a change of connection shows that connection's fields
 $('#agents').onchange = e => {
   const k = e.target.dataset.k, i = e.target.closest('.agent-form')?.dataset.i;
-  if (!['connect', 'adaptive', 'helps', 'close'].includes(k)) return;
+  if (!['connect', 'adaptive', 'helps', 'close', 'rolling', 'pr_rows'].includes(k)) return;
   V.settings = readForm();
   if (k === 'helps' && e.target.value && V.settings.agents[+i].close === undefined) V.settings.agents[+i].close = 5;   // a new helper: close misses
   draw(V);
