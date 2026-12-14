@@ -740,7 +740,12 @@ def safe_path(p=None):
             p = pins()
         except RuntimeError:
             p = {'exe': {}}
-    return os.pathsep.join(dict.fromkeys([os.path.dirname(e).replace('/', '\\') for e in p['exe'].values() if e] + SYS_PATH))
+    git, sh = (p['exe'].get('git') or '').replace('/', '\\'), []
+    for up in (os.path.dirname(git), os.path.dirname(os.path.dirname(git)), os.path.dirname(os.path.dirname(os.path.dirname(git)))):
+        if git and os.path.isfile(up + '\\usr\\bin\\sh.exe'):   # Git's own sh, for its `!gh auth git-credential` sign-in
+            sh = [up + '\\usr\\bin']
+            break
+    return os.pathsep.join(dict.fromkeys([os.path.dirname(e).replace('/', '\\') for e in p['exe'].values() if e] + SYS_PATH + sh))
 
 
 os.environ['PATH'] = safe_path()   # (as this loads, before it runs anything)
@@ -1986,6 +1991,16 @@ def selftest_r14():
 
 def selftest():
     import tempfile
+    # git signs in to a private repo through `!gh auth git-credential`, a shell command it runs with Git's own usr\bin\sh.exe
+    # found on PATH: without that folder every fetch and push exits 128 with no message (12-13). It goes last, after
+    # Windows' own, so none of its Unix tools (find, sort) stands in for Windows' own
+    g = tempfile.mkdtemp().replace('/', '\\')
+    n = tempfile.mkdtemp().replace('/', '\\')   # a git with no Git for Windows sh near it
+    for f in (g + '\\mingw64\\bin\\git.exe', g + '\\usr\\bin\\sh.exe', n + '\\bin\\git.exe'):
+        os.makedirs(os.path.dirname(f), exist_ok=True); open(f, 'w').close()
+    sp = safe_path({'exe': {'git': g + '\\mingw64\\bin\\git.exe'}}).split(os.pathsep)
+    assert sp[0] == g + '\\mingw64\\bin' and sp[-1] == g + '\\usr\\bin' and sp[1:-1] == SYS_PATH, sp
+    assert safe_path({'exe': {'git': n + '\\bin\\git.exe'}}).split(os.pathsep) == [n + '\\bin'] + SYS_PATH
     global SETTINGS_FILE, KEYS_FILE, STATE, PINS, RUN, UV
     PINS, RUN = tempfile.mkdtemp() + '/pins.json', tempfile.mkdtemp().replace('\\', '/') + '/run'   # (never this PC's own)
     global unsigned, policy
