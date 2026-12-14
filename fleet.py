@@ -25,9 +25,10 @@ every batch and claim no more.
 """
 import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
-import config, harness, provider
+import config, harness, helper, provider
 
 T, PY = harness.TOOLS, harness.PY
+helper.F = sys.modules[__name__]   # (this one, also as __main__)
 SETTINGS = config.load()
 CPP = SETTINGS['cpp_repo']
 RN = config.RN   # a sparse clone of the Rust repo, for tools/nextbatch.py
@@ -150,7 +151,7 @@ def helper_note(h, text):
 def rescue(ag, key, a, guide, matched, row, r):
     """One more conversation on a row ag just missed, by the agent whose settings say `helps: <ag>` (a bigger model with
     a small daily allowance), from the best source so far. While it is busy or resting, misses go out as before."""
-    h = next((w for w, i in harness.BACKENDS.items() if i.get('helps') == ag.name), None)
+    h = next((w for w, i in harness.BACKENDS.items() if i.get('helps') == ag.name and not i.get('close')), None)   # (`close`: helper.py)
     if not h or time.time() < HELP_REST.get(h, 0) or not HELP_LOCK.acquire(blocking=False):
         return r
     hb, idle = harness.BACKENDS[h], 'waiting for a row %s misses' % ag.name.capitalize()
@@ -284,7 +285,8 @@ def start_proxy(k):
 
 def services():
     """name -> (port, how to start it): every LiteLLM proxy this fleet's keys use, and the portal."""
-    out = {k: (harness.BACKENDS[k]['port'], lambda k=k: start_proxy(k)) for ag in AGENTS for k in ag.keys if harness.BACKENDS[k]['port']}
+    out = {k: (harness.BACKENDS[k]['port'], lambda k=k: start_proxy(k)) for ag in AGENTS for k in [*ag.keys, *helper.helpers(ag.name)]
+           if harness.BACKENDS[k]['port']}
     if KEEP_PORTAL:
         out['portal'] = (PORTAL[1], revive_portal)
     return out
@@ -427,10 +429,12 @@ def load():
     for a in AGENTS:
         a.batches = old.get(a.name, [])
         for b in a.batches:   # rows that were running when the fleet stopped go back in the queue
+            line = helper.restore(a, b)   # (misses that wait for a helper are no work for the agent's own keys)
+            b['running'] = {x: k for x, k in b['running'].items() if x not in line}
             b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results'] and x not in b.get('released', [])]
             if b['running']:
                 b['used'] = dict(b.get('used', {}), **compiled(a, b))
-            b['running'] = {}
+            b['running'] = line
 
 
 def compiled(ag, b):
@@ -550,7 +554,9 @@ def worker(ag, key):
             fails = b.setdefault('fails', {})
             # a down proxy is not the row's fault, nor is a key whose calls keep failing (an expired aws login, a dead key)
             fails[addr] = fails.get(addr, 0) + (r is None and proxy_up(key) and STREAK[key] <= 1)
-            if r:
+            if r and helper.wait_for(ag, b, r):
+                pass
+            elif r:
                 b['results'][addr] = r
             elif fails[addr] < 3:
                 b['queue'].append(addr)
@@ -880,7 +886,7 @@ def pr_body(ag, b):
         won = [r['addr'] for r in ex if r.get('helper')]
         out += ['', '**One more try:** %d rows that missed on %s got one more conversation on %s, from the best source so '
                 'far; %d matched%s, and their commits carry its Agent line. Their Runs count both. It used %.2fM input and '
-                '%.2fM output tokens.' % (len(helped), ag.model, helped[0]['helped'], len(won), ' (%s)' % ' '.join('`%s`' % x for x in won)
+                '%.2fM output tokens.' % (len(helped), ag.model, ' or '.join(sorted({m for r in helped for m in r['helped'].split(' and ')})), len(won), ' (%s)' % ' '.join('`%s`' % x for x in won)
                                          if won else '', sum(r['helper_tokens'][0] for r in helped) / 1e6,
                                          sum(r['helper_tokens'][1] for r in helped) / 1e6)]
     hard = [r for r in ex if r['runs'] > 15]
@@ -1387,7 +1393,7 @@ def split(ag, b, new=()):
     with LOCK:
         gone = set(b['pushed']) | set(b['released'])
         done = dict(b, rows=[r for r in b['rows'] if r[1] in gone], results={a: r for a, r in b['results'].items() if a in gone},
-                    running={}, queue=[], final=True, settled=not new)   # (without new its PR was closed or merged by hand)
+                    running={}, queue=[], line={}, final=True, settled=not new)   # (without new its PR was closed or merged by hand)
         b.update({k: nxt[k] for k in ('num', 'pushed', 'released', 'release_urls', 'pr', 'branch', 'tip', 'base', 'carried', 'told', 'draft')},
                  check=nxt.get('check'), rows=[r for r in b['rows'] if r[1] not in gone],
                  results={a: r for a, r in b['results'].items() if a not in gone})
@@ -2182,7 +2188,7 @@ def main():
         hand_back(ag)
     for i in harness.BACKENDS.values():   # a helper of one of these agents waits for its first miss
         if any(i.get('helps') == g.name for g in AGENTS):
-            ACTIVITY[i['agent']] = ['waiting for a row %s misses' % i['helps'].capitalize(), time.time()]
+            ACTIVITY[i['agent']] = [('waiting for a close miss of %s' if i.get('close') else 'waiting for a row %s misses') % i['helps'].capitalize(), time.time()]
     current_guide()   # a worktree with no guide fails here, at start, not on every row
     HARNESS = fleet_version()
     for ag in AGENTS:
@@ -2192,6 +2198,9 @@ def main():
             p = provider.pace(harness.BACKENDS[k])
             for _ in range(type(p).MOST + type(p).MOST // 4 if p else ag.jobs):   # (an adaptive key's threads mostly wait for their turn)
                 threading.Thread(target=worker, args=(ag, k), daemon=True).start()
+        for w in helper.helpers(ag.name):
+            os.makedirs('%s/%s/harness' % (T, w), exist_ok=True)
+            threading.Thread(target=helper.run, args=(ag, w), daemon=True).start()
     threading.Thread(target=base, daemon=True).start()   # the first full check runs while the first batch does
     threading.Thread(target=keepup, daemon=True).start()
     if SETTINGS['sandbox']:

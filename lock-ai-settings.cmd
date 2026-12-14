@@ -1,18 +1,20 @@
 @echo off
-rem lock-ai-settings.cmd: only if you use Codex or OpenCode in lsc4-fleet. Right-click it > Run as administrator, once.
+rem lock-ai-settings.cmd: only if you use Codex, OpenCode or Antigravity in lsc4-fleet. Right-click it > Run as administrator, once.
 rem
 rem Why: Codex obeys the settings in C:\ProgramData\OpenAI\Codex (requirements.toml: another model provider, a gateway,
 rem even a program it runs for each request) and OpenCode those in C:\ProgramData\opencode (opencode.json: MCP servers
-rem it starts, its agents' prompts, its permissions), over all their other settings. Those folders aren't there on most
-rem PCs, and any account on this PC may make them, so the fleet won't run Codex or OpenCode until an admin owns them.
+rem it starts, its agents' prompts, its permissions), and the Antigravity CLI those in C:\ProgramData\Antigravity
+rem (admin_settings.json), over all their other settings. Those folders aren't there on most PCs, and any account on this
+rem PC may make them, so the fleet won't run these apps until an admin owns them.
 rem
-rem What it does, for each of C:\ProgramData\OpenAI (Codex's is inside it) and C:\ProgramData\opencode:
+rem What it does, for each of C:\ProgramData\OpenAI (Codex's is inside it), C:\ProgramData\opencode and
+rem C:\ProgramData\Antigravity:
 rem   1. if the folder is there, renames it to <name>.old-<number>. Nothing is deleted.
 rem   2. makes it anew, empty (for Codex: OpenAI\Codex).
 rem   3. makes the Administrators group its owner.
 rem   4. sets who may do what: Administrators and SYSTEM full control, Users read only, nothing else.
 rem
-rem What that changes: any machine-wide Codex or OpenCode settings and MCP servers that were in those folders stop
+rem What that changes: any machine-wide settings and MCP servers of these apps that were in those folders stop
 rem applying, for every account on this PC, until moved back. Your own settings (in your profile) aren't touched.
 rem Undo: delete the new folder, then rename the .old-<number> one back (C:\ProgramData\OpenAI.old-1234 to OpenAI).
 
@@ -26,6 +28,7 @@ rem 0. Stop unless this window has an admin's rights (fltmc runs only for an adm
 
 call :lock "%ProgramData%\OpenAI" "%ProgramData%\OpenAI\Codex" || goto :failed
 call :lock "%ProgramData%\opencode" "%ProgramData%\opencode" || goto :failed
+call :lock "%ProgramData%\Antigravity" "%ProgramData%\Antigravity" || goto :failed
 echo.
 echo Done. Look in any .old-^<number^> folder it made (above), then delete it yourself if you don't need it.
 pause
@@ -37,7 +40,7 @@ echo Stopped: the step above failed. What it did before that is listed above; no
 pause
 exit /b 1
 
-rem :lock <folder> <the folder inside it the program reads> (the same folder for OpenCode)
+rem :lock <folder> <the folder inside it the program reads> (the same folder for OpenCode and Antigravity)
 :lock
 rem 1. Renamed aside, never deleted (a file someone put there, or a program still holding it open, goes with it).
 if exist "%~1" (

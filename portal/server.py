@@ -754,6 +754,8 @@ def every(name, secs, fn):
 
 # ---- settings ------------------------------------------------------------------------------------------------
 
+HELP = {'close': (1, 50, 'close misses only'), 'group': (1, 10, 'functions per conversation'), 'turns': (1, 30, 'replies per conversation'),
+        'keep': (0, 95, 'keep of the 5-hour limit'), 'keep_week': (0, 95, 'keep of the weekly limit')}   # an agent that `helps` another: helper.py
 NAME = re.compile(r'^[a-z][a-z0-9]{0,15}$')   # agent names go into worker names, folder names and branch names
 STOP = config.STATE + '/fleet.stop'   # fleet.py's: finish the batches in hand and claim no more
 JOBS = {}   # long settings-page jobs (setup, check, dry run): name -> {'running', 'log', 'result'}
@@ -911,11 +913,11 @@ def save_settings(new):
             name = str(a.get('name', '')).strip().lower()
             if not NAME.match(name) or name in seen:
                 raise ValueError('agent name "%s": use 1-16 lowercase letters and digits, starting with a letter, each name once' % name)
-            if a.get('connect') not in ('direct', 'litellm', 'claude-cli', 'codex-cli', 'opencode-cli'):
+            if a.get('connect') not in ('direct', 'litellm', 'claude-cli', 'codex-cli', 'opencode-cli', 'agy-cli'):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'rolling', 'share_near', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'rolling', 'share_near', 'adaptive', 'stream', 'effort', 'usd_per_hour', *HELP) if k in a}
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
@@ -939,7 +941,7 @@ def save_settings(new):
                 raise ValueError('agent %s: "helps" takes another agent\'s name, or nothing' % name)
             if not b['helps']:
                 del b['helps']
-            for k in ('jobs', 'batch', 'max_tokens', 'runs', 'early_stop', 'max_bytes', 'pr_rows'):
+            for k in ('jobs', 'batch', 'max_tokens', 'runs', 'early_stop', 'max_bytes', 'pr_rows', *HELP):
                 if str(b.get(k, '')).strip():
                     b[k] = int(b[k])
                 else:
@@ -952,9 +954,12 @@ def save_settings(new):
                 raise ValueError('agent %s: biggest function takes a number of bytes up to 100000, or nothing' % name)
             if not 0 <= b.get('pr_rows', 0) <= 200:
                 raise ValueError('agent %s: matches per PR takes a number up to 200, or nothing' % name)
+            for k, (lo, hi, what) in HELP.items():
+                if not lo <= b.get(k, lo) <= hi:
+                    raise ValueError('agent %s: %s takes a number from %d to %d, or nothing' % (name, what, lo, hi))
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
-            for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'local_tries'):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and the ones after it: keep them
-                if k in old.get(name, {}) and not (k in ('runs', 'early_stop', 'max_bytes', 'pr_rows') and k in a):
+            for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'local_tries', *HELP):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and the ones after it: keep them
+                if k in old.get(name, {}) and not (k in ('runs', 'early_stop', 'max_bytes', 'pr_rows', *HELP) and k in a):
                     b[k] = old[name][k]
             agents.append(b)
         s['agents'] = agents
@@ -1461,6 +1466,17 @@ def selftest():
         for sent, want in (({'pr_rows': '30'}, 30), ({}, 30), ({'pr_rows': ''}, None)):
             save_settings({'agents': [dict({'name': 'muse', 'connect': 'direct', 'jobs': 4}, **sent)]})
             assert config.load()['agents'][0].get('pr_rows') == want, sent
+        for sent, want in (({'close': '5', 'keep': '0', 'keep_week': ''}, (5, 0, None)), ({}, (5, 0, None)), ({'close': '', 'keep': ''}, (None, None, None))):
+            save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}, dict({'name': 'big', 'connect': 'agy-cli', 'helps': 'muse'}, **sent)]})
+            a = config.load()['agents'][1]
+            assert tuple(a.get(k) for k in ('close', 'keep', 'keep_week')) == want, (sent, a)
+            assert (w := config.workers()['big'])['close'] == (want[0] or 0) and w['keep'] == (20 if want[1] is None else want[1]) and w['keep_week'] == 10, w
+        for bad in ({'close': '0'}, {'close': '99'}, {'group': '11'}, {'keep': '96'}, {'turns': '-1'}):
+            try:
+                save_settings({'agents': [dict({'name': 'big', 'connect': 'agy-cli', 'helps': 'muse'}, **bad)]})
+                assert False, bad
+            except ValueError as e:
+                assert 'takes a number from' in str(e)
         save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}]})
         assert config.load()['agents'][0]['stop_at'] == 123   # the page never sends it; saving keeps it
         assert st['report_to_map'] is True   # a new install starts with it on

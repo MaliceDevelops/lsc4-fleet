@@ -16,7 +16,9 @@ It works with:
 - any model that has an API key: Muse, DeepSeek, OpenAI, Gemini, OpenRouter, Groq, xAI, Mistral, OpenCode, or
   anything OpenAI-compatible;
 - Claude API keys and Amazon Bedrock, through LiteLLM;
-- your Claude or ChatGPT subscription, through the `claude` or `codex` CLI;
+- your Claude, ChatGPT or Google AI subscription, through the `claude`, `codex` or `agy` (Antigravity) CLI;
+- a strong model on a subscription as a helper that only finishes your main agent's close misses
+  ([docs/HELPERS.md](docs/HELPERS.md));
 - a big model with a small daily allowance (OpenRouter's free models, say) as a helper: it claims nothing and gives
   each row your main agent misses one more try;
 - OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent. The fleet runs
@@ -98,6 +100,7 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 
 - [Compile inside Docker](docs/DOCKER.md): neither the compiler nor a model's code runs on your PC, and containers kept
   open compile in about 0.4 s.
+- [Close-miss helpers](docs/HELPERS.md): a second agent that finishes what your main one nearly matched.
 - [The search loop](docs/SEARCH-LOOP.md): several variants per reply, for models that take much longer than a compile.
 
 ## What you need
@@ -163,7 +166,10 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   holds only its sign-in and a config of the fleet's: its project is its own empty folder, so it reads no `AGENTS.md`
   or skills from a folder above it, and it's offered no skills, yours or its own (and it isn't run at all if its
   code-mode host is on, or its settings folder isn't an admin's),
-  OpenCode with throwaway home, config, data, cache and temp folders and no plugins (`--pure`). A
+  OpenCode with throwaway home, config, data, cache and temp folders and no plugins (`--pure`), and the Antigravity CLI
+  (`agy`) with a throwaway home too and every file, command, web page and MCP action denied (its web search has no such
+  switch: it sees only the prompt). `agy` is held to the same copy, signer (Google LLC) and admin settings-folder checks as
+  `codex`, and only a PC with an agent that uses it is asked about it. A
   committed source keeps only its first comment line, and a PR's "what changed" lines can't open links or mentions. A model name is passed as `--model=NAME`, never as a switch, and
   what a model or the map chose shows up in PRs and claims without @mentions, #numbers or links. Nothing the fleet
   posts carries a path on this PC (they name your Windows user), even one glued to a word. A path in a committed
