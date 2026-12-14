@@ -31,6 +31,8 @@ class World:
             raise RuntimeError('HTTP 502')
         if what == 'pr view':
             return w.prs[int(cmd[3])]['state'] + '\n'
+        if what == 'pr list':
+            return json.dumps([dict(number=n, isDraft=p['draft'], mergeable='MERGEABLE', headRefOid='tip') for n, p in w.prs.items() if p['state'] == 'OPEN'])
         if what == 'pr ready':
             p = w.prs[int(cmd[3])]
             w.t.assertFalse([a for a in w.running() if a in p['body']], 'a PR out for review names running rows')
@@ -114,6 +116,7 @@ class Rolling(unittest.TestCase):
     def tearDown(t):
         for k, v in t.keep.items():
             setattr(fleet, k, v)
+        fleet.LOOKED.clear()
         harness.BACKENDS.clear(); harness.BACKENDS.update(t.backends)
         fleet.config.ME[:] = t.me
 
