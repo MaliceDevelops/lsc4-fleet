@@ -124,10 +124,10 @@ You can't download these. Both come from things they own, and neither may be sha
    takes only what the page listed, as it showed it (one that changed again since is shown again first), so after they
    update or install Git, Claude Code, Codex, OpenCode or the XDK, tell them to press OK at the top of the settings
    page. Claude Code, Codex and OpenCode must be signed by their publishers: one the page says isn't signed so, its OK
-   won't take; tell them to reinstall it from its publisher. If the page says Codex won't run until an admin does a
-   step, show them the one line it lists (it asks Windows for an admin's OK, then runs in a window titled
-   "Administrator: ..."); never run it yourself, it's theirs to decide. If it says Codex's settings file is there and
-   not OK'd, ask them whether they or their admin wrote it; only then may they OK it on the page. Never change any
+   won't take; tell them to reinstall it from its publisher. If the page says Codex or OpenCode won't run until an
+   admin does a step, show them the one line it lists (it asks Windows for an admin's OK, then runs in a window titled
+   "Administrator: ..."); never run it yourself, it's theirs to decide. If it says files in Codex's or OpenCode's
+   settings folder aren't OK'd, ask them whether they or their admin wrote them; only then may they OK them on the page. Never change any
    permissions yourself: that's theirs to decide.
 1. Run `start.cmd` in this folder. It makes `.venv`, installs `requirements.txt` (uv among it, which LiteLLM's install
    uses), starts the portal with no window,

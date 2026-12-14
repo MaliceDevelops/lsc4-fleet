@@ -167,10 +167,10 @@ function drawAcl(a) {   // this app's folder, code or keys that other accounts o
   aclShown = a?.open || [];   // what an OK is for: the server refuses it if the list changed since
   const o = a?.open || [], who = [...new Set(o.flatMap(x => x[1]).filter(w => !w.startsWith('(')).map(w => w.replace(/ \((owner|may make it: .*)\)$/, '')))];
   const changed = o.some(x => x[1].some(w => w.startsWith('(')));   // a program or compiler file whose hash changed
-  const [cx, ...step] = (a?.codex || '').split('\n');   // Codex's settings folder (an admin's step) or settings file (your OK)
-  $('#aclwarn').hidden = !o.length && !cx;
-  $('#aclwarn').innerHTML = (cx ? `<div class="warn mapwait"><b>Codex won't run on this PC yet.</b> ${esc(cx)}
-    <pre class="mono" style="white-space:pre-wrap">${esc(step.join('\n'))}</pre></div>` : '') + (o.length ? `<div class="warn mapwait"><b>${who.length ? 'Other accounts on this PC can change this app' : 'A program the fleet runs changed'}${a.ok ? '' : who.length ? ': the fleet won\'t start or run checks until that\'s fixed or you OK it' : ': the fleet won\'t run it, or compile, until you OK it'}.</b>
+  const pol = Object.entries(a?.policy || {});   // Codex's or OpenCode's settings folder (an admin's step) or files there (your OK)
+  $('#aclwarn').hidden = !o.length && !pol.length;
+  $('#aclwarn').innerHTML = pol.map(([n, w]) => { const [why, ...step] = w.split('\n'); return `<div class="warn mapwait"><b>${n === 'codex' ? 'Codex' : 'OpenCode'} won't run on this PC yet.</b> ${esc(why)}
+    <pre class="mono" style="white-space:pre-wrap">${esc(step.join('\n'))}</pre></div>`; }).join('') + (o.length ? `<div class="warn mapwait"><b>${who.length ? 'Other accounts on this PC can change this app' : 'A program the fleet runs changed'}${a.ok ? '' : who.length ? ': the fleet won\'t start or run checks until that\'s fixed or you OK it' : ': the fleet won\'t run it, or compile, until you OK it'}.</b>
     Anyone who signs in to this PC could then change what the fleet runs, read your keys, or change what it goes by (settings, state/,
     the Python it runs on, the XDK's compiler and headers, the game image, the programs it starts from PATH). A folder above one counts too:
     whoever may rename it can put a folder of their own, with their own files, in its place. Every one, and who may change it${a.ok ? '' : ' (the OK is for these)'}:

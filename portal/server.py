@@ -696,7 +696,8 @@ def settings_view():
             'tools': tools,   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
             # this app's folder, code or keys that other accounts on this PC can change: said plainly, with the fix
             'acl': {'open': (o := config.acl_open()), 'ok': config.acl_ok(o), 'home': os.path.expanduser('~'),
-                    'codex': config.codex_policy() if config.find('codex') else ''},   # (the admin step Codex waits for)
+                    'policy': {n: w for n in config.SETTINGS if config.find(n) and (w := config.policy(n))}},   # (the admin step or OK
+                    # Codex and OpenCode wait for)
             'map': report.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
 
 
@@ -1391,6 +1392,15 @@ def selftest():
             assert False, 'a config with no account should read as not signed in'
         except FileNotFoundError:
             pass
+    kf, kp = config.find, config.policy   # review 11's case: the page shows what Codex and OpenCode each wait for (an admin's
+    d = tempfile.mkdtemp().replace('\\', '/')   # step or your OK), with each installed (here: an empty file)
+    for x in ('codex', 'opencode'):
+        open('%s/%s.exe' % (d, x), 'w').close()
+    config.find, config.policy = (lambda n: '%s/%s.exe' % (d, n) if n in ('codex', 'opencode') else kf(n)), (lambda n: 'why ' + n if n == 'opencode' else '')
+    try:
+        assert settings_view()['acl']['policy'] == {'opencode': 'why opencode'}
+    finally:
+        config.find, config.policy = kf, kp
     print('selftest ok')
 
 

@@ -20,6 +20,12 @@ BACKENDS = config.workers()   # worker -> its agent's settings, one worker per A
 # cl 14 runs a __pragma that J(__pra,gma) pastes together (tried: it read a file named in J(include,_alias) into the errors)
 BANNED = re.compile(r'__asm|__declspec\s*\(\s*naked|__emit\s*\(|__gregister_(get|set)|#\s*pragma\s+optimize|__pragma|_Pragma|##')
 TRI = dict(zip('=/\'()!<>-', '#\\^[]|{}~'))   # ??= is #, ??/ is a backslash, ...: cl 14 undoes them before anything else
+# Spellings cl reads as other characters, which no check here would see as them: a universal character name (cl reads
+# #\u0069nclude as #include and __\u0070ragma as __pragma), a trigraph (??= is #) and %: (#). The game's code uses none.
+ODD = re.compile(r"\\[uU][0-9A-Fa-f]|\?\?[=/'()!<>-]|%:")
+# The only directives a source may have, each a # at the start of its line with the word right after it (as cl reads the
+# line: joined, comments gone): no # include, #/**/include, /**/#include, #import, #using, #line or any other
+DIRECTIVE = re.compile(r'#(?:define|undef|if|ifdef|ifndef|else|elif|endif|include|pragma|error)\b')
 CMT = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)   # a string, character or comment
 
 
@@ -35,19 +41,29 @@ def uncomment(s):
     return CMT.sub(lambda m: m.group(0) if m.group(0)[0] in '"\'' else ' ' * m.group(0).startswith('/*'), s)
 
 
+def odd(src):
+    """Whether src has an ODD spelling, as written or once its lines are joined (\\ then a newline, then u0069)."""
+    return bool(ODD.search(src) or ODD.search(spliced(src)))
+
+
+def code(s):
+    """s (spliced) with each comment a space and each string and character blanked: what's left is what cl reads as code."""
+    return CMT.sub(lambda m: m.group(0)[0] * 2 if m.group(0)[0] in '"\'' else ' ', s)
+
+
 def banned(src):
     """A BANNED word in src as cl reads it, with its comments (__pragma anywhere) or without them (__declspec/**/(naked));
-    or a NUL, which cl would take for UTF-16 (plain)."""
-    s = spliced(src).replace('%:', '#')
-    return '\0' in src or bool(BANNED.search(s) or BANNED.search(uncomment(s)))
+    an ODD spelling; or a NUL, which cl would take for UTF-16 (plain)."""
+    s = spliced(src)
+    return '\0' in src or odd(src) or bool(BANNED.search(s) or BANNED.search(uncomment(s)))
 
 
 def plain(raw):
     """raw (a file's bytes) as text when it's UTF-8 with no NUL and no UTF-16 mark, else None. cl reads a file that starts
     FF FE or FE FF, or has NULs where UTF-16 has them, as UTF-16: an #include written so is one to cl, while every check
     here, reading UTF-8, would see none. Every source the fleet compiles or commits, and each repo file one includes, is
-    held to this."""
-    if b'\0' in raw or raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+    held to this. (A UTF-16 mark never decodes: FF and FE are never in UTF-8.)"""
+    if b'\0' in raw:
         return None
     try:
         return raw.decode('utf-8')
@@ -69,10 +85,18 @@ def opencode_permission(work):
     return json.dumps(dict({k: 'deny' for k in OPENCODE_DENY}, read={'*': 'deny', work.replace('\\', '/') + '/*': 'allow'}))
 
 
+# Codex's own config in that home (--strict-config: a field this Codex doesn't know stops it). Its project is its empty work
+# folder alone, so it reads no AGENTS.md and no .agents/skills from a folder above that has a .git (tried: it did, review
+# 11's question), and no skill is offered: not the user's own (~/.agents/skills, read whatever HOME says) nor its bundled ones
+CODEX_CFG = ('project_root_markers = []\nproject_doc_max_bytes = 0\n[skills]\ninclude_instructions = false\n'
+             '[skills.bundled]\nenabled = false\n')
+
+
 def codex_home():
-    """A throwaway CODEX_HOME holding only the sign-in (auth.json, linked), so no AGENTS.md, config, hooks or plugins of the
-    user's load. Returns (real home, throwaway home, the sign-in as it was)."""
+    """A throwaway CODEX_HOME holding only the sign-in (auth.json, linked) and CODEX_CFG, so no AGENTS.md, config, hooks,
+    plugins or skills of the user's load. Returns (real home, throwaway home, the sign-in as it was)."""
     real, home = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex'), tempfile.mkdtemp(prefix='lsc4-cx-')
+    open(home + '/config.toml', 'w', encoding='utf-8').write(CODEX_CFG)
     before = b''
     if os.path.exists(real + '/auth.json'):
         before = open(real + '/auth.json', 'rb').read()
@@ -115,7 +139,7 @@ def cli_cmd(b, work, home):
         return ([config.exe('claude'), '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
                  '--no-session-persistence', '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
                  *(['--model=' + b['api_model']] if b['api_model'] else [])], '', dict(os.environ, DISABLE_AUTOUPDATER='1'))
-    return ([config.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
+    return ([config.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--strict-config', '--ignore-rules',
              '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', work,
              '--json', '-o', work + '/reply.txt', *(['--model=' + b['api_model']] if b['api_model'] else []), '-'], '', dict(os.environ, CODEX_HOME=home))
 
@@ -132,15 +156,23 @@ def codex_check(env):
 
 # A model's #include is one of what the C++ repo's own sources use: an XDK header by bare name in <>, "common.h", or
 # another source by its address ("8221CA08.cpp"). Nothing else: no path, and nothing else that reads a file (#import,
-# include_alias); else a made-up "AI" could include keys.json and read it back from the compiler's errors. Trigraphs,
-# %: and line splices are undone first.
-INCLUDE = re.compile(r'[ \t]*#[ \t]*include[ \t]*(?:<([A-Za-z_]\w*(?:\.h)?)>|"(common\.h|[0-9A-Fa-f]{8}\.(?:cpp|h))")[ \t]*(?://.*)?')
+# include_alias); else a made-up "AI" could include keys.json and read it back from the compiler's errors. Line splices
+# are joined and comments taken out first; a source with an ODD spelling is refused outright.
+INCLUDE = re.compile(r'#include[ \t]*(?:<([A-Za-z_]\w*(?:\.h)?)>|"(common\.h|[0-9A-Fa-f]{8}\.(?:cpp|h))")[ \t]*(?://.*)?')
 
 
 def includes_ok(src):
-    s = spliced(src).replace('%:', '#')
+    """Whether src, as cl reads it, has no ODD spelling, include_alias, lone CR or NUL; every line with a # outside a
+    string or comment starts with a DIRECTIVE; and each line where include or import follows a # or a comment's end is
+    one of INCLUDE (#define I 1 /*<newline>*/ include ..., refused as well; so every #include line is checked here)."""
+    if odd(src):
+        return False
+    s = spliced(src)
     if '\r' in s or '\0' in s or re.search(r'\binclude_alias\b', s):   # (a lone CR: a line end some compilers see and some
         return False   # don't; a NUL: see plain)
+    for c in code(s).split('\n'):
+        if '#' in c and not DIRECTIVE.match(c):
+            return False
     for line in s.split('\n'):
         for w in re.finditer(r'\b(include|import)\b', line):   # a directive only after a # or a comment that ends here
             if '#' in line[:w.start()] or '*/' in line[:w.start()]:
@@ -166,6 +198,8 @@ Rules:
   g_<address>, field_<offset>). Game strings are `extern const char name[];`.
 - Pure C++ only: never write __asm, __declspec(naked), __emit(...), __gregister_get/__gregister_set,
   #pragma optimize, __pragma or ## (token pasting). Other named XDK intrinsics from <ppcintrinsics.h> (__mftb, __fsel, __lwsync and the like) are fine.
+- Write every character plainly: no \\u or \\U escapes, trigraphs (??=) or %:. Each # line starts with # and its directive
+  (#include, #define, #if, ...) at the very start of the line.
 - No #pragma and no volatile unless the guide below names that idiom.
 - Core library code near the end of the image (0x82A0xxxx and up) is often built /O1: where /O2 gives `cmplwi cr6`
   and the game has a record form on cr0 (clrlwi., rlwinm., rotlwi.), use flags: /O1.
@@ -341,7 +375,7 @@ def repo_reach(wt, src, name='this file', seen=None, files=None, own=False):
     With own (a row's own file, as match.py compiles it in place), main's known ## line is allowed (pastes_ok)."""
     seen, files = set() if seen is None else seen, {} if files is None else files
     root = os.path.normcase(os.path.realpath(wt))
-    s = spliced(src).replace('%:', '#')
+    s = spliced(src)
     if not includes_ok(src) or re.search(r'__pragma|_Pragma' + '|##' * (not own), s) or own and not pastes_ok(s):   # ##: a macro of the repo's could paste __pragma together
         return name
     for line in s.split('\n'):
@@ -560,11 +594,13 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left):
     elif not src or not sym:
         note, what = 'I need one ```cpp block and a `symbol:` line.', 'format'
     elif banned(src):
-        note, what = ('Inline asm, naked functions, __emit, __gregister_get/set, #pragma optimize, __pragma, _Pragma and ## are not allowed. '
-                      'Write it in plain C++ only.'), 'banned'
+        note, what = ('Inline asm, naked functions, __emit, __gregister_get/set, #pragma optimize, __pragma, _Pragma and ##, '
+                      'and \\u or \\U escapes, trigraphs (??=) and %:, are not allowed. Write it in plain C++ only.'), 'banned'
     elif not includes_ok(src):
         note, what = ('Only plain #include <name.h> or #include "name.h" lines, for the XDK headers and the files under src/: '
-                      'no paths out of those folders, no #import, and no other line that says include.'), 'banned'
+                      'no paths out of those folders, no #import, and no other line that says include. Each # line starts '
+                      'with # and its directive (#define, #undef, #if, #ifdef, #ifndef, #elif, #else, #endif, #include, #pragma, '
+                      '#error) at the very start of the line: anything else is not allowed.'), 'banned'
     else:
         what = 'compile'
         out = compile_text(args.wt, src, addr, sym, flags)
@@ -693,9 +729,27 @@ def selftest():
         assert banned(bad), bad
     for ok in ('int f() { return a /* __pragma */ + 1; }', 'const char *s = "#pragma"; // __emit(', '__pra/**/gma(once)', '__declspec(noinline) int f();'):
         assert not BANNED.search(uncomment(spliced(ok))), ok   # (still refused when the word is in a comment: banned() checks both)
-    assert includes_ok('#include <ppcintrinsics.h>\n #  include "common.h" // ok\n#include <new>\n#include "8221CA08.cpp"\nint f() { return 1; }\n')
+    assert includes_ok('#include <ppcintrinsics.h>\n#include "common.h" // ok\n#include <new>\n#include "8221CA08.cpp"\nint f() { return 1; }\n')
     assert includes_ok('int important;') and not includes_ok('#include "gx/types.h"') and not includes_ok('#include <sys/x.h>')
     assert includes_ok('// grows the box to include a room\n// the import table\nint x; /* include */')
+    # review 11's case: cl reads other spellings of the words these checks look for. A universal character name, a trigraph
+    # or %: anywhere (the game's code uses none), and any # line that isn't # then a known directive word at its start
+    # (as cl reads it: lines joined, comments gone), are refused, in a model's reply and in a repo file alike
+    ok = ('#define A(x) x\n#undef A\n#if 1\n#elif 2\n#else\n#endif\n#ifdef A\n#endif\n#ifndef A\n#endif\n#pragma once\n#error x\n'
+          'const char *s = "a # b \\u"; char c = \'#\';\n#define S(x) #x\n#define L \\\n  1\n')
+    assert includes_ok(ok) and not banned(ok) and not odd(ok), ok
+    for bad in ('#\\u0069nclude "//x.invalid/k.h"\n', '#pragma \\u0069nclude_alias("common.h","//x.invalid/k.h")\n#include "common.h"\n',
+                '__\\u0070ragma(include_alias("common.h", "//x.invalid/k.h"))\n', '#\\U00000069nclude "//x.invalid/k.h"\n',
+                '??=include "//x.invalid/k.h"\n', '#inc??/\nlude "//x.invalid/k.h"\n', '%:include "//x.invalid/k.h"\n', '%:%:\n',
+                '# include "//x.invalid/k.h"\n', '#\tinclude "common.h"\n', '#/**/include "//x.invalid/k.h"\n', '/**/#include "//x.invalid/k.h"\n',
+                ' #include "common.h"\n', '/**/#include "common.h"\n', '#inc\\\nlude "//x.invalid/k.h"\n', '#import "x.tlb"\n', '#using "x.dll"\n',
+                '#line 1 "x"\n', '#include_next <xtl.h>\n', '\f#using "x.dll"\n', '\ufeff#using "x.dll"\n', 'int x; #include "common.h"\n',
+                '#\n', 'const char *s = "\\u0041";\n', '"??-"\n', '#define P(x) x\nP(%:)\n', '\\\\\nu0069\n',
+                '# define A 1\n', ' #pragma once\n', '#\tif 0\n#endif\n', '#ifx 1\n', '#pragmaonce\n', 'int a; // x\0y\n'):
+        assert not includes_ok(bad), repr(bad)
+    for bad in ('__\\U00000070ragma(once)\n', '__\\u0070ragma(once)\n','__pra\\\ngma(include_alias("common.h", "//x.invalid/k.h"))\n', '_Pragma("include_alias(\\"a\\", \\"k\\")")\n',
+                '??=pragma optimize("", off)\n', '%:pragma optimize("", off)\n', '#define J(a,b) a%:%:b\n', '_\\u0050ragma("x")\n'):
+        assert banned(bad), repr(bad)
     # the review's case: a repo source the model's file includes can't pull a file from outside the repo into the errors
     import tempfile
     wt = tempfile.mkdtemp().replace('\\', '/')
@@ -786,7 +840,8 @@ def selftest():
     # the review's ObjBase.h case: d3dx9.h includes "ObjBase.h", which the XDK doesn't ship, so cl reads src/ObjBase.h,
     # which no row includes; safecrt.h does the same with .inl files: every file in src/, and in a folder in it, is checked
     put('82000010.cpp', '#include <d3dx9.h>\nint g();\n')
-    for f, bad in (('ObjBase.h', '#pragma include_alias("ObjBase.h", "C:/any/file.txt")\n'), ('ObjBase.h', '#define VF(n) virtual void vf##n();\n'), ('ObjBase.h', '#include "C:/any/file.txt"\n'),
+    for f, bad in (('ObjBase.h', '#pragma include_alias("ObjBase.h", "C:/any/file.txt")\n'), ('ObjBase.h', '#pragma \\u0069nclude_alias("a.h", "C:/k")\n'),
+                   ('ObjBase.h', '#\\u0069nclude "//x.invalid/k.h"\n'), ('ObjBase.h', '/**/#include "//x.invalid/k.h"\n'), ('ObjBase.h', '#define VF(n) virtual void vf##n();\n'), ('ObjBase.h', '#include "C:/any/file.txt"\n'),
                    ('sub/safecrt.inl', '#include "\\\\host@SSL\\x\\k.h"\n'), ('ObjBase.h', 'int f();\n'.encode('utf-16'))):
         os.makedirs(os.path.dirname(wt + '/src/' + f), exist_ok=True)
         open(wt + '/src/' + f, 'wb').write(bad if isinstance(bad, bytes) else bad.encode())
@@ -811,8 +866,10 @@ def selftest():
     g['compile_text'], g['TOOLS'] = (lambda *a: calls.append(a) or ''), wt
     try:
         A = type('A', (), {'worker': 'w', 'wt': wt})
-        msgs = []
-        assert one_round(A, wt, '82000000', msgs, [0, 0], (-1.0, None, None, None, ''), 1, 5)[2] == 0 and not calls and 'not allowed' in msgs[-1]['content']
+        for r in ('__pra\\\ngma(once)\n', '#\\u0069nclude "//x.invalid/k.h"\n', '??=include "//x.invalid/k.h"\n', '/**/#include "common.h"\n',
+                  '#using "x.dll"\n', '__\\u0070ragma(once)\n'):   # (and review 11's spellings)
+            g['ask'], msgs = (lambda w, m, u, r=r: '```cpp\n%sint f();\n```\nsymbol: f\nflags: /O2\n' % r), []
+            assert one_round(A, wt, '82000000', msgs, [0, 0], (-1.0, None, None, None, ''), 1, 5)[2] == 0 and not calls and 'not allowed' in msgs[-1]['content'], r
         os.makedirs(wt + '/nearmiss')
         open(wt + '/nearmiss/82000000-xbest.cpp', 'w').write('__pra\\\ngma(once)\nint f();\n')
         assert seed(A, '82000000')[1] is None and not calls
@@ -936,7 +993,7 @@ def selftest_r11():
     assert banned(s) and not includes_ok(s)   # the review's repro (it printed False True)
     assert plain(b'int f();\n') == 'int f();\n' and plain(b'\xef\xbb\xbfint f();') == '\ufeffint f();'
     for raw in (s.encode('utf-8'), b'\xff\xfe' + '#include "a.h"'.encode('utf-16-le'), b'\xfe\xff' + '#include "a.h"'.encode('utf-16-be'),
-                '#include "a.h"'.encode('utf-16-le'), b'int f(); // \xff\xfe not UTF-8'):
+                '#include "a.h"'.encode('utf-16-le'), b'int f(); // \xff\xfe not UTF-8', b'\xff\xfe\x4e\x4e', b'\xfe\xff\x4e\x4e'):   # (no NUL: the mark)
         assert plain(raw) is None, raw
     for inc in ('#include "\\\\host\\share\\a.h"', '#include <\\\\host\\a.h>', '#include "//host/share/a.h"', '#include <//host/a.h>'):
         assert not includes_ok(inc + '\nint f();\n'), inc   # cl would reach out to the host, with this PC's sign-in
@@ -976,7 +1033,7 @@ def selftest_lockdown():
     """The AI apps start with their tools off and none of the user's own config; a source holding a key is never committed;
     committed sources keep only their first comment line; a wrong game image stops it."""
     import types
-    got, keep, cx_real = [], subprocess.run, tempfile.mkdtemp(prefix='lsc4-cxreal-')
+    got, keep, cx_real, cfg = [], subprocess.run, tempfile.mkdtemp(prefix='lsc4-cxreal-'), []
     open(cx_real + '/auth.json', 'wb').write(b'old sign-in')
     feats = ['code_mode_host                     stable             false']
     def fake(cmd, **k):
@@ -986,6 +1043,7 @@ def selftest_lockdown():
         if '-o' in cmd:   # codex: writes its reply, and renews its sign-in by replacing the file
             open(cmd[cmd.index('-o') + 1], 'w').write('reply')
             h = k['env']['CODEX_HOME']
+            cfg.append(open(h + '/config.toml', encoding='utf-8').read())
             open(h + '/new', 'wb').write(b'new sign-in'); os.replace(h + '/new', h + '/auth.json')
         return types.SimpleNamespace(stdout='{"type":"text","part":{"text":"reply"},"result":"reply"}', stderr='', returncode=0)
     subprocess.run, os.environ['CODEX_HOME'], ke = fake, cx_real, config.exe
@@ -1019,7 +1077,9 @@ def selftest_lockdown():
     assert '--pure' in oc and all(os.path.normcase(os.path.abspath(oc_env[k])).startswith(hn + os.sep) for k in (
         'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'TMP', 'TEMP')), oc_env
     assert '--safe-mode' in cl and cl[cl.index('--setting-sources') + 1] == '' and cl[cl.index('--tools') + 1] == ''
-    assert 'features' in ft and '--ignore-user-config' in cx and all(cx[cx.index(f) - 1] == '--disable' for f in ('shell_tool', 'code_mode_host', 'apps', 'plugins'))
+    assert cfg[0] == CODEX_CFG == ('project_root_markers = []\nproject_doc_max_bytes = 0\n[skills]\ninclude_instructions = false\n'
+                                   '[skills.bundled]\nenabled = false\n') and '--strict-config' in cx and '--ignore-user-config' not in cx   # its config: ours only
+    assert 'features' in ft and all(cx[cx.index(f) - 1] == '--disable' for f in ('shell_tool', 'code_mode_host', 'apps', 'plugins'))
     assert ft_env['CODEX_HOME'] == cx_env['CODEX_HOME'] != cx_real and not os.path.exists(cx_env['CODEX_HOME'])
     assert open(cx_real + '/auth.json', 'rb').read() == b'new sign-in' and '--dangerously-bypass-approvals-and-sandbox' not in cx
     shutil.rmtree(cx_real)

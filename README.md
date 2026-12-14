@@ -56,15 +56,17 @@ checks and installs what's missing (with your OK), and does the setup. It starts
    read again only if its NTFS change number moved since it was hashed (a first write to it, or to its times, moves
    that number, and only an admin can reset it), and only while no other account may write that copy: a second write
    through a handle still open doesn't move it. Otherwise, or with no such number, every file is read. `powershell` runs with modules from Windows' own folders only: by default it also looks in your Documents'
-   `WindowsPowerShell\Modules`, a folder any account may make on a drive other than C:. Codex obeys
-   `%ProgramData%\OpenAI\Codex\requirements.toml` as settings it must follow (another model provider, a gateway,
-   even a program it runs before each request). That folder isn't there on most PCs and any account may make it, so the
-   fleet runs Codex only once an admin has made it, owned by Administrators and read-only for everyone else. The
-   settings page shows one line to paste into a Command Prompt or PowerShell window: Windows asks for an admin's OK,
-   and a window titled "Administrator: ..." renames any old `OpenAI` folder aside (`OpenAI.old-<number>`: look in it,
-   then delete it), makes a new empty one, sets its owner, then its permissions. If a `requirements.toml` is there
-   anyway (one put there before the folder became an admin's, say), Codex isn't run until you OK it on the settings
-   page, which shows its sha256; if you didn't write it, don't.
+   `WindowsPowerShell\Modules`, a folder any account may make on a drive other than C:. Codex obeys what's in
+   `%ProgramData%\OpenAI\Codex` (`requirements.toml`: another model provider, a gateway, even a program it runs before
+   each request), and OpenCode what's in `%ProgramData%\opencode` (`opencode.json`: MCP servers it starts, its agents'
+   prompts), over all their other settings. Those folders aren't there on most PCs and any account may make them, so
+   the fleet runs each only once an admin has made its folder, owned by Administrators and read-only for everyone
+   else. The settings page shows one line to paste into a Command Prompt or PowerShell window, which makes each folder
+   that isn't right yet: Windows asks for an admin's OK, and a window titled "Administrator: ..." renames any old
+   `OpenAI` or `opencode` folder aside (`<name>.old-<number>`: look in it, then delete it), makes a new empty one, sets
+   its owner, then its permissions. If a file is there anyway (one put there before the folder became an admin's,
+   say), that program isn't run until you OK the files on the settings page, which shows each one's sha256, and again
+   whenever one changes; if you didn't write them, don't.
    The fleet runs with a PATH of only those programs' folders
    and Windows' own (`start.cmd` sets it before it runs anything by name), so a program of the same name in a folder
    earlier on your PATH isn't run; your own PATH is only where the OK looks for them. If `state\pins.json`, where all
@@ -124,7 +126,11 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   names a file or reads one (`@`, `/F...`, `/I`, `/FI` and the like), a file whose header isn't exactly
   `address,symbol,flags`, or a row with extra fields can't be OK'd at all: the team has to fix it. A repo source the
   AI's code includes may include only what the AI's own code may, and neither may use `#pragma`, `__pragma`, `_Pragma`
-  or `##`, even split across lines. Each must be plain UTF-8: one with a NUL byte, or that starts like UTF-16, isn't
+  or `##`, even split across lines. Neither may spell anything as the compiler reads it but these checks wouldn't:
+  a `\u` or `\U` escape (`#\u0069nclude` is `#include` to it), a trigraph (`??=`) or `%:`. Every line with a `#` (as
+  the compiler reads it: lines joined, comments gone) must start with `#` and one of `define`, `undef`, `if`, `ifdef`,
+  `ifndef`, `elif`, `else`, `endif`, `include`, `pragma` or `error`, right after it: no `# include`, `/**/#include`,
+  `#import`, `#using` or `#line`. None of the repo's 11,933 files uses any of these. Each must be plain UTF-8: one with a NUL byte, or that starts like UTF-16, isn't
   compiled or committed (the compiler would read it as UTF-16, where none of these checks look). None may be a link or
   lead out of the clone, nor include a network path (`\\host\...`), so no file from outside the repo
   reaches the compiler's errors. `match.py --all` (the full check of main) and Check setup's test compile compile each
@@ -140,7 +146,9 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   `match.py` itself says so (its exit code, and its own last line for that address): a file that doesn't compile can
   make `cl` print any text, a fake verdict too. `nextbatch.py` and `match.py` run from this app's folder, not a clone's.
 - **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
-  holds only its sign-in (and not at all if its code-mode host is on, or its settings folder isn't an admin's),
+  holds only its sign-in and a config of the fleet's: its project is its own empty folder, so it reads no `AGENTS.md`
+  or skills from a folder above it, and it's offered no skills, yours or its own (and it isn't run at all if its
+  code-mode host is on, or its settings folder isn't an admin's),
   OpenCode with throwaway home, config, data, cache and temp folders and no plugins (`--pure`). A
   committed source keeps only its first comment line, and a PR's "what changed" lines can't open links or mentions. A model name is passed as `--model=NAME`, never as a switch, and
   what a model or the map chose shows up in PRs and claims without @mentions, #numbers or links. Nothing the fleet
