@@ -16,7 +16,7 @@ Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: 
 (the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
 matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
 """
-import argparse, concurrent.futures as cf, difflib, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, concurrent.futures as cf, difflib, glob, hashlib, json, os, posixpath, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config
 import harness_feedback as hf
@@ -164,11 +164,16 @@ def codex_check(env):
         raise RuntimeError('codex: its code-mode host is not off (codex features list), so it could run code here: not started')
 
 
-# A model's #include is one of what the C++ repo's own sources use: an XDK header by bare name in <>, "common.h", or
-# another source by its address ("8221CA08.cpp"). Nothing else: no path, and nothing else that reads a file (#import,
-# include_alias); else a made-up "AI" could include keys.json and read it back from the compiler's errors. Line splices
-# are joined and comments taken out first; a source with an ODD spelling is refused outright.
-INCLUDE = re.compile(r'#include[ \t]*(?:<([A-Za-z_]\w*(?:\.h)?)>|"(common\.h|[0-9A-Fa-f]{8}\.(?:cpp|h))")[ \t]*(?://.*)?')
+# A model's #include is one of what the C++ repo's own sources use: an XDK header by bare name in <>, "common.h",
+# another source by its address ("8221CA08.cpp"), or a shared struct's header in src/structs/ (STRUCTS.md, 12-13:
+# "structs/rage/phCollider.h"; a header there has "phCollider.h" and "../../common.h", from its own folder). Plain
+# folder and file names, / between them, .. only at the start; where each leads is repo_reach's to check. Nothing else:
+# no other path, and nothing else that reads a file (#import, include_alias); else a made-up "AI" could include
+# keys.json and read it back from the compiler's errors. Line splices are joined and comments taken out first; a source
+# with an ODD spelling is refused outright.
+INCLUDE = re.compile(r'#include[ \t]*(?:<([A-Za-z_]\w*(?:\.h)?)>|"((?:\.\./)*(?:[A-Za-z_][A-Za-z0-9_]*/)*'
+                     r'(?:[0-9A-Fa-f]{8}\.cpp|[A-Za-z0-9_]+\.h))")[ \t]*(?://.*)?')
+TOP = re.compile(r'common\.h|[0-9A-Fa-f]{8}\.(?:cpp|h)')   # a quoted name that may lead to a file at src/'s top
 
 
 def includes_ok(src):
@@ -400,38 +405,54 @@ def pastes_ok(s):
     return all(hashlib.sha256(l.encode('utf-8')).hexdigest() in PASTES for l in s.split('\n') if '##' in l)
 
 
-def repo_reach(wt, src, name='this file', seen=None, files=None, own=False):
+def repo_reach(wt, src, name='this file', seen=None, files=None, own=False, dirs=('',)):
     """The first of src and the C++ repo's own files it includes (and they in turn) that could read a file from outside
     the repo and the XDK into the compiler's output, which goes back to the AI; '' when none. They're held to a model's
-    own rule (includes_ok: names only, no include_alias), and no __pragma, _Pragma or ##, which can carry include_alias.
-    files gets each src/ file it checked, name -> its bytes as read: all of the repo a compile may see (compile_bytes).
-    With own (a row's own file, as match.py compiles it in place), main's known ## line is allowed (pastes_ok)."""
+    own rule (includes_ok: INCLUDE's names and paths only, no include_alias), and no __pragma, _Pragma or ##, which can
+    carry include_alias. files gets each src/ file it checked, its path in src/ -> its bytes as read: all of the repo a
+    compile may see (compile_bytes). With own (a row's own file, as match.py compiles it in place), main's known ## line
+    is allowed (pastes_ok). dirs: the folders of src/ where cl looks for src's quoted #includes, in its order: src's own,
+    then that of each file that included it (an #include in src/structs/rage/x.h is read from there first).
+    A quoted name other than TOP's, or a path, must lead to a file in src/structs/ (or, with .., to one of TOP's at
+    src/'s top): a shared struct's header (STRUCTS.md). One with .. must lead from src's own folder to a file that's
+    there: else cl would look for it from the includers' folders next, and from src/'s top that's outside src/."""
     seen, files = set() if seen is None else seen, {} if files is None else files
-    root = os.path.normcase(os.path.realpath(wt))
     s = spliced(src)
     if not includes_ok(src) or re.search(r'__pragma|_Pragma' + '|##' * (not own), s) or own and not pastes_ok(s):   # ##: a macro of the repo's could paste __pragma together
         return name
     for line in s.split('\n'):
         m = INCLUDE.fullmatch(line)
-        name = m and (m.group(1) or m.group(2))
-        if not name or name in seen:
+        if not m:
             continue
-        seen.add(name)
-        p = wt + '/src/' + name   # (checked even when the XDK has one by that name: from a file in src/, cl looks there first)
-        if not os.path.lexists(p):
+        inc = m.group(1) or m.group(2)
+        if m.group(1):   # <name> (checked even when the XDK has one by that name: from a file in src/, cl looks there first)
+            ways = [inc]
+        elif '..' in inc.split('/'):   # from src's own folder only (one that leaves src/ or names no file is refused below)
+            ways = [posixpath.normpath(posixpath.join(dirs[0], inc))]
+        else:
+            ways = [posixpath.normpath(posixpath.join(d, inc)) for d in dirs]
+        rel = next((w for w in ways if os.path.lexists(wt + '/src/' + w)), None)
+        if rel is None:
+            if m.group(1) or TOP.fullmatch(inc):   # not the repo's: the XDK's, or none (cl says so)
+                continue
+            return name   # a path or a struct's name that names no file of src/structs/
+        if m.group(2) and not (rel.lower().startswith('structs/') or TOP.fullmatch(rel)):
+            return name   # a path to anywhere else in src/
+        if rel.lower() in seen:
             continue
-        if os.path.islink(p) or not inside(root, p):   # a link git made, or src/ itself leading out of the clone
-            return 'src/' + name
-        if os.path.isfile(p):
-            files[name] = open(p, 'rb').read()
-            if (text := plain(files[name])) is None:   # UTF-16 to cl: what it includes, no check here would see
-                return 'src/' + name
-            if bad := repo_reach(wt, text, 'src/' + name, seen, files):
+        seen.add(rel.lower())
+        if os.path.islink(wt + '/src/' + rel) or not real(wt, 'src/' + rel):   # a link git made, or a junction on the way
+            return 'src/' + rel
+        if os.path.isfile(wt + '/src/' + rel):
+            files[rel] = open(wt + '/src/' + rel, 'rb').read()
+            if (text := plain(files[rel])) is None:   # UTF-16 to cl: what it includes, no check here would see
+                return 'src/' + rel
+            if bad := repo_reach(wt, text, 'src/' + rel, seen, files, dirs=tuple(dict.fromkeys((posixpath.dirname(rel),) + dirs))):
                 return bad
     return ''
 
 
-REPO_BAD = "has an #include the fleet doesn't allow (a path, #import or include_alias), __pragma, _Pragma or a ## paste that could make one, or isn't plain UTF-8 text"
+REPO_BAD = "has an #include the fleet doesn't allow (a path outside src/structs, #import or include_alias), __pragma, _Pragma or a ## paste that could make one, or isn't plain UTF-8 text"
 
 
 def src_ok(wt, rows):
@@ -441,28 +462,31 @@ def src_ok(wt, rows):
     compiles rows in place (--all, Check setup's test compile): an XDK header can include a name the XDK doesn't ship
     (d3dx9.h's "ObjBase.h", safecrt.h's .inl files), and cl then reads that name from src/, beside the row's file. The
     same checks a model's source and the repo files it includes get before a compile (compile_bytes)."""
-    root, own, seen = os.path.normcase(os.path.realpath(wt)), {'src/' + r.lower() for r in rows}, set()
+    own, seen = {'src/' + r.lower() for r in rows}, set()
     for d, ds, fs in os.walk(wt + '/src'):
-        for n in ds + fs:   # (a junction to a folder outside the clone, say: refused before it's walked into)
-            p = os.path.join(d, n)
-            if os.path.islink(p) or not inside(root, p):
-                return os.path.relpath(p, wt).replace('\\', '/')
+        for n in ds + fs:   # (a junction to a folder outside src/, say: refused before it's walked into)
+            rel = os.path.relpath(os.path.join(d, n), wt).replace('\\', '/')
+            if os.path.islink(os.path.join(d, n)) or not real(wt, rel):
+                return rel
         for n in fs:
             p = os.path.join(d, n)
             rel = os.path.relpath(p, wt).replace('\\', '/')
             if not os.path.isfile(p) or (text := plain(open(p, 'rb').read())) is None:
                 return rel
-            if bad := repo_reach(wt, text, rel, seen, own=rel.lower() in own):
+            if bad := repo_reach(wt, text, rel, seen, own=rel.lower() in own, dirs=(posixpath.dirname(rel[4:]),)):
                 return bad
     return ''
 
 
-def inside(root, p):
-    """Whether p, followed through every link and junction, is under root (a normcase'd realpath)."""
-    try:
-        return os.path.commonpath([root, os.path.normcase(os.path.realpath(p))]) == root
-    except ValueError:   # another drive
-        return False
+def real(wt, rel):
+    """Whether wt/rel, followed through every link and junction, is wt/rel itself: none on its way down from wt (a
+    junction in src/ to another folder of the clone included, which neither os.path.islink nor being inside wt shows)."""
+    return os.path.normcase(os.path.realpath(wt + '/' + rel)) == os.path.normcase(os.path.join(real_root(wt), *rel.split('/')))
+
+
+@lru_cache(maxsize=64)
+def real_root(wt):
+    return os.path.realpath(wt)
 
 
 def compile_check(wt, path, sym, flags):
@@ -495,7 +519,8 @@ def compile_bytes(wt, name, raw, sym, flags):
     d = tempfile.mkdtemp(prefix='lsc4-try-')
     try:
         for n, b in files.items():   # (the file itself, if it includes its own name, is what cl finds there)
-            if os.path.normcase(n) != os.path.normcase(name):
+            if os.path.normcase(n) != os.path.normcase(name):   # in its folders, as in src/ (structs/rage/phCollider.h)
+                os.makedirs(os.path.dirname(os.path.join(d, n)), exist_ok=True)
                 open(os.path.join(d, n), 'wb').write(b)
         open(os.path.join(d, name), 'wb').write(raw)
         r = config.run_tree([PY, wt + '/tools/match.py', os.path.join(d, name), sym, *flags.split()], config.COMPILE_SECS,
@@ -881,8 +906,8 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
         note, what = ('Inline asm, naked functions, __emit, __gregister_get/set, #pragma optimize, __pragma, _Pragma and ##, '
                       'and \\u or \\U escapes, trigraphs (??=) and %:, are not allowed. Write it in plain C++ only.'), 'banned'
     elif not includes_ok(src):
-        note, what = ('Only plain #include <name.h> or #include "name.h" lines, for the XDK headers and the files under src/: '
-                      'no paths out of those folders, no #import, and no other line that says include. Each # line starts '
+        note, what = ('Only plain #include <name.h> or #include "name.h" lines, for the XDK headers and the files under src/ '
+                      '(a shared struct by its path in src/: #include "structs/rage/phCollider.h"): no other paths, no #import, and no other line that says include. Each # line starts '
                       'with # and its directive (#define, #undef, #if, #ifdef, #ifndef, #elif, #else, #endif, #include, #pragma, '
                       '#error) at the very start of the line: anything else is not allowed.'), 'banned'
     else:
@@ -1053,7 +1078,7 @@ def selftest():
     for ok in ('int f() { return a /* __pragma */ + 1; }', 'const char *s = "#pragma"; // __emit(', '__pra/**/gma(once)', '__declspec(noinline) int f();'):
         assert not BANNED.search(uncomment(spliced(ok))), ok   # (still refused when the word is in a comment: banned() checks both)
     assert includes_ok('#include <ppcintrinsics.h>\n#include "common.h" // ok\n#include <new>\n#include "8221CA08.cpp"\nint f() { return 1; }\n')
-    assert includes_ok('int important;') and not includes_ok('#include "gx/types.h"') and not includes_ok('#include <sys/x.h>')
+    assert includes_ok('int important;') and not includes_ok('#include "gx\\types.h"') and not includes_ok('#include <sys/x.h>')
     assert includes_ok('// grows the box to include a room\n// the import table\nint x; /* include */')
     # review 11's case: cl reads other spellings of the words these checks look for. A universal character name, a trigraph
     # or %: anywhere (the game's code uses none), and any # line that isn't # then a known directive word at its start
@@ -1236,6 +1261,19 @@ def selftest():
         assert c.startswith(config.RUN + '/xdk-') and all(s[2]['env']['INCLUDE'] == c + '/include/xbox' and s[2]['env']['XBOX_CL'] == c + '/bin/win32/cl.exe'
                                                        and s[2]['cwd'] == os.path.dirname(s[0]) and s[3] == config.COMPILE_SECS for s in seen)
         assert seen[1][4] == open(wt + '/src/8221CA08.cpp', 'rb').read()   # the bytes the check read, as they are
+        # shared structs (STRUCTS.md): the folder holds them as src/ does, so "../../common.h" in a header reads src/'s
+        os.makedirs(wt + '/src/structs/rage')
+        put('structs/rage/phCollider.h', '#pragma once\n#include "../../common.h"\nnamespace rage { struct phCollider { int a; }; }\n')
+        put('structs/rage/phArticulatedCollider.h', '#pragma once\n#include "phCollider.h"\n')
+        tree, k2 = [], config.run_tree
+        config.run_tree = lambda a, secs, **k: tree.append(sorted(os.path.relpath(os.path.join(r, n), os.path.dirname(a[2])).replace('\\', '/')
+                                                                  for r, _, fs in os.walk(os.path.dirname(a[2])) for n in fs)) or R
+        try:
+            compile_text(wt, '#include "structs/rage/phArticulatedCollider.h"\nint f();', '82000010', 'Sub_82000010', '/O2')
+        finally:
+            config.run_tree = k2
+        assert tree == [['82000010.cpp', 'common.h', 'structs/rage/phArticulatedCollider.h', 'structs/rage/phCollider.h']], tree
+        shutil.rmtree(wt + '/src/structs')
         # the copy is hashed when made and checked before every compile: a change in it stops it; one in the XDK doesn't
         # reach it (a DLL swapped in there, or the XDK swapped for another, between the check and cl's start)
         open(x + '/bin/win32/c2.dll', 'w').write('c2, swapped'); open(x + '/bin/win32/VERSION.dll', 'w').write('MZ')
@@ -1392,7 +1430,85 @@ def selftest():
         g.update(keep)
     selftest_lockdown()
     selftest_r11()
+    selftest_structs()
     print('selftest ok')
+
+
+def selftest_structs():
+    """Shared structs (the C++ repo's STRUCTS.md, 12-13): a source includes a header of src/structs/ by its path, and a
+    header there includes its parent's by name and common.h as "../../common.h", each from the header's own folder, as cl
+    reads them. Allowed, each header held to every rule a repo file is; any other path, a .. that leaves src/ or names no
+    file, a struct's name that names none, a backslash, drive, UNC or odd name, and a link or junction on the way refused."""
+    wt = tempfile.mkdtemp().replace('\\', '/')
+
+    def put(n, t):
+        os.makedirs(os.path.dirname('%s/src/%s' % (wt, n)), exist_ok=True)
+        open('%s/src/%s' % (wt, n), 'wb').write(t if isinstance(t, bytes) else t.encode('utf-8'))
+    hdr = '#pragma once\n#include "../../common.h"\n#include <vectorintrinsics.h>\nnamespace rage { struct phCollider { u32 a; }; }\n'
+    try:
+        put('common.h', 'typedef unsigned int u32;\n'); put('structs/rage/phCollider.h', hdr)
+        put('structs/rage/phArticulatedCollider.h', '#pragma once\n#include "phCollider.h"\nnamespace rage { struct phArticulatedCollider : phCollider { }; }\n')
+        put('8296F238.cpp', '#include "structs/rage/phCollider.h"\nint f();\n'); put('82997C98.cpp', '#include "structs/rage/phArticulatedCollider.h"\nint g();\n')
+        put('tools/x.h', 'int k;\n'); put('structsx/a.h', 'int k;\n'); open(wt + '/keys.h', 'w').write('{"muse_1": "a key"}\n')
+        for n in ('structs/ra ge/a.h', 'structs/ra~1/a.h', 'structs/rage/a~1.h', 'structs/rage/a.b.h'):
+            put(n, 'int k;\n')   # (there, so only the spelling refuses them)
+        me = '#include "structs/rage/phArticulatedCollider.h"\nint f() { return 0; }\n'
+        files = {}
+        assert repo_reach(wt, me, files=files) == '' and sorted(files) == ['common.h', 'structs/rage/phArticulatedCollider.h',
+                                                                         'structs/rage/phCollider.h'], files
+        if os.name == 'nt':   # (any case, as Windows reads it)
+            assert repo_reach(wt, '#include "Structs/Rage/PhCollider.h"\nint f();\n') == ''
+        assert src_ok(wt, ['8296F238.cpp', '82997C98.cpp']) == ''
+        for bad in ('../common.h', '../keys.h', '../../keys.h', 'structs/../common.h', './structs/rage/phCollider.h', 'structs\\rage\\phCollider.h',
+                    'structs/rage\\phCollider.h', 'C:/x/structs/a.h', 'C:structs/a.h', '/structs/a.h', '//host/structs/a.h', '\\\\host\\structs\\a.h',
+                    'structs//rage/phCollider.h', 'structs/rage/phCollider.h ', ' structs/rage/phCollider.h', 'structs/rage/phCollider.h.',
+                    'structs/rage/PHCOLL~1.H', 'structs/rage/phCollider.h:x', 'structs/rage/phCollider.hpp', 'structs/rage/nope.h',
+                    'tools/x.h', 'structsx/a.h', 'structs/ra ge/a.h', 'structs/ra~1/a.h', 'structs/rage/a~1.h', 'structs/rage/a.b.h', 'phCollider.h', 'keys.h', 'structs/rage/phCollider.h/', 'structs/rage/.h', 'structs/r\\u0061ge/phCollider.h'):
+            assert repo_reach(wt, '#include "%s"\nint f();\n' % bad) == 'this file', bad
+            assert 'not compiled' in compile_text(wt, '#include "%s"\nint f();\n' % bad, '82000010', 'Sub_82000010', '/O2'), bad
+        assert repo_reach(wt, '#include <structs/rage/phCollider.h>\nint f();\n') == 'this file'   # (<> takes a bare name only)
+        # a header held to the same rules: what it includes, where that leads (a .. naming no file: cl would look on from
+        # the includers' folders, out of src/), and its own text
+        for bad in ('#include "../../../keys.h"\n', '#include "../../tools/x.h"\n', '#include "../../nothere.h"\n', '#include "../keys.h"\n',
+                    '#include "../../../../k.h"\n', '#include "C:/k.h"\n', '#include "../\\../common.h"\n', '#pragma include_alias("a.h", "C:/k")\n',
+                    '#define J(a,b) a##b\n', '__pragma(once)\n', '#import "x.tlb"\n', '\ufeff#using "x"\n', '_Pragma("once")\n',
+                    '#inc\\\nlude "../../../keys.h"\n', 'int a; // \x85\n'.encode('latin-1'), '#include "x.h"\n'.encode('utf-16')):
+            put('structs/rage/phCollider.h', bad)
+            assert repo_reach(wt, me) == 'src/structs/rage/phCollider.h', bad   # two includes deep
+            assert src_ok(wt, ['82997C98.cpp']) == 'src/structs/rage/phCollider.h', bad
+        put('structs/rage/phCollider.h', hdr)
+        # cl's order for a quoted name: the header's own folder first, then each includer's: what it would read is checked
+        put('structs/rage/y.h', '#include "common.h"\n')
+        files = {}
+        assert repo_reach(wt, '#include "structs/rage/y.h"\nint f();\n', files=files) == '' and 'common.h' in files, files
+        put('structs/rage/common.h', '#pragma include_alias("a.h", "C:/k")\n')
+        assert repo_reach(wt, '#include "structs/rage/y.h"\nint f();\n') == 'src/structs/rage/common.h'
+        os.remove(wt + '/src/structs/rage/common.h')
+        # a .. from the header's own folder only: here structs/k.h isn't there, and cl would look on from the includers'
+        # folders (structs/rage/deep/ finds structs/rage/k.h; from src/'s top, ../k.h is outside src/)
+        put('structs/rage/deep/inc.h', '#include "../../q/h1.h"\n'); put('structs/q/h1.h', '#include "../k.h"\n'); put('structs/rage/k.h', 'int k;\n')
+        assert repo_reach(wt, '#include "structs/rage/deep/inc.h"\nint f();\n') == 'src/structs/q/h1.h'
+        put('structs/k.h', 'int k;\n')
+        assert repo_reach(wt, '#include "structs/rage/deep/inc.h"\nint f();\n') == ''
+        shutil.rmtree(wt + '/src/structs/rage/deep'); shutil.rmtree(wt + '/src/structs/q'); os.remove(wt + '/src/structs/k.h')
+        put('8296F238.cpp', '#include "structs/rage/phCollider.h"\n#include "../keys.h"\nint f();\n')   # a row's own file in place
+        assert src_ok(wt, ['8296F238.cpp']) == 'src/8296F238.cpp'
+        put('8296F238.cpp', '#include "structs/rage/phCollider.h"\nint f();\n')
+        assert src_ok(wt, ['8296F238.cpp']) == ''
+        if os.name == 'nt':   # a junction on the way, to another folder of the clone or out of it: never read
+            import _winapi
+            out = tempfile.mkdtemp()
+            open(out + '/a.h', 'w').write('int k;\n'); os.makedirs(wt + '/elsewhere'); open(wt + '/elsewhere/a.h', 'w').write('int k;\n')
+            for to in (wt + '/elsewhere', out):
+                _winapi.CreateJunction(to, wt + '/src/structs/j')
+                try:
+                    assert repo_reach(wt, '#include "structs/j/a.h"\nint f();\n') == 'src/structs/j/a.h', to
+                    assert src_ok(wt, ['8296F238.cpp']) == 'src/structs/j', to
+                finally:
+                    os.rmdir(wt + '/src/structs/j')   # (the junction alone)
+            shutil.rmtree(out)
+    finally:
+        shutil.rmtree(wt, ignore_errors=True)
 
 
 def selftest_r11():
