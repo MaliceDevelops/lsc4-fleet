@@ -1235,7 +1235,9 @@ def acl_open(paths=None):
 NAMES = {'codex': 'Codex', 'opencode': 'OpenCode'}
 OBEYS = {'codex': 'other model providers, a gateway, even a program it runs for each request',
          'opencode': "MCP servers it starts, its agents' prompts, its permissions"}
-PLAIN = r'[A-Za-z]:(\\[\w.-]+)+'   # a folder name the admin step's one line can hold unquoted
+# The admin's step: a file in this folder anyone can read first, never a line to paste from a page (the way scams go)
+FIX = ("Only if you use Codex or OpenCode: an admin runs lock-ai-settings.cmd, in this app's folder, once (right-click it > "
+       "Run as administrator). It renames any old folder there aside, never deletes one, and makes each anew, admins only.")
 
 
 def pdir(n):
@@ -1263,23 +1265,6 @@ def folder_why(n):
     return ''
 
 
-def admin_step(ns):
-    """What an admin runs, once, to make the settings folders of ns (pdir) anew: for each, any old one renamed aside first
-    (a file planted there, and a handle still open on one, go with it), an empty one made, its owner set (first: without
-    an admin's rights that fails, and nothing after it runs), then its permissions, Administrators and SYSTEM full, Users
-    read. One line for a Command Prompt or PowerShell window alike: it asks Windows for an admin's OK (Run as
-    administrator) and runs in the window that opens, titled "Administrator: ...". For a folder name it can't quote
-    safely there, the same steps for a Command Prompt run as administrator."""
-    tops = [(pdir(n)[1].replace('/', '\\'), pdir(n)[0].replace('/', '\\')) for n in ns]
-    if all(re.fullmatch(PLAIN, o) for o, _ in tops):
-        return ('powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -ArgumentList \'/c %s & pause\'"' % ' && '.join(
-            '(if exist %s ren %s %s.old-%%RANDOM%%) && mkdir %s && icacls %s /setowner *S-1-5-32-544 /T && icacls %s /inheritance:r '
-            '/grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T' % (o, o, os.path.basename(o), c, o, o) for o, c in tops))
-    return '\n'.join('if exist "%s" ren "%s" "%s.old-%%RANDOM%%"\nmkdir "%s"\nicacls "%s" /setowner "*S-1-5-32-544" /T\nicacls "%s" '
-                     '/inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /T'
-                     % (o, o, os.path.basename(o), c, o, o) for o, c in tops)
-
-
 def policy(n):
     """'' when n (codex or opencode) may run: its machine-wide settings folder is there, an admin's, and changeable by no
     other account (folder_why), and the files in it, if any, are as you OK'd them, by their hashes (settings_sha: the
@@ -1289,17 +1274,9 @@ def policy(n):
     if os.name != 'nt':
         return ''
     d = pdir(n)[0].replace('/', '\\')
-    need = [m for m in SETTINGS if m == n or find(m) and folder_why(m)]   # (one line makes each that isn't right)
-    tops = ' and '.join(pdir(m)[1].replace('/', '\\') for m in need)
-    step = ('An admin has to make %s anew, once: paste this line into a Command Prompt or PowerShell window. Windows asks for '
-            "an admin's OK, then a window titled \"Administrator: ...\" makes it and waits for a key. An old folder is renamed "
-            '<name>.old-<number> first: look in it, then delete it.' % tops if all(re.fullmatch(PLAIN, pdir(m)[1].replace('/', '\\'))
-                                                                                   for m in need) else
-            'An admin has to make %s anew, once, in a Command Prompt opened with Run as administrator (its title starts with '
-            '"Administrator:"), with these lines. An old folder is renamed <name>.old-<number> first: look in it, then delete it.' % tops)
     if why := folder_why(n):
-        return ("%s isn't run here: it obeys the settings in %s (%s), and %s, so another account on this PC could write them. "
-                "%s\n%s" % (NAMES[n], d, OBEYS[n], why, step, admin_step(need)))
+        return ("%s isn't run here: it obeys the settings in %s (%s), and %s, so another account on this PC could write them.\n%s"
+                % (NAMES[n], d, OBEYS[n], why, FIX))
     fs, h = settings_sha(n)
     try:
         ok = pins()['set'].get(SETTINGS[n])
@@ -1308,8 +1285,7 @@ def policy(n):
     if h != '' and h != ok:
         return ("%s isn't run here: %s holds settings it must obey (%s), and you haven't OK'd them as they are. If you or your "
                 "admin wrote them, OK them at the top of this page. If not, someone else did, perhaps before the folder was an "
-                "admin's: don't OK them. %s\n%s" % (NAMES[n], d, ', '.join('%s, sha256 %s' % (f, x or "can't be read") for f, x in fs),
-                                                     step, admin_step(need)))
+                "admin's: don't OK them.\n%s" % (NAMES[n], d, ', '.join('%s, sha256 %s' % (f, x or "can't be read") for f, x in fs), FIX))
     return ''
 
 
@@ -1714,7 +1690,7 @@ def selftest_r12():
         assert acl_open([pd + '/no-such/deeper/x.toml']) == [(pd + '/no-such', ["Users (may make it: it isn't there)"])]
         assert acl_open([os.path.expanduser('~').replace('\\', '/') + '/no-such/x']) == []   # (only you may make it there)
         CODEX_POLICY = pd + '/no-such/Codex'
-        assert "isn't there" in policy('codex') and '&& mkdir %s &&' % CODEX_POLICY.replace('/', '\\') in policy('codex')
+        assert "isn't there" in policy('codex') and policy('codex').endswith('\n' + FIX)
         shutil.copyfile(host, src + '/codex.exe')
         try:
             exe('codex'); assert False
@@ -1924,33 +1900,17 @@ def selftest_r13():
         os.remove(f)
         assert policy('codex') == ''
         who_may = kw
-        # the review's admin-step case: one line for cmd and PowerShell alike, which asks for an admin's OK; the old folder
-        # renamed aside, a new one made, its owner set before its permissions (without an admin's rights, the rest stops)
-        CODEX_POLICY, OPENCODE_POLICY = 'C:/ProgramData/OpenAI/Codex', 'C:/ProgramData/opencode'
-        a = admin_step(['codex'])
-        assert '\n' not in a and a.startswith('powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -ArgumentList \'/c ')
-        i = [a.index(w) for w in ('if exist C:\\ProgramData\\OpenAI ren C:\\ProgramData\\OpenAI OpenAI.old-%RANDOM%', '&& mkdir C:\\ProgramData\\OpenAI\\Codex &&',
-                                  '/setowner *S-1-5-32-544 /T &&', '/inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T')]
-        assert i == sorted(i) and a.endswith(' & pause\'"') and a.count('"') == 2 and a.count("'") == 2, a
-        b = admin_step(['codex', 'opencode'])   # (review 11: one line makes both)
-        assert b == a[:-len(' & pause\'"')] + (' && (if exist C:\\ProgramData\\opencode ren C:\\ProgramData\\opencode opencode.old-%RANDOM%) && mkdir '
-                                               'C:\\ProgramData\\opencode && icacls C:\\ProgramData\\opencode /setowner *S-1-5-32-544 /T && icacls '
-                                               'C:\\ProgramData\\opencode /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F '
-                                               '*S-1-5-32-545:(OI)(CI)RX /T & pause\'"'), b
-        CODEX_POLICY = 'C:/Program Data/Open AI/Codex'   # (a name it can't put in that line: plain lines, each quoted)
-        assert admin_step(['codex']).split('\n') == ['if exist "C:\\Program Data\\Open AI" ren "C:\\Program Data\\Open AI" "Open AI.old-%RANDOM%"',
-                                                     'mkdir "C:\\Program Data\\Open AI\\Codex"', 'icacls "C:\\Program Data\\Open AI" /setowner "*S-1-5-32-544" /T',
-                                                     'icacls "C:\\Program Data\\Open AI" /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" '
-                                                     '"*S-1-5-32-545:(OI)(CI)RX" /T']
-        FIND_PATH = src   # (codex.exe and opencode.exe found there: the step makes each folder that isn't right yet)
-        shutil.copyfile(host, src + '/opencode.exe')
+        # the admin's step is a file to read first (lock-ai-settings.cmd: selftest_lock), never a line pasted from a page;
+        # each program's message says why it waits and points to it
+        FIND_PATH = src
+        shutil.copyfile(host, src + '/codex.exe'); shutil.copyfile(host, src + '/opencode.exe')
         OPENCODE_POLICY = tempfile.mkdtemp().replace('\\', '/') + '/opencode'   # (not there)
-        assert 'Run as administrator (its title starts with "Administrator:")' in policy('codex') and policy('codex').endswith(admin_step(['codex', 'opencode']))
         CODEX_POLICY = tempfile.mkdtemp().replace('\\', '/') + '/Codex'
-        assert 'a window titled "Administrator: ..."' in policy('codex') and policy('codex').endswith(admin_step(['codex', 'opencode']))
+        assert policy('codex').endswith('\n' + FIX) and policy('opencode').endswith('\n' + FIX) and 'lock-ai-settings.cmd' in FIX
         os.makedirs(OPENCODE_POLICY); who_may = lambda p, *a, **k: [] if 'opencode' in p else kw(p, *a, **k)   # (OpenCode's is right)
-        assert policy('codex').endswith(admin_step(['codex'])) and policy('opencode') == ''
+        assert policy('codex').endswith('\n' + FIX) and policy('opencode') == ''
         who_may, FIND_PATH, CODEX_POLICY, OPENCODE_POLICY = kw, src + os.pathsep + kp, kc, kc2
+        selftest_lock()
         os.remove(src + '/codex.exe'); os.remove(src + '/opencode.exe')
         # the review's open-handle case: the NTFS number stands in for a hash only for a copy no other account may write;
         # for one it may, every file is read before each compile, and pin records no number for it
@@ -1990,7 +1950,7 @@ def selftest_r14():
         OPENCODE_POLICY = tempfile.mkdtemp().replace('\\', '/') + '/opencode'   # not there: any account may make it
         why = policy('opencode')
         assert why.startswith("OpenCode isn't run here: it obeys the settings in %s (MCP servers" % OPENCODE_POLICY.replace('/', '\\')), why
-        assert "isn't there" in why and '&& mkdir %s &&' % OPENCODE_POLICY.replace('/', '\\') in why
+        assert "isn't there" in why and why.endswith('\n' + FIX)
         try:
             exe('opencode'); assert False
         except RuntimeError as e:
@@ -2028,6 +1988,40 @@ def selftest_r14():
         assert policy('opencode') == ''
     finally:
         FIND_PATH, OPENCODE_POLICY, who_may, unsigned, sha = kp, ko, kw, kn, ks
+
+
+def selftest_lock():
+    """lock-ai-settings.cmd as Windows runs it. Not as an admin: it changes nothing. As one (the admin check and icacls
+    stood in for, in a stand-in ProgramData): for Codex's and OpenCode's folders (pdir), each one there renamed aside with
+    what's in it, never deleted, made anew, then its owner set, then its permissions (admins and SYSTEM full, Users read)."""
+    if os.name != 'nt':
+        return
+    import ctypes
+    t = open(HERE + '/lock-ai-settings.cmd', 'rb').read()
+    assert b'\n' not in t.replace(b'\r\n', b'') and t.isascii()   # (cmd misreads a file with bare LFs)
+    code = [l for l in t.decode().split('\r\n') if l.strip() and not re.match(r'(?i)\s*rem\b', l)]
+    assert not [l for l in code if re.search(r'(?i)\b(rd|rmdir|del|erase|move|takeown)\b', l)], code   # never deletes
+    assert pdir('codex')[0].lower().endswith('/openai/codex') and pdir('opencode')[0].lower().endswith('/opencode')
+    pd = tempfile.mkdtemp()
+    run = lambda f: subprocess.run([WINDIR + '\\System32\\cmd.exe', '/d', '/c', f], env=dict(os.environ, ProgramData=pd), cwd=pd,
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, creationflags=NOWIN)
+    try:
+        if not ctypes.windll.shell32.IsUserAnAdmin():   # (as tests run: refused, nothing made, not even a file a rem line names)
+            r = run(HERE.replace('/', '\\') + '\\lock-ai-settings.cmd')
+            assert r.returncode == 1 and 'Not run as administrator' in r.stdout and os.listdir(pd) == [], (r.returncode, r.stdout, os.listdir(pd))
+        os.makedirs(pd + '/OpenAI/Codex'); open(pd + '/OpenAI/Codex/requirements.toml', 'w').write('x\n')
+        open(pd + '/dry.cmd', 'wb').write(t.replace(b'"%SYS%\\fltmc.exe"', b'ver').replace(b'"%SYS%\\icacls.exe"', b'echo ICACLS'))
+        r = run(pd + '\\dry.cmd')
+        assert r.returncode == 0, r.stdout + r.stderr
+        old = [n for n in os.listdir(pd) if n.startswith('OpenAI.old-')]
+        assert len(old) == 1 and open('%s/%s/Codex/requirements.toml' % (pd, old[0])).read() == 'x\n', os.listdir(pd)   # aside, as it was
+        assert os.listdir(pd + '/OpenAI') == ['Codex'] and os.listdir(pd + '/OpenAI/Codex') == [] == os.listdir(pd + '/opencode')
+        want = [w % (pd, f) for f in ('OpenAI', 'opencode') for w in (
+            'ICACLS "%s\\%s" /setowner *S-1-5-32-544 /T /Q',
+            'ICACLS "%s\\%s" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /Q')]
+        assert [l.strip() for l in r.stdout.splitlines() if l.startswith('ICACLS')] == want, r.stdout
+    finally:
+        shutil.rmtree(pd, ignore_errors=True)
 
 
 def selftest():

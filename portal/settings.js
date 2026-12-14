@@ -163,18 +163,27 @@ function drawTools(t) {
     The fleet runs those tools on this PC and tells the AI what HOW-TO-MATCH.md says: look at the changes on GitHub, and OK them only if they're the team's own work.
     ${held.some(([, x]) => x.never.length) ? '' : `<span class="btns"><button class="primary" data-tools="${esc(JSON.stringify(Object.fromEntries(held.map(([w, x]) => [w, x.tree]))))}">${held.every(([, x]) => x.flags_only) ? 'OK, use these flags' : 'OK, run the new tools'}</button></span>`}</div>` : '';
 }
-let aclWas = '', aclShown = [];
+let aclWas = '', aclShown = [], aclKeys = {};
 function drawAcl(a) {   // this app's folder, code or keys that other accounts on this PC can change (read only: you fix it)
   const k = JSON.stringify(a || {});
   if (k === aclWas) return;
   aclWas = k;
   aclShown = a?.open || [];   // what an OK is for: the server refuses it if the list changed since
+  aclKeys = a?.keys || {};   // what each box said, as shown: Hide and Show go with it (kept on this PC, until it changes)
+  const hid = new Set(a?.hidden || []), fold = (box, text) => `<p class="muted small fold">${text} <a href="#" data-show="${box}">Show</a></p>`;
   const o = a?.open || [], who = [...new Set(o.flatMap(x => x[1]).filter(w => !w.startsWith('(')).map(w => w.replace(/ \((owner|may make it: .*)\)$/, '')))];
   const changed = o.some(x => x[1].some(w => w.startsWith('(')));   // a program or compiler file whose hash changed
-  const pol = Object.entries(a?.policy || {});   // Codex's or OpenCode's settings folder (an admin's step) or files there (your OK)
-  $('#aclwarn').hidden = !o.length && !pol.length;
-  $('#aclwarn').innerHTML = pol.map(([n, w]) => { const [why, ...step] = w.split('\n'); return `<div class="warn mapwait"><b>${n === 'codex' ? 'Codex' : 'OpenCode'} won't run on this PC yet.</b> ${esc(why)}
-    <pre class="mono" style="white-space:pre-wrap">${esc(step.join('\n'))}</pre></div>`; }).join('') + (o.length ? `<div class="warn mapwait"><b>${who.length ? 'Other accounts on this PC can change this app' : 'A program the fleet runs changed'}${a.ok ? '' : who.length ? ': the fleet won\'t start or run checks until that\'s fixed or you OK it' : ': the fleet won\'t run it, or compile, until you OK it'}.</b>
+  const pol = Object.entries(a?.policy || {});   // Codex's or OpenCode's settings folder (an admin's step) or files there (your OK),
+  $('#aclwarn').hidden = !o.length && !pol.length;   // each only while an enabled agent uses it
+  $('#aclwarn').innerHTML = pol.map(([n, w]) => {
+    const name = n === 'codex' ? 'Codex' : 'OpenCode', [why, ...fix] = w.split('\n');
+    return hid.has(n) ? fold(n, `${name} stays off on this PC until an admin runs lock-ai-settings.cmd.`) : `<div class="warn mapwait">
+    <b>${name} won't run on this PC yet:</b> ${/haven't OK'd/.test(why) ? 'its machine-wide settings folder holds files you haven\'t OK\'d.' : 'other accounts on this PC could change the settings it obeys.'}
+    <details class="fix"><summary>Show the fix</summary><p>${esc(why)}</p><p>${esc(fix.join(' '))}
+      <a href="/lock-ai-settings.cmd" target="_blank" rel="noopener">Read what lock-ai-settings.cmd does</a></p></details>
+    <span class="btns"><button data-hide="${n}">Hide</button></span></div>`; }).join('') + (!o.length ? '' : hid.has('acl')
+    ? fold('acl', who.length ? 'You OK\'d running while other accounts can change this app.' : 'You OK\'d the changed programs.')
+    : `<div class="warn mapwait"><b>${who.length ? 'Other accounts on this PC can change this app' : 'A program the fleet runs changed'}${a.ok ? '' : who.length ? ': the fleet won\'t start or run checks until that\'s fixed or you OK it' : ': the fleet won\'t run it, or compile, until you OK it'}.</b>
     Anyone who signs in to this PC could then change what the fleet runs, read your keys, or change what it goes by (settings, state/,
     the Python it runs on, the XDK's compiler and headers, the game image, the programs it starts from PATH). A folder above one counts too:
     whoever may rename it can put a folder of their own, with their own files, in its place. Every one, and who may change it${a.ok ? '' : ' (the OK is for these)'}:
@@ -182,9 +191,15 @@ function drawAcl(a) {   // this app's folder, code or keys that other accounts o
     ${who.length ? `<b>Fix:</b> move this app's folder under your own profile, for example <span class="mono">${esc(a.home + '\\lsc4-fleet')}</span>, and run start.cmd from
     there; for the rest, in each folder's Properties &gt; Security, take Modify and Write away from ${esc(who.join(' and '))}, and make yourself the owner where an owner is listed.` : ''}
     ${changed ? 'A program or compiler file marked changed: if you updated it yourself, OK it, and the fleet runs it as it is now.' : ''} This page checks again by itself.
-    ${a.ok ? '<span class="muted">You OK\'d starting anyway.</span>' : '<span class="btns"><button data-acl>OK, start anyway (asks once)</button></span>'}</div>` : '');
+    ${a.ok ? '<span class="muted">You OK\'d starting anyway.</span> <span class="btns"><button data-hide="acl">Hide</button></span>' : '<span class="btns"><button data-acl>OK, start anyway (asks once)</button></span>'}</div>`);
 }
 $('#aclwarn').onclick = async e => {
+  const h = e.target.closest('[data-hide], [data-show]');
+  if (h) {   // hide a box, or show it again: kept on this PC for what it says now (a box that changed shows again by itself)
+    e.preventDefault();
+    const box = h.dataset.hide || h.dataset.show;
+    return draw(await api('/api/hide', { box, key: aclKeys[box], hide: !!h.dataset.hide }).catch(() => V));
+  }
   if (!e.target.closest('button[data-acl]')) return;
   try {
     draw(await api('/api/acl-ok', { seen: aclShown }));
