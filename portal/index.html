@@ -21,6 +21,7 @@
       <button id="btn-notify" title="Show a desktop notification when a PR merges or closes">Notifications</button>
       <button id="btn-test" title="Play both alert animations">Test alerts</button>
       <button id="btn-wall" title="Next wallpaper" hidden>Wallpaper</button>
+      <a class="btn" href="agents.html">Agents</a>
       <a class="btn" href="settings.html" title="Agents, keys, paths, start and stop">Settings</a>
     </div>
   </div>
@@ -66,8 +67,9 @@
   </section>
 
   <section>
-    <div class="sec-h"><h2>Agents</h2><span class="age" data-at="agents"></span></div>
-    <div class="agents" id="agents"></div>
+    <div class="sec-h"><h2>Overnight matching</h2><a class="btn" href="agents.html">Open Agents ↗</a></div>
+    <div id="overnight" class="muted">Checking worker status…</div>
+    <details><summary>Process details</summary><div class="agents" id="agents"></div></details>
   </section>
 
   <section class="two">

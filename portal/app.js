@@ -112,7 +112,7 @@ function drawSizes(Z) {
     <th scope="col">Muse matched</th><th scope="col">Typical compiles</th><th scope="col">Typical time a row</th></tr></thead><tbody>` +
     Z.map(r => {
       const p = pc(r.matched, r.total), m = r.muse, h = r.held, hc = k => h ? num(h[k] || 0) : '…';
-      return `<tr${r.hi === 256 ? ' class="cap"' : ''}><th scope="row">${esc(r.label)}</th>
+      return `<tr${r.hi === 512 ? ' class="cap"' : ''}><th scope="row">${esc(r.label)}</th>
         <td class="w" title="${kb(r.matched_bytes)} of ${kb(r.bytes)} of code matched"><div class="track slim"><div class="fill" style="width:${p}%"></div></div><span class="num small">${p.toFixed(1)}%</span></td>
         <td class="num ok">${num(r.matched)}</td><td class="num">${num(r.total - r.matched)}</td>
         <td class="num"><b>${hc('open')}</b></td><td class="num">${hc('yours')}</td><td class="num muted">${hc('network')}</td>
@@ -377,6 +377,18 @@ function drawWarnings(S) {
 // this start's pass for the portal (start.cmd opens this page with it after '#'): kept for this portal's own pages only
 const PASS = (h => { if (/^[\w-]{20,}$/.test(h)) { localStorage.setItem('portal-pass', h); history.replaceState(null, '', location.pathname + location.search); }
   return localStorage.getItem('portal-pass') || ''; })(location.hash.slice(1));
+async function overnightSummary() {
+  try {
+    const res = await fetch('/api/agents', {cache:'no-store',headers:{'X-Portal-Token':PASS}});
+    const d = await res.json();
+    const count = state => (d.rows || []).filter(x=>x.status===state).length;
+    $('#overnight').textContent = !d.heartbeat || d.now-d.heartbeat>25 ? 'Fleet offline' :
+      [d.hold.length?'Tools approval needed':({run:'Running',drain:'Draining',pause:'Paused',complete:'Complete'})[d.policy.mode],
+       count('Active')+' active',count('Queued')+' queued',count('Exact')+' verified','Claude '+d.windows.map(w=>w&&w.reset>d.now?w.pct+'%':'—').join(' / ')+' (5h / week)'].join('   ·   ');
+  } catch { $('#overnight').textContent='Worker status unavailable'; }
+}
+overnightSummary();
+setInterval(overnightSummary,10000);
 // ---- loop ----
 async function tick() {
   let S;

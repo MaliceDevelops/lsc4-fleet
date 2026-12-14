@@ -1,0 +1,420 @@
+"""A second way to search for one row's C++ (settings: an agent's `loop`: "search"). harness.py's own loop asks for one
+file per reply; this one gets several compiles out of each reply, which pays when compiles are cheap (sandbox.py's open
+containers) and the model's replies are what takes the time:
+
+- a reply is one whole file plus up to three variants: JSON edits of that file, each testing another idea;
+- every experiment goes into a ledger, so the model sees what it tried and which edits changed nothing;
+- older turns are folded into a summary (the ledger, the best source, a different near miss), so prompts stay short;
+- when the listings repeat or the score stands still it starts over, by turns from scratch and from the best source;
+- a row that ends a few instructions short gets local tries: compiler barriers between its statements, no model call.
+
+harness.work() calls work_row() here for such an agent. It takes the same row and returns the same result, writes the
+same files and events, and an EXACT is still match.py's verdict alone.
+
+Tests: python -I test_search.py"""
+import collections, itertools, json, os, re, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness as h
+import harness_feedback as hf
+
+VARIANTS = 4         # sources per reply, the whole file included; 2 from h.O1_FROM on, where each is also built /O1
+KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
+REPEATS = 4          # this many known listings in a row: start over
+STALE = 6            # this many replies in a row without a new listing: the row is done
+STRETCH, RISING = 10, 6   # up to 10 compiles past the budget while the best rose within the last 6
+LOCAL, GAP = 40, 6   # local tries per row, on sources at most 6 instructions from the game's
+
+FORMAT = """
+
+Reply format, beyond the one ```cpp block, `symbol:` and `flags:`:
+- Add a line `try: <the one idea this file tests>`.
+- When you are told variants are welcome, you may add ```variant blocks after it. Each is JSON that edits your cpp block
+  and tests a different idea on its own; each old string must occur exactly once in the block:
+```variant
+{"why": "widen the byte local", "replace": [["char c = str[0];", "int c = str[0];"]]}
+```
+- Every file and variant is compiled and reported back. Make them different explanations of the mismatch, not the same
+  edit in other words. Keep the function's meaning and its symbol in all of them.
+- Earlier turns are replaced by a list of your experiments. Don't repeat one that is on it."""
+
+VARIANT = re.compile(r'```(?:variant|json)[ \t]*\n(.*?)```', re.S)
+
+
+def budget(size, info, passes=2):
+    """Compiles a row gets from the model's files: what harness.py's passes add up to, or the agent's `runs`."""
+    return info.get('runs') or passes * h.cap(size)
+
+
+def describe_budget(info, passes=2, rounds=8):
+    """The budget in the PR's words (MODEL-TIERS.md asks each PR to state it)."""
+    runs = '%d compile runs per row' % info['runs'] if info.get('runs') else (
+        '%d compile runs per row up to 100 bytes, %d up to 200, %d above' % tuple(budget(s, info, passes) for s in (100, 200, 201)))
+    local = info.get('local_tries', LOCAL)
+    return ('%s, plus up to %d more while its score is still rising; up to %d sources per reply and %d replies per row%s'
+            % (runs, STRETCH, VARIANTS, passes * rounds, '; then, for a row at most %d instructions short, up to %d tries '
+               'that only add compiler barriers, without the model' % (GAP, local) if local else ''))
+
+
+def refused(src):
+    """Why src is never compiled, in words for the model, or ''. harness.py's own rules: every source here passes them."""
+    if h.banned(src):
+        return ('Inline asm, naked functions, __emit, __gregister_get/set, #pragma optimize, __pragma, _Pragma, ##, \\u or \\U escapes, '
+                'trigraphs and %: are not allowed.')
+    if not h.includes_ok(src):
+        return ('Only plain #include <name.h>, "common.h", "<ADDRESS>.cpp" or "structs/<folder>/<name>.h" lines are allowed, no other '
+                'path, no #import, and each # line starts with # and its directive at the very start of the line.')
+    return ''
+
+
+def candidates(reply, limit):
+    """([(source, why)], symbol, flags, what was wrong) from a reply. Variants are only ever text edits."""
+    src, sym, flags = h.parse_reply(reply)
+    if not src or not sym:
+        return [], sym, flags, ['I need one ```cpp block and a `symbol:` line.']
+    m = re.search(r'^\W*try:\s*(.+)', VARIANT.sub('', reply), re.M | re.I)
+    out, wrong = [(src, m.group(1).strip()[:160] if m else '')], []
+    for k, block in enumerate(VARIANT.findall(reply)[:limit - 1], 1):
+        try:
+            v = json.loads(block)
+            text = src
+            for old, new in v['replace']:
+                if text.count(old) != 1:
+                    raise ValueError('"%s" occurs %d times in the file, not once' % (old[:60], text.count(old)))
+                text = text.replace(old, new)
+            if text == src:
+                raise ValueError('it changes nothing')
+            out.append((text, ' '.join(str(v.get('why') or 'variant %d' % k).split())[:160]))
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+            wrong.append('Variant %d was not used: %s' % (k, str(e)[:160]))
+    wrong += dict.fromkeys(filter(None, (refused(s) for s, _ in out)))
+    return [(s, w) for s, w in out if not refused(s)], sym, flags, wrong
+
+
+Trial = collections.namedtuple('Trial', 'n rank src sym flags why out base')   # base: the file it was a variant of
+
+
+def gap(out):
+    """How many instructions a compile is from the game's, lined up."""
+    a, at, _ = h.aligned(out)
+    return at - a
+
+
+class Search:
+    """What was tried on one row: every file and listing seen, the best overall and since the last restart, the ledger."""
+    def __init__(s, files):
+        s.files, s.listings = files, {}   # (source, symbol, flags) -> match.py's output; listing id -> its first run
+        s.best = s.local = None
+        s.near, s.ledger = [], []
+        s.runs = s.rose = s.flat = s.repeats = s.restarts = 0
+
+    def add(s, src, sym, flags, why, out, base=None, counts=True):
+        """Record one compile; returns (trial, the run that gave the same listing before)."""
+        s.files[src.strip(), sym, flags] = out
+        s.runs += counts
+        t = Trial(s.runs, h.rank(out), src, sym, flags, why or 'no reason given', out, base)
+        key = hf.fingerprint([l for l in out.splitlines() if h.ROW.match(l)])
+        s.flat += 1
+        if not key:
+            s.ledger.append('%d. %s: no listing (%s)' % (t.n, t.why, next(
+                (l.strip()[-90:] for l in out.splitlines() if 'error' in l or 'no function' in l), 'did not compile')))
+            return t, None
+        first = s.listings.setdefault(key, t.n)
+        same = first if first != t.n else None
+        s.repeats = s.repeats + 1 if same is not None else 0
+        if not s.best or t.rank > s.best.rank:
+            s.best, s.rose = t, s.runs
+        if not s.local or t.rank > s.local.rank:
+            s.local, s.flat = t, 0
+        if same is None:
+            s.near = sorted(s.near + [t], key=lambda x: -x.rank)[:5]
+        s.ledger.append('%d. %s %s: %s' % (t.n, flags, t.why, 'same listing as %d' % same if same is not None else s.short(t)))
+        return t, same
+
+    @staticmethod
+    def short(t):
+        a, at, _ = h.aligned(t.out)
+        return 'EXACT' if h.score(t.out)[2] else '%d of %d lined up' % (a, at)
+
+    def summary(s, fresh=False):
+        out = ['Your experiments on this function so far:'] + s.ledger[-24:]
+        if s.best and not fresh:
+            t = s.local or s.best
+            out.append(shown(t, 'The best of this attempt' if t is not s.best else 'The best so far'))
+            other = next((x for x in s.near if x is not t and h.aligned(x.out)[2] != h.aligned(t.out)[2]), None)
+            if other:
+                out.append('A different near miss, run %d (%s): %s' % (other.n, other.why, '; '.join(h.aligned(other.out)[2][:6])))
+        if fresh:
+            out.append('None of these worked. Start again from the game\'s listing with a different structure: other types, '
+                       'an inline helper, another signature or control flow.')
+        return '\n'.join(out)
+
+
+def shown(t, title):
+    return '%s is run %d (%s):\n```cpp\n%s\n```\nsymbol: %s\nflags: %s\n%s' % (
+        title, t.n, t.why, t.src.strip(), t.sym, t.flags, h.feedback(t.out))
+
+
+class Talk:
+    """The conversation that is sent. log keeps every message for state/<worker>/harness/<ADDR>.json."""
+    def __init__(t, system, packet):
+        t.system, t.packet, t.head, t.tail = {'role': 'system', 'content': system}, packet, packet, []
+        t.log = [t.system]
+
+    def messages(t, note):
+        msgs = [t.system, {'role': 'user', 'content': t.head}, *t.tail]
+        msgs[-1] = dict(msgs[-1], content=msgs[-1]['content'] + note)
+        if t.tail:   # sent again as it was: the provider's prefix cache holds
+            t.tail[-1] = msgs[-1]
+        else:
+            t.head = msgs[-1]['content']
+        t.log.append(msgs[-1])
+        return msgs
+
+    def add(t, reply, note, search):
+        t.log.append({'role': 'assistant', 'content': reply})
+        t.tail += [t.log[-1], {'role': 'user', 'content': note}]
+        if len(t.tail) >= 2 * (KEEP + FOLD):
+            t.head = t.packet + '\n\n' + search.summary()
+            del t.tail[:2 * FOLD]
+
+    def restart(t, reply, search, seeded):
+        t.log.append({'role': 'assistant', 'content': reply})
+        t.tail = []
+        t.head = t.packet + '\n\n' + search.summary(fresh=not seeded)
+
+
+SECTIONS = (('stack frame', lambda d: '(r1)' in d), ('branches', lambda d: re.search(r'`b\w* ', d)),
+            ('floats and vectors', lambda d: re.search(r'`(f|lf|stf|v)\w+', d)), ('extra or missing', lambda d: 'extra in' in d or 'missing from' in d),
+            ('register choice', lambda d: 'yours `' in d), ('operand order', lambda d: 'yours `' in d))
+
+
+def tips(guide, out, told, limit=900):
+    """The guide's lines closest to what still differs, each given once: it is long, and the model gets it only at the start."""
+    diff = h.aligned(out)[2]
+    ops = {w.rstrip('.') for l in diff for w in re.findall(r'`([a-z][\w.]*)', l)}
+    wanted = {name for name, test in SECTIONS if any(test(l) for l in diff)}
+    section, ranked = '', []
+    for k, l in enumerate(guide.splitlines()):
+        if l.startswith('## '):
+            section = l.lower()
+        elif l.startswith('- ') and l not in told:
+            hits = len(ops & set(re.findall(r'[a-z][a-z0-9]+', l.lower())))
+            if hits:
+                ranked.append((-4 * hits - 2 * any(w in section for w in wanted), k, l))
+    got = []
+    for _, _, l in sorted(ranked):
+        if len(l) <= limit and len(got) < 4:
+            got.append(l)
+            limit -= len(l)
+    told.update(got)
+    return '\nFrom the guide, closest to these differences:\n' + '\n'.join(got) if got else ''
+
+
+def barriers(src, out):
+    """(source, what changed): src with a compiler barrier between two statements, then between two pairs of them. Only
+    whole statements at the same place in a block are parted; nothing is moved, so the code means what it did."""
+    lines = src.splitlines()
+    places = []
+    for i in range(1, len(lines)):
+        last, line = lines[i - 1].partition('//')[0].strip(), lines[i].partition('//')[0]
+        if (not last.endswith(';') or not line.rstrip().endswith(';') or not re.match(r'[ \t]+(?:\*|\w|\+\+|--)', line)
+                or not re.search(r'=|->|\[|\breturn\b', line)
+                or re.match(r'\s*(?:case|else|default|break|for|switch|if|while|do|extern|typedef|struct)\b', line)
+                or re.search(r'\b(?:break|return|throw|goto|continue)\b', last) or 'Barrier(' in last + line
+                or (i > 1 and re.match(r'\s*(?:\}\s*)?(?:for|while|else|if|do)\b', lines[i - 2]) and '{' not in lines[i - 2])):
+            continue
+        places.append(i)
+    body = next((i for i, l in enumerate(lines) if l.strip() and not l.lstrip().startswith('//')), 0)   # below the first comment
+
+    def put(op, at):
+        new = list(lines)
+        for i in sorted(at, reverse=True):
+            new.insert(i, re.match(r'\s*', lines[i]).group() + op + '();')
+        if not re.search(r'\bvoid\s+%s\s*\(' % op, src):
+            new.insert(body, 'extern "C" void %s();' % op)
+        return '\n'.join(new) + '\n', '%s() before line%s %s' % (op, 's' * (len(at) > 1), ' and '.join(str(i + 1) for i in at))
+    for op in ('_ReadWriteBarrier', '_WriteBarrier', '_ReadBarrier'):
+        for i in reversed(places):
+            yield put(op, [i])
+    if gap(out) > 1:
+        for a, b in itertools.islice(itertools.combinations(places[::-1], 2), 12):
+            yield put('_ReadWriteBarrier', [b, a])
+
+
+def local_tries(args, addr, s, limit):
+    """Barriers in the row's closest sources, until one is EXACT: the trial, or None. A barrier often settles the last
+    swapped load or store, and costs a compile, not a reply."""
+    near = [t for t in ([s.best] if s.best and s.best not in s.near else []) + s.near if h.score(t.out)[1] and 0 < gap(t.out) <= GAP]
+    tries = [((b, why), t) for t in near[:3] for b, why in barriers(t.src, t.out)]
+    done = 0
+    for (src, why), t in tries:
+        if done >= limit:
+            break
+        if (src.strip(), t.sym, t.flags) in s.files:
+            continue
+        done += 1
+        new, _ = s.add(src, t.sym, t.flags, 'run %d with %s' % (t.n, why), h.compile_text(args.wt, src, addr, t.sym, t.flags), base=t.src)
+        if h.score(new.out)[2]:
+            return done, new
+    return done, None
+
+
+def write(path, text):
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+
+
+def work_row(args, guide, matched, row):
+    """One row from start to end: the same result as harness.work_row()."""
+    n, addr, size, hint = row
+    info = h.BACKENDS.get(args.worker, {})
+    ticket = getattr(args, 'ticket', None)
+    d = '%s/%s/harness' % (h.TOOLS, args.worker)
+    done = '%s/%s.exact.json' % (d, addr)
+    if os.path.exists(done):   # matched by an earlier run that was stopped before it committed
+        with open(done, encoding='utf-8') as f:
+            r = json.load(f)
+        if not refused(r['src']):
+            return r
+    os.makedirs(d, exist_ok=True)
+    usage, t0, files = [0, 0], time.time(), {}
+    best = h.seed(args, addr, {'src': files}) if args.seed else (-1.0, None, None, None, '')
+    s = Search(files)
+    if best[1]:
+        s.add(best[1], best[2], best[3], 'your best source from before', best[4], counts=False)
+    start, probes, told = best[0], len(files), set()
+    h.log_event(args, 'start', addr, n, best=best, out=best[4])
+    limit, most = budget(size, info, args.passes), args.passes * args.rounds
+    if ticket:
+        limit, most = ticket.builds, ticket.turns
+    stall, per = max(5, limit // 3), 2 if int(addr, 16) >= h.O1_FROM else VARIANTS
+    replies = quiet = blank = 0
+    hardest = -4   # the last reply that was asked for at the highest effort
+    exact, talk = h.score(best[4])[2], None
+    if not exact:
+        packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(args.wt, n, addr, size, hint, matched, getattr(args,'row_pin',None)))
+        talk = Talk(h.RULES + guide + FORMAT, packet)
+        if ticket:
+            import overnight
+            talk.head += '\n' + overnight.ROLES[ticket.model] + '\n' + getattr(args, 'history', '')
+        if best[1]:
+            talk.head += '\n\n' + shown(s.best, 'Your best source so far')
+    # Let Muse explore a fresh approach after a stalled listing. Keep Claude visits short.
+    quiet_limit = (6 if ticket.model == 'muse' else 2) if ticket else STALE
+    while not exact and replies < most and quiet < quiet_limit and blank < 3:
+        if ticket and s.runs >= limit:
+            break
+        if s.runs >= limit and not (s.runs < limit + STRETCH and s.runs - s.rose < RISING and s.rose):
+            break
+        left = max(limit, min(s.rose + RISING, limit + STRETCH)) - s.runs
+        if ticket:
+            left = min(left, limit-s.runs)
+        few = 1 if blank or not s.best else min(per, left)   # the first real comparison comes before any variant
+        before, effort = usage[0], {}
+        if info.get('effort'):   # think hardest about a near miss, at most every fourth reply; least after a reply without a file
+            close = s.best and h.score(s.best.out)[1] and gap(s.best.out) <= 3
+            effort = dict(effort='low' if blank else 'max' if close and replies - hardest >= 4 else info['effort'])
+            hardest = replies if effort['effort'] == 'max' else hardest
+        messages = talk.messages('\n\n%d compiles left. %s' % (left, (
+            'Send one complete file, no variants.' if few == 1 else
+            'Send a complete file; up to %d variants are welcome.' % (few - 1))))
+        if ticket:
+            try:
+                reply = ticket.ask(args.worker, messages, usage, **effort)
+            except overnight.Interrupted as exc:
+                ticket.interrupted = str(exc)
+                break
+        else:
+            reply = h.ask(args.worker, messages, usage, **effort)
+        replies += 1
+        tried, sym, flags, notes = candidates(reply, few)
+        used, fresh, top = 0, 0, None
+        for k, (src, why) in enumerate(tried):
+            for option in ([flags, '/O1'] if flags == '/O2' and int(addr, 16) >= h.O1_FROM else [flags]):
+                if (src.strip(), sym, option) in files:
+                    notes.append('`%s` is a file you sent before; it was not compiled again.' % (why or 'the file'))
+                    s.flat, s.repeats = s.flat + 1, s.repeats + 1
+                    continue
+                if used >= left:
+                    break
+                if ticket:
+                    ticket.debit('build')
+                t, same = s.add(src, sym, option, why, h.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
+                used += 1
+                fresh += same is None and bool(h.score(t.out)[1])
+                if s.best is t and t.rank > best[0]:
+                    best = (t.rank, src, sym, option, t.out)
+                    write('%s/%s.cpp' % (d, addr), src)
+                if not top or t.rank > top.rank:
+                    if top:
+                        notes.append('Run %d, %s %s: %s' % (top.n, top.flags, top.why, brief(top)))
+                    top = t
+                else:
+                    notes.append('Run %d, %s %s: %s' % (t.n, option, t.why, 'same listing as run %d' % same if same is not None else brief(t)))
+                exact = h.score(t.out)[2]
+                if exact:
+                    break
+            if exact:
+                break
+        quiet = 0 if fresh else quiet + 1
+        blank = 0 if tried else blank + 1
+        if not reply.strip():
+            notes = ['Your reply was empty: you ran out of tokens while thinking. Pick one small change and send the file.']
+        elif top:
+            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, h.feedback(top.out, packet)))
+        key = hf.fingerprint([l for l in top.out.splitlines() if h.ROW.match(l)]) if top else ''
+        h.log_event(args, 'compile' if used else 'repeat' if tried else 'empty' if not reply.strip() else 'banned' if h.parse_reply(reply)[0] and sym else 'format',
+                    addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
+                    pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=used, fresh=fresh, loop='search')
+        if exact:
+            talk.log.append({'role': 'assistant', 'content': reply})
+            break
+        if s.repeats >= REPEATS or s.flat >= stall or blank == 2:
+            s.restarts += 1
+            seeded = blank == 2 or s.restarts % 2 == 0
+            s.flat = s.repeats = 0
+            s.local = s.best if seeded else None
+            talk.restart(reply, s, seeded)
+            continue
+        if s.best and top is not s.best:
+            notes.append('The best so far is still run %d (%s), %s.' % (s.best.n, s.best.why, s.short(s.best)))
+        if s.repeats >= 2:
+            notes.append('Your last %d files compiled to listings you already had. Change the structure, the types or the '
+                         'callee\'s signature, not the line order.' % s.repeats)
+        if top:
+            notes.append(tips(guide, top.out, told).strip())
+        talk.add(reply, '\n'.join(x for x in notes if x), s)
+        if ticket:
+            ticket.checkpoint(best, s)
+    local = 0 if ticket else info.get('local_tries', LOCAL)
+    tries, by_model = 0, s.runs
+    if not exact and local:
+        tries, won = local_tries(args, addr, s, local)
+        if s.best and s.best.rank > best[0]:
+            best = (s.best.rank, s.best.src, s.best.sym, s.best.flags, s.best.out)
+            write('%s/%s.cpp' % (d, addr), s.best.src)
+        exact = bool(won)
+    if talk:
+        with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
+            json.dump(talk.log, f, indent=1)
+    eq, tot, exact = h.score(best[4])
+    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs, sym=best[2], flags=best[3],
+             src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
+             seed_probes=probes, restarts=s.restarts, local_runs=tries, local=bool(exact and s.runs > by_model),
+             listings=len(s.listings), before=s.best.base if exact and s.best else None,
+             diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
+    if ticket:
+        ticket.checkpoint(best, s)
+        r.update(rank=best[0], history=s.ledger[-6:], aligned_gap=gap(best[4]) if tot else None)
+    h.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
+                **{k: r[k] for k in ('runs', 'replies', 'loop', 'seed_probes', 'restarts', 'local_runs', 'local', 'listings')})
+    if exact:
+        with open(done, 'w', encoding='utf-8') as f:
+            json.dump(r, f)
+    return r
+
+
+def brief(t):
+    """A variant that was not the reply's best: its score and first differences."""
+    a, at, diff = h.aligned(t.out)
+    return h.feedback(t.out)[:400] if not at else '%d of %d instructions line up; %s' % (a, at, '; '.join(diff[:5]) or 'see the marked words')

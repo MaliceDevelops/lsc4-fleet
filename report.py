@@ -241,7 +241,7 @@ def tools_change(s):
     seen, out = config.tools_seen(), {}
     for w, d, k in (('cpp', config.WT, 'cpp_repo'), ('rust', config.RN, 'rust_repo')):
         t, was = config.tools_tree(d), seen.get(w) or {}
-        if not t or t == was.get('tree'):
+        if not config.tool_hold(w,d,t,was):
             continue
         key = (w, t, was.get('commit'))
         if key not in TOOLS:
@@ -753,6 +753,7 @@ def answer(cid, fn):
 
 def selftest():
     config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
+    config.RUN = __import__('tempfile').mkdtemp().replace('\\', '/') + '/run'   # nor its copies: pin() removes every other copy there (12-14: this took the live XDK copy)
     got = clean({'cwd': 'C:\\x', 'a': ['ran F:/Users/billy/x.py ok', 'https://github.com/a/b/pull/1', '/c/Users/b/y',
                                        'C:\\Users\\b\\z', 'at \\\\pc\\share\\q', '12:30 / 3:00', 'http://127.0.0.1:11434/v1']})
     assert clean('cl at C:/Users/Jane Doe/xdk/cl.exe') == 'cl at [path]' and clean('image D:\\My Games\\GTA IV\\a.bin') == 'image [path]'

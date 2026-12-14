@@ -6,8 +6,15 @@ import csv, json, os, struct, sys, urllib.request
 import capstone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
-sys.path.insert(0, config.RN + '/tools/xbox360-re')
-import vmx128dis
+import types
+
+if '--row-pin' in sys.argv:
+    pos=sys.argv.index('--row-pin')
+    decoder,index=sys.argv[pos+1:pos+3]
+else:
+    decoder,index=config.pin_rows()
+vmx128dis=types.ModuleType('vmx128dis')
+exec(compile(config.pinned_bytes(decoder),'vmx128dis.py','exec'),vmx128dis.__dict__)
 
 IMG = open(config.load()['image'], 'rb').read()
 B = 0x82000000
@@ -30,7 +37,7 @@ def fnlen(addr):
 
 def names():
     n = {}
-    with open(config.RN + '/rust/docs/function-index/functions.csv', newline='') as f:
+    with config.batch_index([decoder,index]) as f:
         for r in csv.DictReader(f):
             n[int(r['address'], 16)] = (r['name'] or '-') + ' [' + r['system'] + ']'
     with open(config.WT + '/matches.csv', newline='') as f:

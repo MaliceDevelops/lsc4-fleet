@@ -7,7 +7,7 @@ state/ holds the fleet's own clones (state/cpp, state/rust), each worker's harne
 
   python -I config.py --selftest
 """
-import contextlib, csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+import ast, contextlib, csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
 
 # Windows runs a program named without a folder (git, gh, ...) from the working folder first, before PATH, unless this is
 # set; nextbatch.py and match.py are run with a clone as theirs, so a git.exe the team merged there would run. Their
@@ -41,6 +41,9 @@ DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'Sup
 PRESETS = {
     'muse': dict(label='Meta Muse', connect='direct', base_url='https://api.meta.ai/v1', api_model='muse-ember-1.1', logo='meta.svg'),
     'deepseek': dict(label='DeepSeek', connect='direct', base_url='https://api.deepseek.com/v1', api_model='deepseek-chat'),
+    'mikus': dict(label='Mikus proxy (DeepSeek V4.1 Flash)', connect='direct', base_url='https://llm.cappu.ch/v1',
+                  api_model='deepseek-v4-1-flash-1017', usage_url='https://llm.cappu.ch/api/usage',
+                  defaults=dict(loop='search', adaptive=True, jobs=10, batch=60, max_tokens=48000, stream=True, effort='high', usd_per_hour=13)),
     'openai': dict(label='OpenAI API', connect='direct', base_url='https://api.openai.com/v1', api_model='', logo='openai.svg'),
     'gemini': dict(label='Google Gemini', connect='direct', base_url='https://generativelanguage.googleapis.com/v1beta/openai', api_model=''),
     'openrouter': dict(label='OpenRouter', connect='direct', base_url='https://openrouter.ai/api/v1', api_model=''),
@@ -251,7 +254,12 @@ def workers(s=None):
             w = a['name'] + (str(i + 1) if i else '')
             model = plain(a.get('model') or a.get('api_model') or a['connect'])   # shown in PRs and claims
             d = dict(agent=a['name'], model=model, connect=a['connect'], api_model=a.get('api_model', ''), port=None,
-                     key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
+                     key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), loop=a.get('loop', ''),
+                     runs=int(a.get('runs') or 0), local_tries=int(a.get('local_tries', 40)),
+                     adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
+                     stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
+                     # (asked with the key, so only while the calls go to the preset's own address)
+                     usage_url=p.get('usage_url') if a.get('base_url', '').rstrip('/') == p.get('base_url') else None, line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
             if a['connect'] == 'direct':
                 d['url'] = a.get('base_url', '').rstrip('/') + '/chat/completions'
             elif a['connect'] == 'litellm':
@@ -497,6 +505,11 @@ def find(name):
     """Where Windows finds name on the PATH this started with (never in the working folder: see the top); opencode, else
     as the OpenCode desktop app ships it."""
     p = shutil.which(name, path=FIND_PATH)
+    # npm's .cmd uses a relative node_modules path. Pin the signed native
+    # binary instead, since the launcher cannot work in an isolated copy.
+    if name == 'claude' and p and p.lower().endswith(('.cmd', '.bat')):
+        native = os.path.join(os.path.dirname(p), 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
+        return native.replace('\\', '/') if os.path.isfile(native) else ''
     oc = os.path.expandvars(r'%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe')
     return (p or (oc if name == 'opencode' and os.path.isfile(oc) else '')).replace('\\', '/')
 
@@ -1014,11 +1027,259 @@ def flags_held(wt):
             "line here: OK them at the top of this PC's settings page first" % (len(rows['odd']), ' '.join(rows['odd'][0])[:60]))
 
 
+RUST_RUNS = ('tools/nextbatch.py', 'tools/xbox360-re/vmx128dis.py')
+RUST_PATH = ('tools', 'tools/xbox360-re')
+INDEX_PATH = 'rust/docs/function-index/'
+# Imports added by tier_picker(), in addition to the upstream import graph.
+PICKER_MODULES = {'capstone', 'functools', 'sqlite3', 'os', 'json'}
+CODE_AT = {}
+
+
+def _git_bytes(d, *args, data=None):
+    p = subprocess.run([exe('git'), '-C', d, *args], input=data, capture_output=True,
+                       timeout=120, creationflags=NOWIN)
+    if p.returncode:
+        raise RuntimeError('Cannot verify Rust tools: git '+args[0]+' failed')
+    return p.stdout
+
+
+def _commit(d, rev):
+    sha = _git_bytes(d,'rev-parse','--verify',rev+'^{commit}').strip().decode('ascii')
+    if not re.fullmatch('[0-9a-f]{40}',sha):
+        raise RuntimeError('Invalid Git commit for tool approval')
+    return sha
+
+
+def _tree_files(d, sha, *paths):
+    files = {}
+    for item in _git_bytes(d,'ls-tree','-rz',sha,'--',*paths).split(b'\0'):
+        if not item:
+            continue
+        meta, name = item.split(b'\t',1)
+        mode, kind, oid = meta.decode('ascii').split()
+        path = name.decode('utf-8')
+        if (mode not in ('100644','100755') or kind!='blob' or not re.fullmatch('[0-9a-f]{40}',oid)
+                or any(part in ('','.','..') or part.casefold()=='.git' or part.endswith((' ','.'))
+                       for part in path.split('/')) or '\\' in path or ':' in path or path in files):
+            raise RuntimeError('Unsupported Rust tool tree entry')
+        files[path]=oid
+    return files
+
+
+def _check_blob(oid, raw):
+    if hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=oid:
+        raise RuntimeError('Rust snapshot content does not match its pinned Git blob')
+    return raw
+
+
+def _blobs(d, files):
+    if not files:
+        return
+    data=''.join(oid+'\n' for oid in files.values()).encode('ascii')
+    stream=io.BytesIO(_git_bytes(d,'cat-file','--batch',data=data))
+    for path,oid in files.items():
+        header=stream.readline().split()
+        if len(header)!=3 or header[:2]!=[oid.encode('ascii'),b'blob']:
+            raise RuntimeError('Unreadable Git object in Rust tools')
+        raw=stream.read(int(header[2]))
+        if stream.read(1)!=b'\n':
+            raise RuntimeError('Incomplete Git response for Rust tools')
+        yield path,_check_blob(oid,raw)
+
+
+def _imports(raw, path):
+    """Unknown loaders or paths require whole-tree approval. No code is run here."""
+    tree=ast.parse(raw)
+    names=set()
+    for node in ast.walk(tree):
+        if isinstance(node,(ast.Import,ast.ImportFrom)):
+            if isinstance(node,ast.ImportFrom) and node.level:
+                return None
+            modules=[node.module] if isinstance(node,ast.ImportFrom) else [a.name for a in node.names]
+            for name in modules:
+                base=name.split('.')[0]
+                if base in {'importlib','runpy','ctypes','zipimport','marshal','pkgutil'}:
+                    return None
+                names.add(base)
+        if isinstance(node,ast.Name) and node.id in {'exec','eval','__import__','compile','__loader__'}:
+            return None
+        if isinstance(node,ast.Attribute) and (node.attr in {'exec_module','load_module','startfile','Popen','execv'} or
+                node.attr in {'executable','system','popen','spawn'} and ast.unparse(node.value) in ('os','sys','subprocess')):   # not argparse's a.system
+            return None
+        if isinstance(node,ast.Call):
+            func=ast.unparse(node.func)
+            if re.fullmatch(r'sys\.path\.\w+',func):   # its own call: subprocess.run(...).stdout.strip() is no loader
+                if func!='sys.path.insert' or len(node.args)!=2 or ast.unparse(node.args[1]) not in (
+                        "'tools'", "os.path.join(ROOT, 'tools')", "os.path.join(HERE, 'xbox360-re')",
+                        "os.path.join(os.path.dirname(os.path.abspath(__file__)), 'xbox360-re')"):
+                    return None
+            if re.fullmatch(r'subprocess\.\w+',func):
+                if func!='subprocess.run' or not node.args or any(k.arg in ('shell','executable',None) for k in node.keywords):
+                    return None
+                cmd=node.args[0]
+                if isinstance(cmd,ast.List) and cmd.elts and isinstance(cmd.elts[0],ast.Constant) and cmd.elts[0].value in ('git','gh'):
+                    continue
+                if not (path=='tools/nextbatch.py' and isinstance(cmd,ast.Name) and cmd.id=='a'):
+                    return None
+            if func=='run' and path=='tools/nextbatch.py' and (not node.args or
+                    not isinstance(node.args[0],ast.Constant) or node.args[0].value not in ('git','gh')):
+                return None
+    return names
+
+
+def rust_code(d, rev):
+    """Fingerprint the known dependency graph. A picker always uses approved blobs
+    even if a future loader escapes the static analysis."""
+    sha=_commit(d,rev)
+    if (d,sha) in CODE_AT:
+        return CODE_AT[d,sha]
+    files=_tree_files(d,sha,'tools')
+    if not files:
+        raise RuntimeError('Missing Rust tools')
+    whole=_git_bytes(d,'rev-parse','--verify',sha+':tools').strip().decode('ascii')
+    if not re.fullmatch('[0-9a-f]{40}',whole):
+        raise RuntimeError('Invalid Rust tools tree')
+    roots=set()
+    named={}
+    for path in files:
+        parts=path.split('/')
+        for i in range(1,len(parts)):
+            part=parts[i]
+            if i==len(parts)-1 and not part.lower().endswith('.py'):
+                continue
+            module=part[:-3] if i==len(parts)-1 else part
+            named.setdefault(module.casefold(),set()).add(path)
+        for root in RUST_PATH:
+            if path.startswith(root+'/'):
+                roots.add((root,path[len(root)+1:].split('/')[0]))
+    todo=set(RUST_RUNS)
+    for name in sys.stdlib_module_names | PICKER_MODULES:   # only a file on the pickers' path shadows a module
+        todo.update(p for p in named.get(name.casefold(),()) if p.rsplit('/',1)[0] in RUST_PATH)
+    fallback=(not todo.issubset(files) or any(p.lower().endswith(('.pyd','.pyc','.dll','.so','.pth','.zip'))
+                                            or '/__pycache__/' in p for p in files))
+    covered=set()
+    while todo and not fallback:
+        batch={p:files[p] for p in sorted(todo)}
+        covered.update(todo)
+        todo.clear()
+        for path,raw in _blobs(d,batch):
+            if not path.lower().endswith('.py'):
+                continue
+            try:
+                deps=_imports(raw,path)
+            except (SyntaxError,UnicodeError,ValueError,RecursionError):
+                deps=None
+            if deps is None:
+                fallback=True
+                break
+            for name in deps:
+                todo.update(named.get(name.casefold(),set())-covered)
+    result=whole if fallback else hashlib.sha256(repr((sorted(roots),sorted((p,files[p]) for p in covered))).encode()).hexdigest()
+    CODE_AT[d,sha]=result
+    return result
+
+
+def tool_hold(w,d,t,was,rev='origin/main'):
+    if not t:
+        return bool(was) or os.path.isdir(os.path.join(d,'.git'))
+    if t==was.get('tree'):
+        return False
+    if w!='rust' or not was.get('commit'):
+        return True
+    try:
+        old=was['commit']
+        before=tools_tree(d,old)
+        return (not before or before.split()[1:]!=t.split()[1:] or
+                rust_code(d,old)!=rust_code(d,rev))
+    except (OSError,RuntimeError,ValueError,subprocess.SubprocessError):
+        return True
+
+
 def tools_held():
-    """The repos ('cpp', 'rust') whose tools/ on main isn't the one this PC OK'd. The team can change those tools and the
-    fleet runs them here, so it claims, compiles and runs nothing of theirs until this PC's own settings page OKs it."""
-    s = tools_seen()
-    return [w for w, d in (('cpp', WT), ('rust', RN)) if (t := tools_tree(d)) and t != (s.get(w) or {}).get('tree')]
+    seen=tools_seen()
+    return [w for w,d in (('cpp',WT),('rust',RN))
+            if tool_hold(w,d,tools_tree(d),seen.get(w) or {})]
+
+
+def approved_rust(rev='origin/main'):
+    """Bind the exact commit checked to the data used by this picker."""
+    sha=_commit(RN,rev)
+    was=tools_seen().get('rust') or {}
+    if not was.get('commit') or tool_hold('rust',RN,tools_tree(RN,sha),was,sha):
+        raise RuntimeError('Rust tools need approval')
+    approved=was['commit']
+    if tools_tree(RN,approved)!=was.get('tree'):
+        raise RuntimeError('Rust approval record does not match its commit')
+    return approved,sha
+
+
+def _pin_file(oid):
+    if not re.fullmatch('[0-9a-f]{40}',oid):
+        raise RuntimeError('Invalid Rust snapshot id')
+    return os.path.join(STATE,'row-snapshots',oid)
+
+
+def pinned_bytes(oid):
+    with open(_pin_file(oid),'rb') as f:
+        return _check_blob(oid,f.read())
+
+
+def pin_rows(revs=None):
+    """Freeze a decoder and function index for one batch. Workers never import from RN."""
+    if revs is None:
+        try:
+            revs=approved_rust('HEAD')
+        except RuntimeError:
+            # A held checkout can coexist with work that is already claimed.
+            revs=approved_rust((tools_seen().get('rust') or {}).get('commit') or 'HEAD')
+    approved,sha=revs
+    index=INDEX_PATH+'functions.csv'
+    files={**_tree_files(RN,approved,RUST_RUNS[1]),**_tree_files(RN,sha,index)}
+    if set(files)!={RUST_RUNS[1],index}:
+        raise RuntimeError('Missing Rust decoder or function index')
+    for path,oid in files.items():
+        dest=_pin_file(oid)
+        if os.path.exists(dest):
+            pinned_bytes(oid)
+            continue
+        raw=_check_blob(oid,_git_bytes(RN,'cat-file','blob',oid))
+        directory=os.path.dirname(dest)
+        os.makedirs(directory,exist_ok=True)
+        fd,tmp=tempfile.mkstemp(dir=directory)
+        try:
+            with os.fdopen(fd,'wb') as f:
+                f.write(raw)
+            os.replace(tmp,dest)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    return [files[RUST_RUNS[1]],files[index]]
+
+
+def batch_index(pin):
+    return io.StringIO(pinned_bytes(pin[1]).decode('utf-8-sig'),newline='')
+
+
+@contextlib.contextmanager
+def rust_stage():
+    """Private execution tree. Only code from the actual approved commit and three
+    current CSV inputs are materialized. Git still needs the clone for behind_main."""
+    revs=approved_rust()
+    approved,sha=revs
+    files=_tree_files(RN,approved,'tools')
+    inputs=_tree_files(RN,sha,*(INDEX_PATH+n+'.csv' for n in ('functions','attempts','issues')))
+    if not set(RUST_RUNS)<=files.keys() or INDEX_PATH+'functions.csv' not in inputs:
+        raise RuntimeError('Approved picker snapshot is incomplete')
+    with tempfile.TemporaryDirectory(prefix='fleet-picker-') as directory:
+        root=directory.replace('\\','/')
+        for path,raw in _blobs(RN,{**files,**inputs}):
+            dest=os.path.join(root,path)
+            os.makedirs(os.path.dirname(dest),exist_ok=True)
+            with open(dest,'xb') as f:
+                f.write(raw)
+        env=dict(tool_env(),GIT_DIR=os.path.join(RN,'.git'),GIT_WORK_TREE=root)
+        env.pop('GTA4_INDEX_CACHE',None)
+        yield root,env,revs
 
 
 def tools_record(trees=None):
@@ -1027,16 +1288,19 @@ def tools_record(trees=None):
     can press too): only a repo with none recorded yet, so neither ever OKs a change."""
     s = tools_seen()
     for w, d in (('cpp', WT), ('rust', RN)):
-        t = tools_tree(d)
-        if trees is None and (w in s or not t) or trees is not None and w not in trees:
+        if trees is None and (w in s or not os.path.isdir(os.path.join(d,'.git'))) or trees is not None and w not in trees:
             continue
+        commit=_commit(d,'origin/main')
+        t=tools_tree(d,commit)
+        if not t:
+            raise RuntimeError('Cannot verify '+w+' tools')
         if trees is not None and trees[w] != t:
             raise ValueError("the %s repo's tools/ changed again since this page showed it: look again" % ('C++' if w == 'cpp' else 'Rust'))
         if trees is not None and t.endswith(' never'):
             raise ValueError("the C++ repo's matches.csv has rows no OK can pass: the team has to fix them first")
         if trees is None:   # odd matches.csv flags are never OK'd for you, even the first time
             t = t.split(' odd-')[0]
-        s[w] = {'commit': git('rev-parse', 'origin/main', cwd=d).strip(), 'tree': t, 'at': int(time.time())}
+        s[w] = {'commit': commit, 'tree': t, 'at': int(time.time())}
     write(TOOLS_SEEN, s)
 
 
