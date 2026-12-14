@@ -9,7 +9,7 @@ It binds 127.0.0.1, refuses other Host headers, answers /api/* only with this st
 config.token_file(): only this user can read it), takes POSTs only from its own page (X-Portal header, same Origin),
 and never returns a key.
 """
-import argparse, glob, hmac, http.server, json, os, re, shutil, socket, subprocess, sys, threading, time, urllib.request
+import argparse, csv, glob, hmac, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -449,18 +449,29 @@ def fleet_progress(cmdline, w, path=None):
                 rounds=8, passes=2, batch=b['num'])  # fleet.py runs harness.work with 8 rounds and 2 passes
 
 
-def fleet_timeline(path=None):
+def fleet_setup(s=None):
+    """Per agent from settings.json: keys, jobs per key, claim size, stop time, and its harness workers (one per key)."""
+    s = s or config.load()
+    ws = config.workers(s)
+    return {a['name']: dict(keys=len(a.get('keys') or []), jobs=a.get('jobs'), claim=a.get('batch'), stop_at=a.get('stop_at'),
+                            workers=[w for w, i in ws.items() if i.get('agent') == a['name']]) for a in s.get('agents', [])}
+
+
+def fleet_timeline(path=None, setup=None):
     """One strip per fleet agent for the batch headed to its next PR, rows in address order:
-    e exact, m miss, r running, q queued."""
+    e exact, m miss, r running, q queued. Also its setup and its pace (rows finished in the last 30 min, per hour)."""
     try:
         whole = fleet_state(path)
     except (OSError, ValueError):
         return []
+    setup, now = fleet_setup() if setup is None else setup, time.time()
     out = []
     for ag, st in whole.items():
         if ag.startswith('_') or not st:
             continue
         b = next((b for b in st if not b['final']), None) or st[-1]
+        if b['final'] and (not b.get('pr') or b.get('settled')):
+            continue   # closed out: released with no PR (Ergo's batch 9), or settled into its PR (OpenCode's #523)
         res, run = b['results'], b['running']
         rows = sorted(b['rows'], key=lambda r: int(r[1], 16))
         cells = ''.join(('e' if res[r[1]]['exact'] else 'm') if r[1] in res else 'r' if r[1] in run else 'q' for r in rows)
@@ -468,10 +479,17 @@ def fleet_timeline(path=None):
                  res[r[1]].get('score') if r[1] in res else None] for r in rows]  # addr, bytes, key, score
         act = (whole.get('_activity') or {}).get(ag)
         # the batch's clock, from the keys' harness events: its first row starting, and once it is final, its last row ending
-        addrs = {r[1] for r in b['rows']}
-        ts = [(e['t'], e['what']) for ev in list(EVENTS.values()) for e in ev
-              if e.get('what') in ('start', 'done') and e.get('addr') in addrs]
-        out.append({'agent': ag, 'started': min((t for t, w in ts if w == 'start'), default=None),
+        # only rows begun in this batch, at their latest start: a retried row's first try (days back) is a past batch's
+        here, last = set(res) | set(run), {}
+        for ev in list(EVENTS.values()):
+            for e in ev:
+                if e.get('what') in ('start', 'done') and e.get('addr') in here:
+                    last[e['addr'], e['what']] = max(last.get((e['addr'], e['what']), 0), e['t'])
+        ts = [(t, w) for (a, w), t in last.items()]
+        su = setup.get(ag) or {}
+        done = [e for w in su.get('workers', []) for e in list(EVENTS.get(w, [])) if e.get('what') == 'done' and now - e['t'] < 1800]
+        out.append({'keys': su.get('keys'), 'jobs': su.get('jobs'), 'claim': su.get('claim'), 'stop_at': su.get('stop_at'),
+                    'pace': 2 * len(done), 'pace_exact': 2 * sum(bool(e.get('exact')) for e in done),'agent': ag, 'started': min((t for t, w in ts if w == 'start'), default=None),
                     'ended': max((t for t, w in ts if w == 'done'), default=None) if b['final'] else None, 'batch': b['num'], 'issue': b.get('issue'), 'pr': b.get('pr'), 'final': b['final'],
                     'cells': cells, 'tips': tips, 'activity': act[0] if act else None, 'bytes': sum(r[2] for r in b['rows']),
                     'exact_bytes': sum(r[2] for r in b['rows'] if res.get(r[1], {}).get('exact'))})
@@ -540,6 +558,56 @@ def near_misses():
                     best[c[1].upper()] = (r, '%s/%s' % (m[1], m[2]), w, c[0])
     rows = sorted(([a, *v] for a, v in best.items() if 0.85 <= v[0] < 1), key=lambda x: -x[1])
     return rows[:15]
+
+
+SIZES = [(0, 32, 'up to 32 B'), (33, 64, '33-64 B'), (65, 128, '65-128 B'), (129, 192, '129-192 B'), (193, 256, '193-256 B'),
+         (257, 512, '257-512 B'), (513, 1024, '513 B-1 KB'), (1025, 2048, '1-2 KB'), (2049, 4096, '2-4 KB'), (4097, None, 'over 4 KB')]
+
+
+def by_size(index, matched, results, spans):
+    """Every function with code, by size: how many, how many matched on C++ main, and Muse's record there (each row's
+    latest try: matched or not, compiles, minutes from its first event to its last). `index` is functions.csv's text,
+    `results` the batches' results oldest first, `spans` address -> seconds."""
+    rows = [(r['address'].upper(), int(r['size'] or 0)) for r in csv.DictReader(io.StringIO(index))
+            if r['status'] != 'not code' and not r['status'].startswith('part of')]
+    last = {}
+    for res in results:
+        last.update(res)
+    out = []
+    for lo, hi, label in SIZES:
+        mine = [(a, n) for a, n in rows if lo <= n and (hi is None or n <= hi)]
+        tried = [last[a] for a, _ in mine if a in last]
+        mins = [spans[a] / 60 for a, _ in mine if a in last and a in spans]
+        out.append({'label': label, 'hi': hi, 'total': len(mine), 'bytes': sum(n for _, n in mine),
+                    'matched': sum(a in matched for a, _ in mine), 'matched_bytes': sum(n for a, n in mine if a in matched),
+                    'muse': {'tried': len(tried), 'exact': sum(bool(r.get('exact')) for r in tried),
+                             'compiles': statistics.median(r.get('runs') or 0 for r in tried),
+                             'minutes': round(statistics.median(mins), 1) if mins else None} if tried else None})
+    return out
+
+
+def sizes():
+    index = run(['git', '-C', config.RN, 'show', 'origin/main:rust/docs/function-index/functions.csv'])
+    matched = {l.split(',')[0].upper() for l in run(['gh', 'api', 'repos/%s/contents/matches.csv' % REPOS['cpp'], '-H',
+                                                      'Accept: application/vnd.github.raw']).splitlines()[1:]}
+    st = '%s/fleet-state-muse.json' % TOOLS
+    results = [b['results'] for b in json.load(open(st, encoding='utf-8')).get('muse', [])] if os.path.exists(st) else []
+    span = {}   # address -> (first, last) event time of its latest run on any Muse key
+    for f in glob.glob('%s/muse*/harness/events.jsonl' % TOOLS):
+        seen = {}
+        for l in open(f, encoding='utf-8', errors='replace'):
+            try:
+                e = json.loads(l)
+            except ValueError:
+                continue
+            a, t = (e.get('addr') or '').upper(), e.get('t') or 0
+            if a:
+                t0 = seen.get(a, (t, t))[0]
+                seen[a] = (min(t0, t), max(seen.get(a, (t, t))[1], t))
+        for a, v in seen.items():
+            if v[1] > span.get(a, (0, 0))[1]:
+                span[a] = v
+    return by_size(index, matched, results, {a: v[1] - v[0] for a, v in span.items()})
 
 
 # ---- usage -----------------------------------------------------------------------------------------------------
@@ -806,6 +874,8 @@ def save_settings(new):
                 else:
                     b.pop(k, None)   # an empty box means the default
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
+            if old.get(name, {}).get('stop_at'):   # set by hand (fleet.py past_stop), not on the page: keep it
+                b['stop_at'] = old[name]['stop_at']
             agents.append(b)
         s['agents'] = agents
     config.save(s)
@@ -1039,6 +1109,17 @@ def selftest():
         globals()['run'], subprocess.Popen, config.exe, os.environ['PSModulePath'] = kr, kp, kx, km
     assert [e['PSModulePath'] for e in envs] == [config.PS_MODULES] * 2 and envs[1]['PORTAL_T1'] == 't', envs
     import tempfile
+    # rows by size: totals and matches over the whole list, and Muse's record per size (latest try of each row)
+    idx = ('address,size,status\n82000000,16,checked\n82000004,30,not started\n82000008,100,noted\n'
+           '8200000C,5000,ported\n82000010,40,not code\n82000014,8,part of 82000000\n')
+    res = [{'82000004': {'exact': False, 'runs': 9}}, {'82000004': {'exact': True, 'runs': 3}, '82000008': {'exact': False, 'runs': 5}}]
+    spans = {'82000004': 120.0, '82000008': 600.0}
+    v = by_size(idx, {'82000000'}, res, spans)
+    assert [r['label'] for r in v][:2] == ['up to 32 B', '33-64 B'] and v[-1]['label'] == 'over 4 KB'
+    assert v[0]['total'] == 2 and v[0]['bytes'] == 46 and v[0]['matched'] == 1 and v[0]['matched_bytes'] == 16
+    assert v[0]['muse'] == {'tried': 1, 'exact': 1, 'compiles': 3, 'minutes': 2.0}
+    assert v[2]['total'] == 1 and v[2]['muse'] == {'tried': 1, 'exact': 0, 'compiles': 5, 'minutes': 10.0}
+    assert v[1]['total'] == 0 and v[1]['muse'] is None and v[-1]['total'] == 1 and sum(r['total'] for r in v) == 4
     f = {'generated_at': 'x', 'charts': {'days': [['2026-12-11', 10, 0, 0, 10, 0, 80, 100, 0, 0, 100, 0, 800, 20, 300]],
                                          'lb': [['d', {'Tester': [5, 1], 'tester': [2, 0]}]],
                                          'cpp': [['d', {'Tester': 6, 'a': 9, 'b': 2}]]},
@@ -1174,14 +1255,24 @@ def selftest():
         {'total': 4, 'done': 1, 'exact': 0, 'running': 1, 'mine': True, 'cells': 'mr', 'rowof': {'C': 3}, 'rounds': 8, 'passes': 2, 'batch': 2}
     assert fleet_progress(fc, 'muse', d + '/fl.json') == \
         {'total': 4, 'done': 1, 'exact': 1, 'running': 0, 'mine': True, 'cells': 'e', 'rowof': {}, 'rounds': 8, 'passes': 2, 'batch': 2}
-    EVENTS['t-muse'] = [{'t': 5.0, 'addr': 'A', 'what': 'start'}, {'t': 9.0, 'addr': 'A', 'what': 'done'},
-                        {'t': 3.0, 'addr': 'Z', 'what': 'start'}]   # Z: not in the batch
-    assert fleet_timeline(d + '/fl.json') == [{'agent': 'muse', 'started': 5.0, 'ended': None, 'batch': 2, 'issue': None, 'pr': None, 'final': False,
+    EVENTS['t-muse'] = [{'t': 1.0, 'addr': 'A', 'what': 'start'}, {'t': 2.0, 'addr': 'D', 'what': 'start'},   # batch 1's tries: not this clock
+                        {'t': 5.0, 'addr': 'A', 'what': 'start'}, {'t': 9.0, 'addr': 'A', 'what': 'done'},
+                        {'t': 3.0, 'addr': 'Z', 'what': 'start'},   # Z: not in the batch
+                        {'t': time.time() - 60, 'addr': 'Y', 'what': 'done', 'exact': True}]   # Y: an earlier batch's, 1 min ago
+    setup = {'muse': dict(keys=2, jobs=4, claim=200, stop_at=9e9, workers=['t-muse'])}
+    assert fleet_timeline(d + '/fl.json', setup) == [{'keys': 2, 'jobs': 4, 'claim': 200, 'stop_at': 9e9, 'pace': 2, 'pace_exact': 2,
+                                               'agent': 'muse', 'started': 5.0, 'ended': None, 'batch': 2, 'issue': None, 'pr': None, 'final': False,
                                                'cells': 'emrq', 'tips': [['A', 4, 'muse', None], ['B', 4, 'muse2', None],
                                                                                  ['C', 4, 'muse2', None], ['D', 4, None, None]],
                                                'activity': None, 'bytes': 16, 'exact_bytes': 4}]
     del EVENTS['t-muse']
     assert fleet_progress(fc, 'ergo', d + '/fl.json') is None and fleet_progress(fc, 'muse9', d + '/fl.json') is None
+    json.dump({'ergo': [{'num': 9, 'final': True, 'pr': None, 'rows': [['-', 'A', 4, '']], 'running': {}, 'results': {}}]},
+              open(d + '/fl.json', 'w'))
+    assert fleet_timeline(d + '/fl.json', {}) == []   # released with nothing to PR: no strip
+    json.dump({'opencode': [{'num': 1, 'final': True, 'settled': True, 'pr': 523, 'rows': [['-', 'A', 4, '']],
+                             'running': {}, 'results': {}}]}, open(d + '/fl.json', 'w'))
+    assert fleet_timeline(d + '/fl.json', {}) == []   # settled: its matches are in the PR and the rest released
     json.dump({'_activity': {'ergo': ['claiming 60 rows', 100.0]}, 'ergo': []}, open(d + '/fl.json', 'w'))
     assert fleet_progress(fc, 'ergo', d + '/fl.json') == {'activity': 'claiming 60 rows', 'since': 100.0}
     json.dump({'muse': [], '_activity': {'muse': ['a', 1.0]}}, open(d + '/fleet-state-muse.json', 'w'))
@@ -1232,6 +1323,10 @@ def selftest():
         save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4, 'max_tokens': '', 'keys': ['forged']}], 'max_prs': ''})
         st = config.load()
         assert st['xdk'] == 'C:/x/XDK' and st['agents'][0]['keys'] == ['muse_1'] and st['agents'][0]['jobs'] == 4
+        st['agents'][0]['stop_at'] = 123
+        config.save(st)
+        save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}]})
+        assert config.load()['agents'][0]['stop_at'] == 123   # the page never sends it; saving keeps it
         assert st['report_to_map'] is True   # a new install starts with it on
         save_settings({'report_to_map': 'yes'}); assert config.load()['report_to_map'] is False
         save_settings({'report_to_map': True}); assert config.load()['report_to_map'] is True
@@ -1419,7 +1514,8 @@ def main():
     if args.test_alert is not None:
         threading.Timer(args.test_alert, alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('feed', 60, feed), ('prs', 60, prs), ('usage', 60, usage),
-                           ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses), ('report', 3, report.tick)):
+                           ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses),
+                           ('sizes', 300, sizes), ('report', 3, report.tick)):
         every(name, secs, fn)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     print('Agent portal on http://127.0.0.1:%d  (Ctrl+C stops it)' % args.port, flush=True)

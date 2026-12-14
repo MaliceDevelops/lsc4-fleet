@@ -61,6 +61,10 @@ def payload(state, setup=None):
     for R in (s.get('prs') or {}).values():   # open PRs and the 14 newest others: what the portal itself shows
         done = sorted((p for p in R['prs'] if p['state'] != 'OPEN'), key=lambda p: p.get('mergedAt') or p.get('closedAt') or '', reverse=True)
         R['prs'] = [p for p in R['prs'] if p['state'] == 'OPEN'] + done[:14]
+    for a in s.get('agents') or []:   # 6 Muse keys x 24 jobs came to 88 KB, past MAX: every row stays, with its last 3 compiles
+        for k in ('active', 'recent'):
+            if a.get(k):
+                a[k] = [dict(r, compiles=(r.get('compiles') or [])[-3:]) for r in a[k]]
     s = clean(s)
     same = json.dumps({k: v for k, v in s.items() if k not in ('at', 'now')}, sort_keys=True, default=str)
     return config.scrub(json.dumps(s, separators=(',', ':'), default=str)), hashlib.sha256(same.encode()).hexdigest()
@@ -765,6 +769,9 @@ def selftest():
     assert got['near'] == st['near'] and got['mycpp'] == st['mycpp'] and got['alerts'][0]['title'] == 'ran [path]', got
     assert len(got['prs']['cpp']['prs']) == 14 and 'feed' not in got, got
     assert payload(dict(json.loads(json.dumps(st)), at={'x': 2}, now=9))[1] == dg != payload(dict(json.loads(json.dumps(st)), me='y'))[1]
+    row = lambda: {'addr': '82000000', 'compiles': [[i, 0, 9, 'compile', 0] for i in range(16)]}
+    got = json.loads(payload({'agents': [{'name': 'muse', 'kind': 'harness', 'active': [row()] * 24, 'recent': [row()] * 10}]})[0])['agents'][0]
+    assert len(got['active']) == 24 and len(got['recent']) == 10 and [c[0] for c in got['active'][0]['compiles']] == [13, 14, 15], got
     for cmd, args in (('set', {'agent': 'claude', 'jobs': 3, 'enabled': False, 'api_model': 'gpt-6-luna', 'max_tokens': ''}),
                       ('set', {'agent': 'local', 'base_url': 'http://127.0.0.1:11434/v1', 'connect': 'direct'}), ('add', {'preset': 'custom'}),
                       ('files', {'cpp_repo': 'a/b', 'max_prs': 3}), ('path', {'kid': '0123456789abcdef', 'ct': ['A' * 512]}),

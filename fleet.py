@@ -22,7 +22,7 @@ branch starts from a main commit whose --all run passed in the worktree (checked
 compiled again from its committed source. State: state/fleet-state-<agent>.json. Create state/fleet.stop to finish
 every batch and claim no more.
 """
-import argparse, collections, contextlib, csv, difflib, glob, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
+import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config, harness
 
@@ -153,9 +153,10 @@ def rescue(ag, key, a, guide, matched, row, r):
         helper_note(h, 'one more try at %s, which %s missed' % (row[1], ag.by(key)))
         r2 = harness.work(types.SimpleNamespace(**dict(vars(a), worker=h, passes=1)), guide, matched, row)
         helper_note(h, idle)
-    except Exception as e:   # most likely its daily allowance ran out
-        log('%s %s error: %s; it rests for an hour' % (h, row[1], e))
-        HELP_REST[h] = time.time() + 3600
+    except Exception as e:   # most likely its daily allowance ran out: rest until it resets if the error says when
+        m = re.search(r'\[reset (\d{10,13})\]', str(e))
+        HELP_REST[h] = int(m.group(1)) / (1000 if len(m.group(1)) == 13 else 1) + 60 if m else time.time() + 3600
+        log('%s %s error: %s; it rests until %s' % (h, row[1], e, time.strftime('%m-%d %H:%M', time.localtime(HELP_REST[h]))))
         helper_note(h, 'its calls failed (%s); resting until %s' % (str(e)[:90], time.strftime('%H:%M', time.localtime(HELP_REST[h]))))
         return r
     finally:
@@ -413,7 +414,7 @@ def load():
     for a in AGENTS:
         a.batches = old.get(a.name, [])
         for b in a.batches:   # rows that were running when the fleet stopped go back in the queue
-            b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results']]
+            b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results'] and x not in b.get('released', [])]
             b['running'] = {}
 
 
@@ -429,7 +430,33 @@ def on_hold(now=False):
     return HELD[1]
 
 
-def worker(ag, key, guide):
+GUIDE = {}   # worktree commit -> HOW-TO-MATCH.md at it
+
+
+def fleet_version():
+    """The fleet's commit when it started (fleet.py and harness.py are read once, at start); + when they had changes."""
+    g = lambda *a: sh(['git', '-C', config.HERE, *a]).strip()   # (the git you OK'd, as every other run of it)
+    try:
+        return (g('rev-parse', '--short', 'HEAD') or '?') + ('+' if g('status', '--porcelain', '--', 'fleet.py', 'harness.py', 'config.py') else '')
+    except Exception:   # no git yet, a copy unzipped with no .git, or a test's stand-in: only a label
+        return '?'
+
+
+HARNESS = '?'   # fleet_version() once the fleet starts (main); each row's result names it, and the guide it read, for state/muse-stats.py
+
+
+def current_guide():
+    """HOW-TO-MATCH.md at the commit the worktree is on. Each full check moves it to the newest main, so a trick merged
+    while the fleet runs (Codex's rounds) reaches the next row without a restart. Read from git, never the file, which
+    a checkout may be rewriting."""
+    head = git('rev-parse', 'HEAD').strip()
+    if head not in GUIDE:
+        GUIDE.clear()
+        GUIDE[head] = git('show', head + ':HOW-TO-MATCH.md')
+    return GUIDE[head]
+
+
+def worker(ag, key):
     a = types.SimpleNamespace(worker=key, wt=WT, issue='105', rounds=8, seed=True, passes=2)
     while True:
         while on_hold():   # no compiles while the team's changed tools/ waits for your OK
@@ -447,11 +474,13 @@ def worker(ag, key, guide):
             ag.busy[key] += 1
             row, a.issue, matched = next(tuple(r) for r in b['rows'] if r[1] == addr), b['issue'], ag.matched
         try:
+            guide = current_guide()
             r = harness.work(a, guide, matched, row)
             r.update(key=key, size=row[2])
             log('%s %s %s %s in %s compiles' % (key, addr, 'EXACT' if r['exact'] else 'miss', r['score'], r['runs']))
             if not r['exact']:
                 r = rescue(ag, key, a, guide, matched, row, r)
+            r.update(harness=HARNESS, guide=hashlib.sha1(guide.encode()).hexdigest()[:8])
         except Exception as e:   # the model call failed four times: try the row again, up to three times
             log('%s %s error: %s' % (key, addr, e))
             r = None
@@ -568,36 +597,66 @@ def fewer_volatile(src, exact):
             k += 1
 
 
+def verify_all(rows, exact_for, jobs=8, step=None):
+    """Each row's volatile trimming and its last compile, `jobs` rows at a time (a compile is its own process, so the
+    batch's PR opens in minutes, not half an hour): [(row, still EXACT)] in the rows' order. exact_for(row) gives that
+    row's exact(text); step(n) is called as each row is done."""
+    done, lk = [0], threading.Lock()
+
+    def one(r):
+        exact = exact_for(r)
+        if 'volatile' in r['src']:
+            n0, r['src'] = r['src'].count('volatile'), fewer_volatile(r['src'], exact)
+            if r['src'].count('volatile') < n0:
+                log('%s: dropped %d of %d volatile it did not need' % (r['addr'], n0 - r['src'].count('volatile'), n0))
+        ok = exact(r['src'])
+        with lk:
+            done[0] += 1
+            n = done[0]
+        if step:
+            step(n)
+        return r, ok
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+        return list(ex.map(one, rows))
+
+
 def build(ag, parent, rows):
     """One commit per EXACT row on top of parent, each compiled again from its committed text; returns (tip, rows kept)."""
     env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tempfile.gettempdir(), 'fleet-%s.idx' % ag.name))
     csvt, readme, tip, kept = git('show', parent + ':matches.csv'), git('show', parent + ':README.md'), parent, []
     rows, head = sorted(rows, key=lambda r: int(r['addr'], 16)), ACTIVITY.get(ag.name)
-    for i, r in enumerate(rows, 1):
-        a = r['addr']
-        if head:   # live count for the portal; not logged, 200 lines would flood the log
-            ACTIVITY[ag.name] = ['%s: commit %d of %d' % (head[0], i, len(rows)), head[1]]
+    line = lambda r: '%s,%s,%s' % (r['addr'], r['sym'], r['flags'])
+    ready = []
+    for r in rows:   # as harness.commit: no notes and no path of this PC's, so the text checked below is the one committed
+        if re.search(r'^%s,' % r['addr'], csvt, re.M):
+            log('%s is already in matches.csv; skipped' % r['addr'])
+        elif (src := harness.commit_text(r['src'], line(r))) is None:
+            log('%s: its source names a place on this PC (your home or user name, this app, the XDK or the image); left out' % r['addr'])
+        else:
+            r['src'] = src
+            ready.append(r)
+
+    def show(what):   # live count for the portal; not logged, 600 lines would flood the log
+        if head:
+            ACTIVITY[ag.name] = ['%s: %s' % (head[0], what), head[1]]
             with LOCK:
                 save()
-        if re.search(r'^%s,' % a, csvt, re.M):
-            log('%s is already in matches.csv; skipped' % a); continue
 
+    def exact_for(r):
         def exact(text):   # each compile alone in a fresh folder, not beside the other rows' files
-            return harness.score(harness.compile_text(WT, text, a, r['sym'], r['flags']))[2]
-        if 'volatile' in r['src']:
-            n0, r['src'] = r['src'].count('volatile'), fewer_volatile(r['src'], exact)
-            if r['src'].count('volatile') < n0:
-                log('%s: dropped %d of %d volatile it did not need' % (a, n0 - r['src'].count('volatile'), n0))
+            return harness.score(harness.compile_text(WT, text, r['addr'], r['sym'], r['flags']))[2]
+        return exact
+    for i, (r, ok) in enumerate(verify_all(ready, exact_for, step=lambda n: show('checked %d of %d' % (n, len(ready)))), 1):
+        a = r['addr']
+        show('commit %d of %d' % (i, len(ready)))
         if config.scrub(r['src']) != r['src']:
             log('%s: its source holds something shaped like a key; left out' % a); continue
-        if (src := harness.commit_text(r['src'], '%s,%s,%s' % (a, r['sym'], r['flags']))) is None:   # as harness.commit: no notes
-            log('%s: its source names a place on this PC (your home or user name, this app, the XDK or the image); left out' % a); continue
-        r['src'] = src   # from the model in a committed file, and no path of this PC's
-        if not exact(r['src']):
+        if harness.commit_text(r['src'], line(r)) != r['src']:   # (a volatile dropped inside a string can make one)
+            log('%s: without its volatile it names a place on this PC; left out' % a); continue
+        if not ok:
             log('%s does not verify from its own text; left out' % a); continue
         lines = csvt.splitlines()
-        lines.insert(next((j for j in range(1, len(lines)) if int(lines[j][:8], 16) > int(a, 16)), len(lines)),
-                     '%s,%s,%s' % (a, r['sym'], r['flags']))
+        lines.insert(next((j for j in range(1, len(lines)) if int(lines[j][:8], 16) > int(a, 16)), len(lines)), line(r))
         csvt, readme = '\n'.join(lines) + '\n', harness.readme_insert(readme, a, r['src'], r['flags'])
         git('read-tree', tip, env=env)
         for p, text in (('matches.csv', csvt), ('README.md', readme), ('src/%s.cpp' % a, r['src'])):
@@ -618,6 +677,9 @@ def gh_body(args, text):
         os.remove(f.name)
 
 
+PR_BODY_MAX = 65536   # GitHub refuses a longer PR body ("Body is too long")
+
+
 def pr_body(ag, b):
     res = list(b['results'].values())
     ex = sorted((r for r in res if r['exact'] and r['addr'] in b['pushed']), key=lambda r: int(r['addr'], 16))
@@ -631,14 +693,18 @@ def pr_body(ag, b):
         out.append('It also carries %d rows that matched after an earlier batch\'s PR had closed: %s.'
                    % (len(b['carried']), ' '.join('`%s`' % x for x in b['carried'])))
     out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness, every row. Budget: '
-            '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above; up to two fresh '
+            '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above, and up to 8 rounds per '
+            'conversation, plus up to %d more while its score is still rising; up to two fresh '
             'conversations per row, each from the best earlier source; a 24,000-token reply budget. %d of the %d finished '
             'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
-            % (ag.model, len(miss), len(res), tin / 1e6, tout / 1e6),
-            'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '',
-            '| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|']
-    out += ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), '%s after %s' % (r['helper'].capitalize(), ag.by(
-        r['key'])) if r.get('helper') else ag.by(r['key']), r['runs']) for r in ex]
+            % (ag.model, harness.EXTRA, len(miss), len(res), tin / 1e6, tout / 1e6),
+            'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]   # None: the table, below
+    by = lambda r: '%s after %s' % (r['helper'].capitalize(), ag.by(r['key'])) if r.get('helper') else ag.by(r['key'])
+    tables = (['| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|'] +
+              ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), by(r), r['runs']) for r in ex],
+              ['| Address | Bytes | By | Runs |', '|---|---|---|---|'] +
+              ['| `%s` | %d | %s | %d |' % (r['addr'], r['size'], by(r), r['runs']) for r in ex],
+              ['**Matched:** ' + ' '.join('`%s`' % r['addr'] for r in ex)])
     helped = [r for r in res if r.get('helped')]
     if helped:
         won = [r['addr'] for r in ex if r.get('helper')]
@@ -662,7 +728,11 @@ def pr_body(ag, b):
     n, tot = b['check']
     out += ['', '**Check:** `match.py --all` on main %s gave %d of %d EXACT, and each new row was compiled again from its '
             'committed source.' % (b['base'][:8], n, tot), '', 'Agent: ' + ag.line]
-    return '\n'.join(out)
+    for t in tables:   # the first that fits: with each row's description, without, or the addresses alone
+        body = '\n'.join(y for x in out for y in (t if x is None else [x]))
+        if len(body) <= PR_BODY_MAX:
+            break
+    return body
 
 
 def release(ag, b, misses, why=None):
@@ -672,16 +742,17 @@ def release(ag, b, misses, why=None):
     misses = sorted(misses, key=lambda r: int(r['addr'], 16))
     out = ['release ' + ' '.join(r['addr'] for r in misses), '',
            why[0] if why else
-           '%s batch %d missed these %d rows within the harness budget: up to two fresh conversations of 10-15 compile runs '
-           'each, each from the best earlier source. Their best sources stay on %s\'s machine. '
-           'Differing words are written as ours | the game\'s.' % (ag.name.capitalize(), b['num'], len(misses), config.me()), '']
+           '%s batch %d missed these %d rows within the harness budget: up to two fresh conversations of up to 8 rounds each '
+           '(plus up to %d more while the score still rises) and 10-15 compile runs, each from the best earlier source. '
+           'Their best sources stay on %s\'s machine. Differing words are written as ours | the game\'s.'
+           % (ag.name.capitalize(), b['num'], len(misses), harness.EXTRA, config.me()), '']
     for r in misses:
         out.append('- %s: %s' % (r['addr'], 'not started' if r.get('untried') else
                                  'still running on %s, not finished' % r['stopped'] if r.get('stopped') else
                                  'the model calls kept failing; not tried' if r.get('error') else
                                  'best %s.%s%s' % (r['score'], ' First differing words: ' + words(r['diff']) if r.get('diff') else '',
                                                    ' Also given one more conversation on %s.' % r['helped'] if r.get('helped') else '')))
-    out += ['', 'gave up: ' + (why[1] if why else 'out-of-budget: missed within the harness budget of two conversations of 10-15 compile runs'),
+    out += ['', 'gave up: ' + (why[1] if why else 'out-of-budget: missed within the harness budget of two conversations of up to 8 rounds and 10-15 compile runs'),
             '', 'Agent: ' + ag.line]
     url = gh_body(['issue', 'comment', b['issue'], '-R', CPP], '\n'.join(out))
     b['released'] += [r['addr'] for r in misses]
@@ -762,21 +833,37 @@ def finalize(ag, b):
     doing(ag, None)
 
 
-def settle(ag, b):
-    """A finalized batch whose last rows are done: push their matches to its PR (or carry them on) and release the rest."""
-    new = [r for r in b['results'].values() if r['exact'] and r['addr'] not in b['pushed'] and r['addr'] not in b['released']]
-    for r in new:
-        r['issue'] = b['issue']
+def late(b):
+    """A batch's matches that are in neither its PR nor handed back."""
+    return [r for r in b['results'].values() if r['exact'] and r['addr'] not in b['pushed'] and r['addr'] not in b['released']]
+
+
+def push_late(ag, b):
+    """Push a batch's late matches to its PR while that PR is open; returns the PR's state ('' with no PR)."""
+    new = late(b)
     state = sh(['gh', 'pr', 'view', str(b['pr']), '-R', CPP, '--json', 'state', '-q', '.state']).strip() if b['pr'] else ''
     if new and state == 'OPEN':
+        for r in new:
+            r['issue'] = b['issue']
         doing(ag, 'batch %d: pushing %d late matches to #%d' % (b['num'], len(new), b['pr']))
         tip, kept = build(ag, b['tip'], new)
         git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
-        b['tip'] = tip
-        b['pushed'] += [r['addr'] for r in kept]
+        with LOCK:
+            b['tip'] = tip
+            b['pushed'] += [r['addr'] for r in kept]
+            save()
         gh_body(['pr', 'edit', str(b['pr']), '-R', CPP], pr_body(ag, b))
         log('%s batch %d: pushed %d late rows to #%d' % (ag.name, b['num'], len(kept), b['pr']))
-    elif new:
+        doing(ag, None)
+    return state
+
+
+def settle(ag, b):
+    """A finalized batch whose last rows are done: push their matches to its PR (or carry them on) and release the rest."""
+    new = late(b)
+    for r in new:
+        r['issue'] = b['issue']
+    if new and push_late(ag, b) != 'OPEN':
         if not ag.cur():   # no batch to carry them into, and these held rows make nextbatch refuse to claim one:
             with LOCK:     # they start a batch of their own, which opens its own PR on the next tick
                 ag.batches.append(dict(num=max(x['num'] for x in ag.batches) + 1, issue=b['issue'], claim=b['claim'], rows=[],
@@ -810,6 +897,70 @@ CLAIM_SECS = 1200   # nextbatch's longest run
 CLAIM_STALE = 2700   # the claim lock counts as left behind by a killed run only after this: above the longest claim (2400 s)
 
 
+CLAIM_BYTES_PER_ROW = 64   # a claim holds about this many bytes of code per row its count allows: bigger rows, fewer rows,
+                           # so the rest stay free for everyone else (the user, 12-12)
+
+
+def claim_budget(ag):
+    """(bytes of code a claim may hold, the fewest rows it takes): one row a slot, so every slot starts with one."""
+    return ag.count * CLAIM_BYTES_PER_ROW, len(ag.keys) * ag.jobs
+
+
+MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut
+
+
+def retry_rank(paths):
+    """Every row a fleet tried and missed: address -> (tries, minus its best score as a fraction), for the picker's
+    retry order (fewest tries, then closest to a match). A row with no score counts as 0."""
+    rank = {}
+    for f in paths:
+        for bs in json.load(open(f, encoding='utf-8')).values():
+            for b in bs if isinstance(bs, list) else ():
+                for a, r in b['results'].items():
+                    if not r.get('exact'):
+                        x, _, y = (r.get('score') or '0/0').partition('/')
+                        tries, best = rank.get(a, (0, 0))
+                        rank[a] = (tries + 1, min(best, -int(x) / int(y) if y and int(y) else 0))
+    return rank
+
+
+def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
+    """The fleet's copy of nextbatch.py: (source, whether the small-first patch applied). Its last check reads every
+    open issue once instead of once per picked row (7 s each, 23 min for 200 rows). It hands out the smallest rows
+    first across your systems and systems no hand-out names (other people's after them), none over MAX_BYTES;
+    rows functions.csv doesn't list are kept. Rows you gave up on come back last, after every row never tried (JOIN.md:
+    the tool won't hand them back unless you claim them by hand): fewest tries, then closest (`rank`, retry_rank's),
+    then smallest. `first` (rows the user wants done now) go before every row past the table, tried or not. A claim stops
+    at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
+    slow = '    if clash := [x for x in got if x in everyone(listing())]:'
+    src = src.replace(slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:')
+    more = "rows.append((z, int(f['size'] or 0), a))"
+    pick = '    return [a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text][:count]'
+    index = re.search(r"^INDEX = .*\n", src, re.M)
+    later = '        got = cpp_pick(todo + cpp_more(me, systems, local_csv(INDEX), skip), taken, matched, prs, a.count)'
+    if not (index and more in src and pick in src and later in src):
+        return src, False
+    size = ('\nMAX_BYTES = %d   # lsc4-fleet: no row over this many bytes\n_SIZES = {}\n_RANK = %r\n_FIRST = %r\nBYTES, LEAST = %r\n\n\ndef size(a):\n'
+            '    if not _SIZES:\n'
+            "        _SIZES.update((f['address'].upper(), int(f['size'] or 0)) for f in local_csv(INDEX))\n"
+            '    return _SIZES.get(a, 0)\n\n\ndef small(a):\n    return size(a) <= MAX_BYTES\n\n\n'
+            'def again(rows):   # lsc4-fleet: rows you gave up on, last: fewest tries, closest to a match, smallest\n'
+            '    return sorted(rows, key=lambda a: (*_RANK.get(a, (1, 0)), size(a), a))\n\n\n'
+            'def fit(rows, count):   # lsc4-fleet: stop at BYTES of code once LEAST rows are in\n'
+            '    out, total = [], 0\n'
+            '    for a in rows[:count]:\n'
+            '        if len(out) >= LEAST and total + size(a) > BYTES:\n'
+            '            break\n'
+            '        out.append(a)\n'
+            '        total += size(a)\n'
+            '    return out\n\n' % (MAX_BYTES, rank or {}, list(first), tuple(budget)))
+    src = src.replace(index.group(0), index.group(0) + size, 1)
+    src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if int(f['size'] or 0) <= MAX_BYTES else None")
+    src = src.replace(later, later.replace('skip)', 'skip) + again(gone - others - nothing)').replace('todo + ', 'todo + _FIRST + '))
+    return src.replace(pick, '    return fit([a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text '
+                                     'and small(a)], count)'), True
+
+
 def claim_rows(ag):
     # One claim at a time on this PC, from the fetch until nextbatch has posted its claim: two agents that read the
     # claims together would both take the same rows (nextbatch's own check after posting only frees rows another login
@@ -821,15 +972,14 @@ def claim_rows(ag):
             return doing(ag, "waiting: %s tools/ changed since you OK'd it. OK it on this PC's settings page; until then the fleet "
                              "claims and compiles nothing" % ' and '.join(HOLD[w] for w in h))
         sh(['git', '-C', RN, 'checkout', '-q', '--detach', 'origin/main'])
-        # nextbatch's last check re-reads every open issue once per row it picked (about 7 s each, 23 min for 200 rows):
-        # run a copy that reads them once; the same check, against one fresh listing
-        src = open(RN + '/tools/nextbatch.py', encoding='utf-8').read()
-        slow = '    if clash := [x for x in got if x in everyone(listing())]:'
-        tool = 'tools/nextbatch.py'
-        if slow in src:
-            tool = 'tools/.nextbatch-fleet.py'
-            open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src.replace(
-                slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:'))
+        wish = T + '/%s-first.txt' % ag.name   # rows the user wants in the next claim, first; one claim, then it is removed
+        first = open(wish, encoding='utf-8').read().split() if os.path.exists(wish) else []
+        src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), retry_rank(glob.glob(T + '/fleet-state-*.json')),
+                                      claim_budget(ag), first)
+        tool = 'tools/.nextbatch-fleet.py'
+        open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src)
+        if not capped:
+            log('%s claim error: the picker source changed, so this claim uses the repo order with no %d-byte cap' % (ag.name, MAX_BYTES))
         p = subprocess.run([PY, '-I', RN + '/' + tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,   # (from this app's folder)
                             '--model=' + ag.model], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS,
                            env=config.tool_env())   # (it runs gh and git by name: PATH holds only theirs and Windows' folders)
@@ -847,6 +997,10 @@ def claim_rows(ag):
                                                        out.strip().splitlines()[-1][:200] if out.strip() else 'no output'))
         return
     new_batch(ag, iss.group(1), m.group(1).split(), None)
+    if first:
+        os.remove(wish)
+        log('%s: %d of the %d rows in %s went first in this claim (the rest were taken or matched meanwhile); file removed'
+            % (ag.name, len(set(first) & set(m.group(1).split())), len(first), os.path.basename(wish)))
 
 
 def drop_tail(ag, addrs):
@@ -908,8 +1062,23 @@ def new_batch(ag, issue, addrs, url):
                                                                  max(fn[a] for a in addrs), issue))
 
 
+def past_stop(ag):
+    """settings.json can give an agent `stop_at` (epoch seconds; Muse's is an hour before its free period ends): from then
+    on it claims nothing and starts no row. Read on each tick, so a change needs no restart."""
+    a = next((x for x in config.load().get('agents', []) if x.get('name') == ag.name), {})
+    return bool(a.get('stop_at')) and time.time() >= a['stop_at']
+
+
 def tick(ag):
     b = ag.cur()
+    if b and b['queue'] and past_stop(ag):   # its rows already running finish; the rest go back on the issue now
+        with LOCK:
+            left, b['queue'] = b['queue'], []
+            save()
+        release(ag, b, [dict(addr=a, untried=True) for a in left],
+                ('%s batch %d hands these %d rows back untouched: %s has reached its stop time and starts nothing more. '
+                 'Its matches from this batch, if any, go in its PR.' % (ag.name.capitalize(), b['num'], len(left), ag.name.capitalize()),
+                 'other: not started'))
     with LOCK:
         ready = b and not b['queue'] and sum(ag.busy[k] == 0 for k in ag.keys) >= min(3, len(ag.keys))
     if ready:
@@ -917,10 +1086,13 @@ def tick(ag):
     for x in ag.batches:   # a tail row that missed is released now: an unreleased miss makes nextbatch refuse the next claim
         if x['final'] and not x['settled']:
             release(ag, x, [r for r in list(x['results'].values()) if not r['exact'] and r['addr'] not in x['released']])
+    for x in ag.batches:   # a row that matches after its batch's PR opened goes in that PR now: held, it blocks the next claim
+        if x['final'] and not x['settled'] and x['pr'] and late(x):
+            push_late(ag, x)
     for x in ag.batches:
-        if x['final'] and not x['settled'] and not x['running'] and not x['queue']:
-            settle(ag, x)
-    if not ag.cur() and not os.path.exists(STOP) and time.time() >= ag.wait_until:
+        if x['final'] and not x['settled'] and set(x['running']) <= set(x['released']) and not x['queue']:
+            settle(ag, x)   # a row still running that was already handed back is not ours: its batch need not wait for it
+    if not ag.cur() and not os.path.exists(STOP) and time.time() >= ag.wait_until and not past_stop(ag):
         claim(ag)
 
 
@@ -950,16 +1122,16 @@ def selftest_claim_lock():
     kh, said = config.tools_held, []
     try:
         config.tools_held = lambda: []
-        claim_rows(types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0))
+        claim_rows(types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0, keys=['muse'], jobs=1))
         config.tools_held, doing = lambda: ['rust'], lambda ag, text: said.append(text)   # nextbatch changed on main: not run
-        ag = types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0)
+        ag = types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0, keys=['muse'], jobs=1)
         claim_rows(ag)
         assert len(seen) == 1 and ag.wait_until > time.time() and "the Rust repo's tools/ changed" in said[-1], said
     finally:
         T, RN, sh, doing, subprocess.run = keep
         config.tools_held = kh; HELD[0] = 0
     assert seen == [(True, True, CLAIM_SECS)], seen   # held through the whole nextbatch run, in this process and the other
-    assert [w[1] for w in where] == [config.HERE] and where[0][0].endswith('/tools/nextbatch.py') and os.path.isabs(where[0][0]), where
+    assert [w[1] for w in where] == [config.HERE] and where[0][0].endswith('/tools/.nextbatch-fleet.py') and os.path.isabs(where[0][0]), where
     assert not RN_LOCK.locked() and CLAIM_STALE > 2400 > CLAIM_SECS
 
 
@@ -1058,6 +1230,16 @@ def selftest_r7():
                             [dict(addr='82000020', sym='Sub_82000020', flags='/O2', src='// 0x82000020: reads xC:/Users/jane/a\nint Sub_82000020();\n', issue='105'),
                              dict(addr='82000030', sym='Sub_82000030', flags='/O2', src='// 0x82000030: k\nconst char *s = "%s\\\\k";\n' % home, issue='105')])
         assert [r['addr'] for r in kept2] == ['82000020'] and '| 82000020 | reads x[path] | /O2 |' in gw('show', tip2 + ':README.md')
+        kl, config.local = config.local, (lambda s: 'C:/secret/x' in s)   # the text checked is the text committed: a volatile
+        try:   # dropped inside a string (the checks ran before) can make a path, so it's checked again after
+            tip3, kept3 = build(types.SimpleNamespace(name='muse', line='tester/muse (m)'), tip2,
+                                [dict(addr='82000040', sym='Sub_82000040', flags='/O2', src='const char *s = "C:/secret/volatile x";\nint Sub_82000040();\n', issue='105')])
+        finally:
+            config.local = kl
+        assert kept3 == [] and tip3 == tip2, kept3
+        tip4, kept4 = build(types.SimpleNamespace(name='muse', line='tester/muse (m)'), tip2,   # a key-shaped string: never committed
+                            [dict(addr='82000050', sym='Sub_82000050', flags='/O2', src='const char *s = "ghp_%s";\nint Sub_82000050();\n' % ('a' * 36), issue='105')])
+        assert kept4 == [] and tip4 == tip2, kept4
     finally:
         T, WT, g['git'], harness.compile_text, config.flags_held, config.tools_tree, config.tools_seen, subprocess.run, config.run_tree, config.compiler_changed = keep
         HELD_SHAS.difference_update({'e' * 40, 'f' * 40, 'c' * 40})
@@ -1152,6 +1334,7 @@ def selftest():
     def boom(*a):
         raise RuntimeError('model down')
     g, old = globals(), (harness.work, globals()['proxy_up'], globals()['save'], globals()['log'], time.sleep)
+    keep_guide, g['current_guide'] = current_guide, lambda: ''
     ag = Agent('muse=muse,muse2:200:3')
     ag.batches = [dict(num=1, rows=[['-', 'A', 4, ''], ['-', 'B', 4, '']], queue=['A', 'B'], running={}, results={},
                        issue='105', final=False)]
@@ -1159,7 +1342,7 @@ def selftest():
     try:
         HELD[:] = [time.time() + 3600, ['cpp']]   # the team's tools/ changed, not OK'd yet: no row is taken, nothing compiles
         try:
-            worker(ag, 'muse', ''); assert False
+            worker(ag, 'muse'); assert False
         except Stop as e:
             assert e.args[0] == 30 and ag.batches[0]['queue'] == ['A', 'B'], e.args
         ran, kt = [], (config.tools_tree, config.tools_seen, g['git'])   # nor the full check: main isn't even checked out
@@ -1172,17 +1355,19 @@ def selftest():
         HELD[:] = [time.time() + 3600, []]
         for want in (60, 300):
             try:
-                worker(ag, 'muse', '')
+                worker(ag, 'muse')
             except Stop as e:
                 assert e.args[0] == want, e.args
         assert ag.batches[0]['fails'] == {'A': 1, 'B': 0} and ACTIVITY['muse'][0].startswith('muse: its model calls keep failing')
         calls = iter([True])   # recovered: one row matches, then the loop's next proxy check ends the test
         harness.work, g['proxy_up'] = lambda *a: {'exact': True, 'score': '1/1', 'runs': 1}, lambda k: next(calls)
         try:
-            worker(ag, 'muse', '')
+            worker(ag, 'muse')
         except StopIteration:
             pass
         assert STREAK['muse'] == 0 and 'muse' not in ACTIVITY
+        got = next(iter(ag.batches[0]['results'].values()))   # which harness and guide the row ran with, for muse-stats.py
+        assert got['harness'] == HARNESS and HARNESS.rstrip('+') and got['guide'] == 'da39a3ee', got   # sha1 of the guide ''
         a0, row, miss = types.SimpleNamespace(worker='muse', passes=2), ['-', 'C', 8, ''], dict(exact=False, score='3/9', runs=20, tokens=[7, 1])
         harness.work = lambda args, *x: dict(exact=True, score='9/9', runs=4, tokens=[2, 2], worker=args.worker, passes=args.passes)
         r = rescue(ag, 'muse2', a0, '', {}, row, miss)
@@ -1195,8 +1380,12 @@ def selftest():
         assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss and HELP_REST['big'] > time.time()
         assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss   # resting: no call at all
         assert ACTIVITY['big'][0].startswith('its calls failed (model down); resting until ')
+        HELP_REST.clear()   # a daily allowance used up: rest until it resets (a minute after), not for an hour
+        harness.work = lambda *x: (_ for _ in ()).throw(RuntimeError('model call failed: 429 {...} [reset 4102444800000]'))
+        assert rescue(ag, 'muse2', a0, '', {}, row, miss) is miss and HELP_REST['big'] == 4102444860
     finally:
         harness.work, g['proxy_up'], g['save'], g['log'], time.sleep = old
+        g['current_guide'] = keep_guide
         STREAK.clear(); HELP_REST.clear(); ACTIVITY.pop('big', None); HELD[0] = 0
     src = 'struct S { int volatile a; volatile int b; };  // volatile here stays\nvoid f(volatile S* p) { p->a = 0; }\n'
     assert fewer_volatile(src, lambda t: 'volatile int b' in t) == \
@@ -1214,7 +1403,156 @@ def selftest():
     body = pr_body(ag, b)
     assert '| `82000010` | 24 | x | Muse (key 1) | 2 |' in body and '**Still running** when this opened: 82000020' in body
     assert body.endswith('Agent: tester/muse (muse-ember-1.1)') and '1 match so far' in body
+    assert 'up to 8 rounds per conversation, plus up to %d more while its score is still rising' % harness.EXTRA in body
+    # GitHub refuses a PR body over 65,536 characters (batch 20's 593 rows): the table drops its Function column, then
+    # becomes a plain address list, and the body always ends with its Check and Agent lines
+    for n, short in ((300, False), (700, True), (2500, True)):
+        big = {'82%06X' % i: dict(r, addr='82%06X' % i, src='// 0x82%06X: %s\nint f();' % (i, 'a long description ' * 6))
+               for i in range(n)}
+        body = pr_body(ag, dict(b, rows=[['-', a, 24, ''] for a in big], results=big, pushed=list(big), running={}))
+        assert len(body) <= PR_BODY_MAX and body.endswith('Agent: tester/muse (muse-ember-1.1)') and '**Check:**' in body
+        assert ('| Function |' not in body) == short and '82%06X' % (n - 1) in body
+    said, keep_gh, keep_log = [], gh_body, log   # a release comment states the same budget
+    globals().update(gh_body=lambda args, text: said.append(text) or 'u', log=lambda *a: None)
+    try:
+        release(ag, dict(b, released=[]), [dict(addr='82000020', score='3/7', diff=[])])
+    finally:
+        globals().update(gh_body=keep_gh, log=keep_log)
+    assert 'up to two fresh conversations of up to 8 rounds each (plus up to %d more while the score still rises)' % harness.EXTRA in said[0]
+    # settings stop_at: from then on the agent starts nothing; rows nobody started go back, running ones finish
+    kept, calls, keep_settle, keep_push = (config.load, release, finalize, claim, save), [], settle, push_late
+    globals().update(release=lambda ag_, b_, rows, why=None: calls.append(('release', [x['addr'] for x in rows], why)),
+                     finalize=lambda *x: calls.append(('finalize',)), claim=lambda *x: calls.append(('claim',)), save=lambda: None)
+    try:
+        config.load = lambda *x: {'agents': [{'name': 'muse', 'stop_at': time.time() - 1}]}
+        ag = Agent('muse=muse,muse2:200:3')
+        ag.batches = [dict(num=4, issue='105', rows=[], queue=['A', 'B'], running={'C': 'muse'}, results={}, final=False,
+                           settled=False, pr=None, released=[])]
+        ag.busy['muse'] = 1
+        tick(ag)
+        assert past_stop(ag) and ag.batches[0]['queue'] == [] and calls[0][:2] == ('release', ['A', 'B'])
+        assert 'reached its stop time' in calls[0][2][0] and calls[0][2][1] == 'other: not started'
+        ag.batches = []
+        tick(ag)
+        assert ('claim',) not in calls   # no new claim after it either
+        config.load = lambda *x: {'agents': [{'name': 'muse'}]}
+        tick(ag)
+        assert not past_stop(ag) and calls[-1] == ('claim',)
+        # a final batch settles once every row still running was already handed back: its late matches need not wait
+        globals().update(settle=lambda ag_, x: calls.append(('settle', x['num'])))
+        mk_b = lambda run, rel: dict(num=18, issue='105', rows=[], queue=[], running=run, final=True, settled=False, pr=534,
+                                     released=rel, pushed=[], results={'E': dict(addr='E', exact=True)})
+        ag.batches = [mk_b({'R': 'muse'}, ['S'])]
+        tick(ag)
+        assert ('settle', 18) not in calls   # R is still ours and running
+        ag.batches = [mk_b({'R': 'muse'}, ['R'])]
+        tick(ag)
+        assert ('settle', 18) in calls
+        # a row that matches after its batch's PR opened goes in that PR now, not when the batch's last row ends (825DA888)
+        globals().update(push_late=lambda ag_, x: calls.append(('push_late', x['num'])))
+        ag.batches = [mk_b({'R': 'muse'}, ['S'])]
+        tick(ag)
+        assert ('push_late', 18) in calls and calls.count(('settle', 18)) == 1   # R still runs: no settle yet
+        calls.clear()
+        ag.batches = [dict(mk_b({'R': 'muse'}, ['S']), pushed=['E'])]
+        tick(ag)
+        assert ('push_late', 18) not in calls   # nothing new to push
+    finally:
+        config.load, f1, f2, f3, f4 = kept
+        globals().update(release=f1, finalize=f2, claim=f3, save=f4, settle=keep_settle, push_late=keep_push)
+    # a restart puts running rows back in the queue, but not ones already handed back
+    keep_load = (STATE, shared_checks, AGENTS)
+    tmp = os.path.join(tempfile.mkdtemp(), 's.json')
+    json.dump({'muse': [dict(queue=['Q'], running={'R': 'muse', 'H': 'muse', 'D': 'muse'}, results={'D': {}}, released=['H'])]},
+              open(tmp, 'w', encoding='utf-8'))
+    globals().update(STATE=tmp, shared_checks=lambda: None, AGENTS=[types.SimpleNamespace(name='muse')])
+    try:
+        load()
+        assert AGENTS[0].batches[0]['queue'] == ['Q', 'R'] and AGENTS[0].batches[0]['running'] == {}
+    finally:
+        globals().update(STATE=keep_load[0], shared_checks=keep_load[1], AGENTS=keep_load[2])
     harness.BACKENDS.clear(); harness.BACKENDS.update(keep_ws); SETTINGS.update(keep_settings); config.ME.clear()
+    # the fleet's picker copy: smallest first across zones 1 and 2 (zone 3 after), nothing over MAX_BYTES
+    nb = os.environ.get('LSC4_NEXTBATCH') or RN + '/tools/nextbatch.py'   # the Rust repo's picker: this PC's clone's, or one named
+    NBSRC = open(nb, encoding='utf-8').read() if os.path.isfile(nb) else ''
+    if not NBSRC:
+        print('picker: no Rust checkout at %s (set LSC4_NEXTBATCH); its checks skipped' % nb)
+    if NBSRC:
+        src, capped = picker_source(NBSRC)
+        assert capped and 'MAX_BYTES = %d' % MAX_BYTES in src
+        ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
+        exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
+        F = lambda a, size, system: dict(address=a, size=str(size), system=system, status='not started')
+        index = [F('82000100', 300, 'x'), F('82000104', 8, 'y'), F('82000108', 40, 'x'), F('8200010C', 4, 'z')]
+        ns['local_csv'] = lambda path: index
+        systems = {'me': {'x'}, 'ann': {'z'}}
+        assert ns['cpp_more']('me', systems, index, set()) == ['82000104', '82000108', '8200010C']
+        assert ns['cpp_pick'](['82000100', '82000104', '82FFFFF0'], {}, set(), [], 5) == ['82000104', '82FFFFF0']
+    assert picker_source('nothing to patch') == ('nothing to patch', False)
+    # rows we gave up on come back after every row never tried: fewest tries, then closest to a match, then smallest
+    d = tempfile.mkdtemp()
+    miss = lambda a, score: dict(addr=a, exact=False, score=score)
+    json.dump({'muse': [dict(results={'82000108': miss('82000108', '1/4'), '8200010C': miss('8200010C', '3/4'),
+                                      '82000104': miss('82000104', '3/4'), '82000110': dict(addr='82000110', exact=True)}),
+                        dict(results={'82000108': miss('82000108', '2/4'), '82000114': miss('82000114', None)})],
+               '_checked': {}}, open(d + '/fleet-state-muse.json', 'w', encoding='utf-8'))
+    rank = retry_rank(glob.glob(d + '/fleet-state-*.json'))
+    assert rank == {'82000108': (2, -0.5), '8200010C': (1, -0.75), '82000104': (1, -0.75), '82000114': (1, 0)}
+    if NBSRC:
+        src, capped = picker_source(NBSRC, rank)
+        assert capped and 'again(gone - others - nothing)' in src
+        ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
+        exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
+        ns['local_csv'] = lambda path: index
+        assert ns['again']({'82000108', '8200010C', '82000104', '82000114', '82FFFFF0'}) == \
+            ['8200010C', '82000104', '82000114', '82FFFFF0', '82000108']   # 82FFFFF0: released by hand, no fleet record
+        # rows named in state/<agent>-first.txt go before every other row past the table (one claim, then the file goes)
+        src, capped = picker_source(NBSRC, rank, first=['82000108', '8200010C'])
+        assert capped and 'cpp_pick(todo + _FIRST + cpp_more(' in src and "_FIRST = ['82000108', '8200010C']" in src
+    # each row reads the guide at the commit the worktree is on (a full check moves it to the newest main), so a trick
+    # merged while the fleet runs reaches the next row without a restart; a file half-written by a checkout is never read
+    keep_wt, d = WT, tempfile.mkdtemp()
+    globals()['WT'] = d
+    try:
+        git('init', '-q')
+        for t in ('one', 'two'):
+            open(d + '/HOW-TO-MATCH.md', 'w', encoding='utf-8').write(t)
+            git('add', 'HOW-TO-MATCH.md')
+            git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', t)
+            open(d + '/HOW-TO-MATCH.md', 'w', encoding='utf-8').write('half-writ')
+            assert current_guide() == t
+    finally:
+        globals()['WT'] = keep_wt
+    # build checks several rows at once (each compile is its own process) and hands them back in the rows' order
+    live, peak, lk, steps = [0], [0], threading.Lock(), []
+    def slow_for(r):
+        def exact(text):
+            with lk:
+                live[0] += 1; peak[0] = max(peak[0], live[0])
+            time.sleep(0.05)
+            with lk:
+                live[0] -= 1
+            return True
+        return exact
+    keep_log = log
+    globals().update(log=lambda *a: None)
+    try:
+        rs = [dict(addr=x, src='volatile int x;' if x == 'B' else 'int x;') for x in 'ABCDEF']
+        out = verify_all(rs, slow_for, 4, steps.append)
+    finally:
+        globals().update(log=keep_log)
+    assert [r['addr'] for r, _ in out] == list('ABCDEF') and all(ok for _, ok in out) and peak[0] > 1
+    assert out[1][0]['src'] == 'int x;' and sorted(steps) == [1, 2, 3, 4, 5, 6]
+    # a claim holds about CLAIM_BYTES_PER_ROW bytes per row it may take, never fewer than `least` rows: bigger rows, smaller claims
+    if NBSRC:
+        src, capped = picker_source(NBSRC, {}, (48, 2))
+        ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
+        exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
+        ns['local_csv'] = lambda path: index   # sizes: 82000104 8, 82000108 40, 8200010C 4, 82000100 300 (over the cap)
+        assert ns['cpp_pick'](['8200010C', '82000104', '82000108'], {}, set(), [], 9) == ['8200010C', '82000104']   # 4+8+40 > 48
+        assert ns['cpp_pick'](['82000108', '8200010C'], {}, set(), [], 9) == ['82000108', '8200010C']   # 2 rows at least
+        assert ns['cpp_pick'](['8200010C', '82000104', '82000108'], {}, set(), [], 1) == ['8200010C']   # never over the count
+    assert claim_budget(types.SimpleNamespace(keys=['muse', 'muse2'], count=300, jobs=24)) == (300 * CLAIM_BYTES_PER_ROW, 48)   # one row a slot at least (no settings.json needed)
     selftest_claim_lock()
     selftest_r7()
     selftest_r8()
@@ -1222,7 +1560,7 @@ def selftest():
 
 
 def main():
-    global WT
+    global WT, HARNESS
     ap = argparse.ArgumentParser()
     ap.add_argument('--wt', default=config.WT); ap.add_argument('--fleet', action='append', default=[])
     ap.add_argument('--selftest', action='store_true'); ap.add_argument('--up', action='store_true')
@@ -1254,13 +1592,14 @@ def main():
     for i in harness.BACKENDS.values():   # a helper of one of these agents waits for its first miss
         if any(i.get('helps') == g.name for g in AGENTS):
             ACTIVITY[i['agent']] = ['waiting for a row %s misses' % i['helps'].capitalize(), time.time()]
-    guide = open(WT + '/HOW-TO-MATCH.md', encoding='utf-8').read()
+    current_guide()   # a worktree with no guide fails here, at start, not on every row
+    HARNESS = fleet_version()
     for ag in AGENTS:
         ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(WT + '/matches.csv').read().splitlines()[1:]}
         for k in ag.keys:
             os.makedirs('%s/%s/harness' % (T, k), exist_ok=True)
             for _ in range(ag.jobs):
-                threading.Thread(target=worker, args=(ag, k, guide), daemon=True).start()
+                threading.Thread(target=worker, args=(ag, k), daemon=True).start()
     threading.Thread(target=base, daemon=True).start()   # the first full check runs while the first batch does
     threading.Thread(target=keepup, daemon=True).start()
     log('fleet up: ' + ', '.join('%s on %d keys x %d, %d rows a claim' % (g.name, len(g.keys), g.jobs, g.count) for g in AGENTS))

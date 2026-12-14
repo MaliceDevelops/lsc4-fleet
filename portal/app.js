@@ -26,7 +26,7 @@ const LOGO = { Codex: 'openai.svg', Claude: 'claude-code.svg' };
 // an agent's provider logo when its preset has one (server sends it), else its initial
 const logo = (n, src) => (src = src || LOGO[n] || LOGO[String(n).split(' ')[0]]) ? `<span class="logo"><img src="${esc(src)}" alt=""></span>`
   : `<span class="logo letter">${esc(String(n || '?')[0].toUpperCase())}</span>`;
-const EVERY = { me: 300, agents: 5, fleet: 3, feed: 60, prs: 60, usage: 60, mycpp: 1800, near: 600 };
+const EVERY = { me: 300, agents: 5, fleet: 3, feed: 60, prs: 60, usage: 60, mycpp: 1800, near: 600, sizes: 300 };
 const REPO = { cpp: 'C++', rust: 'Rust' };
 
 // ---- wallpaper: images in portal/walls/, listed in walls/walls.json; add your own or empty the list ----
@@ -103,14 +103,36 @@ function drawAges(S) {
   });
 }
 
+function drawSizes(Z) {
+  $('#sizes-sec').hidden = !(Z && Z.length);
+  if (!Z || !Z.length) return;
+  const pc = (a, b) => b ? 100 * a / b : 0;
+  $('#sizes').innerHTML = `<table class="sizes"><thead><tr><th scope="col">Size</th><th scope="col" class="w">Matched</th>
+    <th scope="col">Done</th><th scope="col">Left</th><th scope="col">Total</th><th scope="col">Muse tried</th>
+    <th scope="col">Muse matched</th><th scope="col">Typical compiles</th><th scope="col">Typical time a row</th></tr></thead><tbody>` +
+    Z.map(r => {
+      const p = pc(r.matched, r.total), m = r.muse;
+      return `<tr${r.hi === 256 ? ' class="cap"' : ''}><th scope="row">${esc(r.label)}</th>
+        <td class="w" title="${kb(r.matched_bytes)} of ${kb(r.bytes)} of code matched"><div class="track slim"><div class="fill" style="width:${p}%"></div></div><span class="num small">${p.toFixed(1)}%</span></td>
+        <td class="num ok">${num(r.matched)}</td><td class="num">${num(r.total - r.matched)}</td><td class="num muted">${num(r.total)}</td>
+        ${m ? `<td class="num">${num(m.tried)}</td><td class="num">${Math.round(pc(m.exact, m.tried))}%</td><td class="num">${num(m.compiles)}</td>
+        <td class="num">${m.minutes == null ? '–' : m.minutes + ' min'}</td>` : '<td colspan="4" class="muted">not tried</td>'}</tr>`;
+    }).join('') + '</tbody></table>';
+}
+
 function drawTeam(F, mine) {
   if (!F) return;
   const T = F.team;
   $('#team-sub').textContent = `${num(T.functions)} functions · ${kb(T.bytes)} of game code · from the live page's feed, generated ${ago(F.generated_at)}`;
+  const bytes = `<dl class="kv team-bytes">
+      <dt>Whole game</dt><dd><b>${num(T.bytes)}</b> bytes <span class="muted">(${kb(T.bytes)})</span></dd>
+      <dt>Matched in C++, whole team</dt><dd><b>${num(T.cpp[3])}</b> bytes <span class="muted">(${T.cpp[2]}%)</span></dd>
+      <dt>Matched in C++, yours</dt><dd>${mine ? `<b>${num(mine.bytes)}</b> bytes <span class="muted">(${(100 * mine.bytes / T.bytes).toFixed(2)}%)</span>` : '…'}</dd>
+    </dl>`;
   const rows = [['Written in Rust', T.rust, 'rust'], ['Proven', T.proven, 'proven'], ['Matched in C++', T.cpp, 'cpp']].map(([name, v, k]) =>
     `<div class="bar-row ${k}"><div class="bar-top"><b>${name}</b><span class="num">${num(v[0])} fns · <b>${v[1]}%</b> of functions · <b>${v[2]}%</b> of code</span></div>
      <div class="track"><div class="fill" style="width:${v[1]}%"></div><div class="fill code" style="width:${v[2]}%" title="${v[2]}% of the code"></div></div></div>`);
-  $('#team-bars').innerHTML = rows.slice(0, 2).join('');   // the Rust rows, then the Rust bar by state, then C++
+  $('#team-bars').innerHTML = bytes + rows.slice(0, 2).join('');   // the bytes, the Rust rows, then the Rust bar by state, then C++
   $('#team-cpp').innerHTML = rows[2];
   $('#team-stack').innerHTML = T.groups.map((g, i) => `<i style="width:${100 * g[1] / T.functions}%;background:var(--g${i})" title="${esc(g[0])}: ${num(g[1])} functions, ${kb(g[2])}"></i>`).join('');
   $('#team-legend').innerHTML = T.groups.map((g, i) => `<span style="--c:var(--g${i})">${esc(g[0])} <b class="num">${num(g[1])}</b></span>`).join('');
@@ -201,6 +223,12 @@ const clock = (t0, t1) => {
   const d = Math.max(0, Math.floor((t1 || Date.now() / 1000) - t0)), p = n => String(n).padStart(2, '0');
   return `⏱ ${Math.floor(d / 3600)}:${p(Math.floor(d / 60) % 60)}:${p(d % 60)}`;
 };
+// settings stop_at: when the fleet stops starting rows (Muse: an hour before its free period ends)
+const stopText = s => {
+  const h = (s - Date.now() / 1000) / 3600;
+  return h <= 0 ? '<b class="bad">stopped: starts no more rows</b>'
+    : `starts no rows after <b>${new Date(s * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</b> (in ${h >= 1 ? Math.floor(h) + ' h' : Math.ceil(h * 60) + ' min'})`;
+};
 let FLEET = [];
 function drawFleet(F) {
   FLEET = F || [];
@@ -211,6 +239,7 @@ function drawFleet(F) {
     const n = k => t.cells.split(k).length - 1, done = n('e') + n('m');
     return `<div class="tl"><div class="row-h small"><span><b>${esc(t.agent[0].toUpperCase() + t.agent.slice(1))}</b> · batch <b>${t.batch}</b>${t.issue ? ' · #' + esc(t.issue) : ''} · ${t.pr ? 'in PR #' + esc(t.pr) : 'goes into the next PR'}${t.started ? ` · <span class="timer${t.ended ? ' done' : ''}" data-t0="${t.started}" data-t1="${t.ended || ''}" title="${t.ended ? 'first row started to last row finished' : 'time since its first row started'}">${clock(t.started, t.ended)}</span>` : ''}${t.activity ? ` · <span class="doing">${esc(t.activity)}</span>` : ''}</span>
       <span><b class="ok">${num(t.exact_bytes)}</b> / ${num(t.bytes)} bytes · <b>${done}</b> of <b>${t.cells.length}</b> rows · <span class="ok">${n('e')} exact</span> · <span class="bad">${n('m')} missed</span> · <span class="mid">${n('r')} running</span> · ${n('q')} waiting</span></div>
+      ${t.keys ? `<div class="small muted fleet-cfg">${t.keys} keys × ${t.jobs} jobs = <b>${num(t.keys * t.jobs)}</b> rows at once · claims of up to ${num(t.claim)} rows (fewer as rows get bigger, at least ${num(t.keys * t.jobs)}) · <b>${num(t.pace)}</b> rows an hour over the last 30 min (<span class="ok">${num(t.pace_exact)} exact</span>)${t.stop_at ? ' · ' + stopText(t.stop_at) : ''}</div>` : ''}
       <div class="strip">${[...t.cells].map((k, i) => `<i class="${k}" data-t="${ti}:${i}"></i>`).join('')}</div></div>`;
   }).join('');
 }
@@ -358,7 +387,7 @@ async function tick() {
     return;
   }
   if (S.me) $('#me-name').textContent = S.me;
-  const draw = [() => drawAges(S), () => drawTeam(S.feed, S.mycpp), () => drawFleet(S.fleet), () => { if (S.agents) $('#agents').innerHTML = S.agents.map(agentCard).join(''); },
+  const draw = [() => drawAges(S), () => drawTeam(S.feed, S.mycpp), () => drawSizes(S.sizes), () => drawFleet(S.fleet), () => { if (S.agents) $('#agents').innerHTML = S.agents.map(agentCard).join(''); },
     () => drawPRs(S.prs, S.feed?.gates), () => drawUsage(S.usage), () => drawActivity(S), () => drawNear(S.near), () => drawWarnings(S), () => checkAlerts(S)];
   for (const f of draw) try { f(); } catch (e) { console.error(e); }  // one broken panel never blanks the rest
 }
