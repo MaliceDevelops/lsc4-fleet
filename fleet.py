@@ -2,7 +2,8 @@
 every API key it has. When the queue is empty and half of all its slots (keys x jobs) are free, the
 batch's matches go up as one PR, its misses are released on the hand-out issue, and the next batch is claimed: one or
 two slow rows never hold the rest. Rows still running then are named in the PR; when they finish, matches are pushed to
-its branch (or carried into the next batch's PR if it has closed) and misses are released.
+its branch (or carried into the next batch's PR if it has closed) and misses are released. With the agent's `rolling`
+setting one batch goes on instead: free slots get new rows while slow ones run, and every 20 matches or so are a PR (advance).
 
   python -I fleet.py --up              start every enabled agent's fleet that is not running (settings.json)
   python -I fleet.py --stop [agent]     stop one fleet, or all of them
@@ -742,6 +743,11 @@ def gh_body(args, text):
 PR_BODY_MAX = 65536   # GitHub refuses a longer PR body ("Body is too long")
 
 
+def pr_title(ag, b):
+    return '%s: %s batch %d matches %d%s rows' % (b['issue'], ag.name.capitalize(), b['num'], len(b['pushed']),
+                                                  '' if b.get('rolling') else ' of %d' % len(b['rows']))
+
+
 def pr_body(ag, b):
     res = list(b['results'].values())
     ex = sorted((r for r in res if r['exact'] and r['addr'] in b['pushed']), key=lambda r: int(r['addr'], 16))
@@ -751,6 +757,10 @@ def pr_body(ag, b):
     out = ['Part of #%s: %s batch %d, %d rows of %d-%d bytes handed out by `nextbatch.py --cpp` ([claim](%s)), run on %s. '
            '%d match so far.' % (b['issue'], ag.name.capitalize(), b['num'], len(b['rows']), min(sizes), max(sizes), b['claim'],
                                  '%d API keys at once' % len(ag.keys) if len(ag.keys) > 1 else 'one API key', len(ex))]
+    if b.get('rolling'):
+        more = (b.get('claims') or [])[1:][-10:]
+        out[0] += ' It takes new rows as others finish%s, and goes for review at about %d matches.' % (
+            ' (later claims: %s)' % ', '.join('[%d](%s)' % x for x in enumerate(more, 1)) if more else '', PR_ROWS)
     if b.get('carried'):
         out.append('It also carries %d rows that matched after an earlier batch\'s PR had closed: %s.'
                    % (len(b['carried']), ' '.join('`%s`' % x for x in b['carried'])))
@@ -798,8 +808,10 @@ def pr_body(ag, b):
     out += ['', '**Called out:** %s. No inline asm.' % ('`volatile` or `#pragma` in %d: %s' % (len(called), ' '.join(
         '`%s`' % x for x in called)) if called else 'no `volatile` or `#pragma`')]
     if b['running'] or b['queue']:
-        out += ['', '**Still running** when this opened: %s. The ones that match are pushed to this branch; the rest '
-                'are released on #%s.' % (' '.join(sorted(list(b['running']) + b['queue'])), b['issue'])]
+        out += ['', ('**Still running**: %s. The ones that match are pushed to this branch, or go in the next batch\'s PR once '
+                     'this one is full; the rest are released on #%s.' if b.get('rolling') else
+                     '**Still running** when this opened: %s. The ones that match are pushed to this branch; the rest '
+                     'are released on #%s.') % (' '.join(sorted(list(b['running']) + b['queue'])), b['issue'])]
     if miss:
         out += ['', '**Misses:** %d, released on #%s with their best scores and the words that still differ%s.'
                 % (len(miss), b['issue'], ' ([release](%s))' % b['release_urls'][-1] if b.get('release_urls') else '')]
@@ -867,7 +879,7 @@ def open_pr(ag, b, ex):
         with LOCK:   # rows still running: a draft, which can't merge and leave them held in no open PR (settle marks it ready)
             b['draft'] = bool(b['running'] or b['queue'])
         url = gh_body(['pr', 'create', '-R', CPP, '--head', b['branch'], '--base', 'main', '--title',
-                       '%s: %s batch %d matches %d of %d rows' % (b['issue'], ag.name.capitalize(), b['num'], len(kept), len(b['rows'])),
+                       pr_title(ag, b),
                        *(['--draft'] if b['draft'] else [])], pr_body(ag, b))
     b['pr'] = int(url.rstrip('/').split('/')[-1])
     with LOCK:
@@ -895,6 +907,11 @@ def finalize(ag, b):
         res = list(b['results'].values())
         tail = len(b['running']) + len(b['queue'])
     ex = [r for r in res if r['exact']]
+    if b['pr'] and b.get('rolling'):   # its PR is open already: tick pushes what's left, hands the misses back and settles it
+        with LOCK:
+            b['final'] = True
+            save()
+        return
     if not ex and tail:
         return   # nothing to open a PR with yet, so the running rows can't be named in one: wait for them
     if ex and not b['pr'] and (n := open_prs()) >= MAX_PRS:   # nextbatch won't hand out more until these rows are in a PR
@@ -969,9 +986,13 @@ def settle(ag, b):
             [r for r in new if r['addr'] not in b['pushed']])
     if b.get('draft') and b['pr']:   # its last rows are done: the draft may merge now
         try:
+            if b.get('rolling'):   # its text still names rows that went on in the next PR
+                tell(ag, b)
             sh(['gh', 'pr', 'ready', str(b['pr']), '-R', CPP])
             b['draft'] = False
         except RuntimeError as e:   # closed or merged by hand meanwhile
+            if pr_state(b) == 'OPEN':   # no: GitHub didn't answer. Again in a minute, or it stays a draft for good
+                raise
             log('%s batch %d: #%d not marked ready: %s' % (ag.name, b['num'], b['pr'], str(e)[:150]))
     with LOCK:
         b['settled'] = True
@@ -980,7 +1001,7 @@ def settle(ag, b):
 
 
 def claim(ag):
-    doing(ag, 'claiming %d rows: nextbatch reads every open C++ issue (about a minute)' % ag.count)
+    doing(ag, 'claiming %d rows: nextbatch reads every open C++ issue (about a minute)' % claim_size(ag))
     try:
         claim_rows(ag)
     finally:
@@ -998,7 +1019,13 @@ CLAIM_BYTES_PER_ROW = 64   # a claim holds about this many bytes of code per row
 
 def claim_budget(ag):
     """(bytes of code a claim may hold, the fewest rows it takes): one row a slot, so every slot starts with one."""
+    if rolling(ag):   # only the free slots
+        return claim_size(ag) * CLAIM_BYTES_PER_ROW, claim_size(ag)
     return ag.count * CLAIM_BYTES_PER_ROW, sum(slots(ag, k) for k in ag.keys)
+
+
+def claim_size(ag):
+    return max(1, free_slots(ag)) if rolling(ag) else ag.count
 
 
 MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut
@@ -1083,7 +1110,7 @@ def claim_rows(ag):
         open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src)
         if not capped:
             log('%s claim error: the picker source changed, so this claim uses the repo order with no %d-byte cap' % (ag.name, MAX_BYTES))
-        p = subprocess.run([PY, '-I', RN + '/' + tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,   # (from this app's folder)
+        p = subprocess.run([PY, '-I', RN + '/' + tool, '--cpp', '--count', str(claim_size(ag)), '--agent', ag.name,   # (from this app's folder)
                             '--model=' + ag.model], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS,
                            env=config.tool_env())   # (it runs gh and git by name: PATH holds only theirs and Windows' folders)
     out = p.stdout + p.stderr
@@ -1104,6 +1131,113 @@ def claim_rows(ag):
         os.remove(wish)
         log('%s: %d of the %d rows in %s went first in this claim (the rest were taken or matched meanwhile); file removed'
             % (ag.name, len(set(first) & set(m.group(1).split())), len(first), os.path.basename(wish)))
+
+
+PR_ROWS = 20     # rolling claims: this many matches in a PR send it for review
+SWEEP = 10       # finished rows that are pushed or released together, so the hand-out issue doesn't get a comment a row
+SWEEP_SECS = 900   # but none waits longer than this
+
+
+def rolling(ag):
+    """The agent's `rolling` setting: one batch that takes new rows as slots free up (advance), not a claim at a time."""
+    return bool(harness.BACKENDS.get(ag.keys[0], {}).get('rolling'))
+
+
+def free_slots(ag):
+    return sum(max(0, slots(ag, k) - ag.busy[k]) for k in ag.keys)
+
+
+def refill(ag):
+    """How many slots are free before a rolling batch claims rows for them: 20, a sixth of a big fleet, half of a small one."""
+    n = sum(slots(ag, k) for k in ag.keys)
+    return max(1, min(n // 2, max(20, n // 6)))
+
+
+def may_claim(ag):
+    return not os.path.exists(STOP) and time.time() >= ag.wait_until and not past_stop(ag)
+
+
+def pr_state(b):
+    return sh(['gh', 'pr', 'view', str(b['pr']), '-R', CPP, '--json', 'state', '-q', '.state']).strip()
+
+
+def tell(ag, b):
+    """The PR's text names the rows that run now, and no row that was handed back: nextbatch takes a row named in an open
+    PR as held by it. Only when that changed."""
+    with LOCK:
+        now = [sorted(list(b['running']) + b['queue']), len(b['pushed'])]
+    if b.get('told') != now:
+        gh_body(['pr', 'edit', str(b['pr']), '-R', CPP, '--title', pr_title(ag, b)], pr_body(ag, b))
+        b['told'] = now
+
+
+def split(ag, b, new=()):
+    """What a rolling batch finished leaves it as a batch of its own, whose PR tick then settles and marks ready. The rows
+    still running go on under a new number: with new, matches not in the old PR yet, in a draft PR that is opened first,
+    so each running row is named in an open PR throughout. b stays the same dict: its workers hold it."""
+    with LOCK:
+        mine = {r['addr'] for r in new} | set(b['running']) | set(b['queue'])
+        nxt = dict(b, num=max(x['num'] for x in ag.batches) + 1, rows=[r for r in b['rows'] if r[1] in mine],
+                   results={r['addr']: r for r in new}, pushed=[], released=[], release_urls=[], pr=None, branch=None,
+                   tip=None, base=None, carried=[], told=None, draft=False)   # (running and queue are b's own: they go on meanwhile)
+    if new and (got := open_pr(ag, nxt, new)) is not True:
+        return got
+    with LOCK:
+        gone = set(b['pushed']) | set(b['released'])
+        done = dict(b, rows=[r for r in b['rows'] if r[1] in gone], results={a: r for a, r in b['results'].items() if a in gone},
+                    running={}, queue=[], final=True, settled=not new)   # (without new its PR was closed or merged by hand)
+        b.update({k: nxt[k] for k in ('num', 'pushed', 'released', 'release_urls', 'pr', 'branch', 'tip', 'base', 'carried', 'told', 'draft')},
+                 check=nxt.get('check'), rows=[r for r in b['rows'] if r[1] not in gone],
+                 results={a: r for a, r in b['results'].items() if a not in gone})
+        ag.batches.insert(next(i for i, x in enumerate(ag.batches) if x is b), done)
+        save()
+    log('%s batch %d: %d rows still running go on as batch %d%s' % (
+        ag.name, done['num'], len(mine) - len(new), b['num'], '' if new else ': #%s is no longer open' % done['pr']))
+    return True
+
+
+def advance(ag, b):
+    """A rolling batch, once a minute. Finished rows leave it a few at a time: matches go in its draft PR, misses back on
+    the issue. Free slots then get a new claim while slow rows go on, named in the draft (nextbatch refuses a claim over
+    rows held in no open PR). At PR_ROWS matches the PR is sent for review and the rows still running move to a new one,
+    unless that would use the last PR you may have open: then it just grows, since no more could be claimed."""
+    b['rolling'] = True
+    with LOCK:
+        idle, missed = not (b['running'] or b['queue']), [r for r in b['results'].values() if not r['exact'] and r['addr'] not in b['released']]
+        new, room = late(b), not b['queue'] and free_slots(ag) >= refill(ag)
+    if idle:   # nothing more came in: its PR closes it
+        return finalize(ag, b)
+    room = room and bool(b['pr'] or new) and may_claim(ag)
+    if not (room or len(missed) + len(new) >= SWEEP or (missed or new) and time.time() - b.setdefault('swept', time.time()) >= SWEEP_SECS):
+        return
+    b['swept'] = time.time()
+    release(ag, b, missed)
+    if b['pr'] and pr_state(b) != 'OPEN':
+        split(ag, b)
+    for r in new:
+        r['issue'] = b['issue']
+    if new:
+        full = False
+        if not b['pr']:
+            if (n := open_prs()) >= MAX_PRS:
+                return pr_wait(ag, b, n)
+            doing(ag, 'batch %d: opening its draft PR (%d matches, the other rows go on)' % (b['num'], len(new)))
+            full = open_pr(ag, b, new) == 'full'
+        elif len(b['pushed']) >= PR_ROWS and open_prs() < max(1, MAX_PRS - 1):
+            doing(ag, 'batch %d: #%d is full; opening the next draft PR' % (b['num'], b['pr']))
+            full = split(ag, b, new) == 'full'
+        elif push_late(ag, b) != 'OPEN':
+            return   # closed this minute: the next look moves its rows on
+        if full:   # the other fleet opened one meanwhile
+            return pr_wait(ag, b, MAX_PRS)
+        doing(ag, None)
+        release(ag, b, [r for r in new if r['addr'] not in b['pushed'] and r['addr'] in b['results']])   # left out of the PR (build says why)
+    if b['pr']:
+        tell(ag, b)
+        if room:
+            claim(ag)
+    with LOCK:
+        save()
 
 
 def drop_tail(ag, addrs):
@@ -1165,8 +1299,22 @@ def new_batch(ag, issue, addrs, url):
                    '.[] | select(.user.login=="%s" and (.body|startswith("claim: %s/%s "))) | .html_url' % (me, me, ag.name)]).split()
         url = urls[-1] if urls else 'https://github.com/%s/issues/%s' % (CPP, issue)
     ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(WT + '/matches.csv').read().splitlines()[1:]}
+    cur = ag.cur()   # only a rolling batch claims while it runs
+    if cur and cur['issue'] == issue:
+        with LOCK:   # (a row it gave up on and got again starts afresh)
+            cur['rows'] = [r for r in cur['rows'] if r[1] not in addrs] + [['-', a, fn[a], ''] for a in addrs]
+            cur['results'] = {a: r for a, r in cur['results'].items() if a not in addrs}
+            cur['released'] = [a for a in cur['released'] if a not in addrs]
+            cur['claims'] = (cur.get('claims') or [cur['claim']]) + [url]
+            cur['queue'] += addrs
+            save()
+            LOCK.notify_all()
+        return log('%s batch %d: claimed %d more rows of %d-%d bytes on #%s' % (ag.name, cur['num'], len(addrs), min(fn[a] for a in addrs),
+                                                                                max(fn[a] for a in addrs), issue))
     num = max([b['num'] for b in ag.batches] + [0]) + 1
     with LOCK:
+        if cur:   # its rows are on another hand-out issue: they end there, named in its PR
+            cur['final'] = True
         ag.batches.append(dict(num=num, issue=issue, claim=url, rows=[['-', a, fn[a], ''] for a in addrs],
                                queue=list(addrs), running={}, results={}, final=False, settled=False, pr=None,
                                branch=None, tip=None, base=None, pushed=[], released=[]))
@@ -1196,7 +1344,9 @@ def tick(ag):
     with LOCK:
         # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
         ready = b and not b['queue'] and 2 * sum(max(0, slots(ag, k) - ag.busy[k]) for k in ag.keys) >= sum(slots(ag, k) for k in ag.keys)
-    if ready:
+    if b and rolling(ag):
+        advance(ag, b)
+    elif ready:
         finalize(ag, b)
     for x in ag.batches:   # a tail row that missed is released now: an unreleased miss makes nextbatch refuse the next claim
         if x['final'] and not x['settled']:
@@ -1207,7 +1357,7 @@ def tick(ag):
     for x in ag.batches:
         if x['final'] and not x['settled'] and set(x['running']) <= set(x['released']) and not x['queue']:
             settle(ag, x)   # a row still running that was already handed back is not ours: its batch need not wait for it
-    if not ag.cur() and not os.path.exists(STOP) and time.time() >= ag.wait_until and not past_stop(ag):
+    if not ag.cur() and may_claim(ag) and (not rolling(ag) or free_slots(ag) >= refill(ag)):
         claim(ag)
 
 

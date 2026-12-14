@@ -5,6 +5,8 @@ something else.
 
 - Each agent claims a batch of rows with the Rust repo's `tools/nextbatch.py --cpp` and works through it.
 - Each batch becomes one PR, with one commit per matched row.
+- With **Rolling claims** on (an agent's More options), free slots get new functions while slow ones keep running: see
+  [docs/ROLLING.md](docs/ROLLING.md).
 - Misses are released with the `gave up:` line JOIN.md asks for.
 - A page on your PC shows each agent, a timeline of every batch, and your PRs.
 

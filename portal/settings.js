@@ -41,6 +41,8 @@ function agentForm(a, i) {
     a.connect === 'litellm' ? field(a, 'base_url', 'API address', 'empty unless the provider needs one') : '',
     field(a, 'model', 'Model in your Agent line', 'empty: the model id'),
     `<label class="f"><span>Search loop</span><select data-k="loop">${[['', 'One file per reply'], ['search', 'Several variants per reply']].map(([k, v]) => `<option value="${k}" ${(a.loop || '') === k ? 'selected' : ''}>${v}</option>`).join('')}</select><small>several variants: more compiles per reply, best with the Docker sandbox's open containers</small></label>`,
+    field(a, 'runs', 'Tries per function', 'compiles of the model\'s code, with several variants per reply. Empty: 20, 24 or 30 by size. More tries hold a hard function\'s slot longer', 'type="number" min="1" max="1000"'),
+    `<label class="f"><span>Rolling claims</span><input type="checkbox" class="switch" data-k="rolling" ${a.rolling === true ? 'checked' : ''}><small>free slots get new functions while slow ones keep running: small claims, and a PR for about every 20 matches. Off: one claim and one PR per batch</small></label>`,
     cli ? '' : `<label class="f"><span>Reasoning effort</span><select data-k="effort">${['', 'low', 'medium', 'high', 'max'].map(k => `<option value="${k}" ${(a.effort || '') === k ? 'selected' : ''}>${k || 'not sent'}</option>`).join('')}</select><small>the several-variants loop asks for max on near misses and low after an unusable reply</small></label>`,
     cli ? '' : `<label class="f"><span>Stream replies</span><input type="checkbox" class="switch" data-k="stream" ${a.stream === true ? 'checked' : ''}><small>for a provider that drops long requests</small></label>`,
     p.usage_url ? field(a, 'usd_per_hour', 'Spending limit, dollars an hour', 'of the whole account, whoever uses it. 0: no limit', 'type="number" min="0" step="any"') : '',
@@ -59,7 +61,7 @@ function agentForm(a, i) {
       ${field(a, 'api_model', 'Model id', cli ? 'empty: the CLI\'s default' : 'exactly as the provider names it')}
       ${!cli && a.adaptive === true ? '' : field(a, 'jobs', 'Functions at the same time', '', 'type="number" min="1" max="16"')}
       ${cli ? '' : `<label class="f"><span>As many as the provider keeps up with</span><input type="checkbox" class="switch" data-k="adaptive" ${a.adaptive === true ? 'checked' : ''}><small>${a.adaptive === true ? 'on: functions at the same time rise while more of them bring more output, and drop when the provider refuses' : 'sets the functions at the same time by itself, from the replies that come back'}</small></label>`}
-      ${field(a, 'batch', 'Functions per batch (one PR)', '', 'type="number" min="1" max="200"')}
+      ${field(a, 'batch', 'Functions per batch (one PR)', a.rolling === true ? 'not used: rolling claims are on (More options)' : '', 'type="number" min="1" max="200"')}
     </div>
     <details class="more"><summary>More options</summary><div class="fields">${more}</div></details>
     <div class="row">${nokey ? `<span class="small muted">${a.connect === 'opencode-cli' ? 'No key: OpenCode\'s free models, through the OpenCode app on this PC. Its daily free limit applies. Its agent can\'t run commands, edit files, fetch web pages or read your files here, and none of your own OpenCode settings, plugins or MCP servers load.' : cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`

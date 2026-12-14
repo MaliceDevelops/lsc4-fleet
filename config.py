@@ -258,6 +258,7 @@ def workers(s=None):
             d = dict(agent=a['name'], model=model, connect=a['connect'], api_model=a.get('api_model', ''), port=None,
                      key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), loop=a.get('loop', ''),
                      runs=int(a.get('runs') or 0), local_tries=int(a.get('local_tries', 40)),
+                     rolling=a.get('rolling') is True,   # fleet.advance
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
                      # (asked with the key, so only while the calls go to the preset's own address)

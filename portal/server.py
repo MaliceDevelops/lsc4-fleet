@@ -915,11 +915,13 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'rolling', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
                 b.pop('adaptive', None)   # `jobs` rows at once
+            if b.get('rolling') is not True:
+                b.pop('rolling', None)   # one claim and one PR per batch
             if b.get('stream') is not True:
                 b.pop('stream', None)
             if b.get('effort') not in ('low', 'medium', 'high', 'max'):
@@ -935,14 +937,16 @@ def save_settings(new):
                 raise ValueError('agent %s: "helps" takes another agent\'s name, or nothing' % name)
             if not b['helps']:
                 del b['helps']
-            for k in ('jobs', 'batch', 'max_tokens'):
+            for k in ('jobs', 'batch', 'max_tokens', 'runs'):
                 if str(b.get(k, '')).strip():
                     b[k] = int(b[k])
                 else:
                     b.pop(k, None)   # an empty box means the default
+            if not 0 <= b.get('runs', 0) <= 1000:
+                raise ValueError('agent %s: tries per function takes a number up to 1000, or nothing' % name)
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
-            for k in ('stop_at', 'runs', 'local_tries'):   # set by hand (fleet.py past_stop, search.py), not on the page: keep them
-                if k in old.get(name, {}):
+            for k in ('stop_at', 'runs', 'local_tries'):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs`: keep them
+                if k in old.get(name, {}) and not (k == 'runs' and k in a):
                     b[k] = old[name][k]
             agents.append(b)
         s['agents'] = agents
@@ -1434,6 +1438,15 @@ def selftest():
         for on, connect, want in ((True, 'direct', True), ('yes', 'direct', None), (True, 'claude-cli', None)):
             save_settings({'agents': [{'name': 'muse', 'connect': connect, 'jobs': 4, 'adaptive': on}]})
             assert config.load()['agents'][0].get('adaptive') is want, (on, connect)
+        for sent, runs in (({'runs': '200', 'rolling': True}, 200), ({}, 200), ({'runs': ''}, None)):   # (a page from before `runs` keeps it)
+            save_settings({'agents': [dict({'name': 'muse', 'connect': 'direct', 'jobs': 4}, **sent)]})
+            a = config.load()['agents'][0]
+            assert (a.get('runs'), a.get('rolling')) == (runs, sent.get('rolling')), sent
+        try:
+            save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'runs': '9999'}]})
+            assert False, 'too many tries'
+        except ValueError:
+            pass
         save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}]})
         assert config.load()['agents'][0]['stop_at'] == 123   # the page never sends it; saving keeps it
         assert st['report_to_map'] is True   # a new install starts with it on

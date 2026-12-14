@@ -1,0 +1,297 @@
+"""Rolling claims (fleet.advance) against a pretend GitHub that keeps nextbatch's rules.   python -I test_rolling.py"""
+import contextlib, json, os, random, re, sys, tempfile, types, unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fleet, harness
+
+
+class World:
+    """PRs, claims and releases as GitHub has them. A claim is refused as nextbatch.py does (cpp_holding, MAX_OPEN_PRS)."""
+    def __init__(w, test, keys=2, jobs=16, p_exact=.4, seed=1, others=0):
+        w.t, w.rng, w.p = test, random.Random(seed), p_exact
+        w.prs, w.held, w.next, w.released, w.refused = {}, set(), 0x82000000, [], []
+        w.others, w.comments, w.fail, w.peak = others, [], set(), 0   # others: ready PRs of another fleet of yours
+        w.ag = types.SimpleNamespace(name='muse', keys=['muse', 'muse2'][:keys], count=200, jobs=jobs, model='m', line='u/muse (m)',
+                                     busy={k: 0 for k in ['muse', 'muse2'][:keys]}, batches=[], wait_until=0, matched={},
+                                     by=lambda k: k)
+        w.ag.cur = lambda: next((b for b in w.ag.batches if not b['final']), None)
+
+    def counted(w):
+        d = [p['draft'] for p in w.prs.values() if p['state'] == 'OPEN']
+        return d.count(False) + max(0, d.count(True) - 1) + w.others
+
+    def named(w):
+        return '\n'.join(p['title'] + p['body'] for p in w.prs.values() if p['state'] == 'OPEN') + ' '.join(
+            a for p in w.prs.values() if p['state'] == 'OPEN' for a in p['rows'])
+
+    # ---- what fleet.py calls -------------------------------------------------------------------------------------
+    def sh(w, cmd, **k):
+        what = ' '.join(cmd[1:3])
+        if what in w.fail:
+            w.fail.discard(what)
+            raise RuntimeError('HTTP 502')
+        if what == 'pr view':
+            return w.prs[int(cmd[3])]['state'] + '\n'
+        if what == 'pr ready':
+            p = w.prs[int(cmd[3])]
+            w.t.assertFalse([a for a in w.running() if a in p['body']], 'a PR out for review names running rows')
+            p['draft'] = False
+            return ''
+        raise AssertionError(cmd)
+
+    def gh_body(w, args, text):
+        what = ' '.join(args[:2])
+        if what in w.fail:
+            w.fail.discard(what)
+            raise RuntimeError('HTTP 502')
+        if what == 'pr create':
+            n = 900 + len(w.prs)
+            w.prs[n] = dict(state='OPEN', draft='--draft' in args, body=text, rows=[], title=args[args.index('--title') + 1])
+            w.t.assertLessEqual(w.counted(), fleet.MAX_PRS)
+            return 'https://x/pull/%d' % n
+        if what == 'pr edit':
+            w.prs[int(args[2])].update(body=text, title=args[args.index('--title') + 1] if '--title' in args else w.prs[int(args[2])]['title'])
+        elif text.startswith('release'):
+            for a in re.findall(r'\b82[0-9A-F]{6}\b', text.splitlines()[0]):
+                w.t.assertIn(a, w.held, 'released twice, or never held')
+                w.held.discard(a)
+                w.released.append(a)
+        w.comments.append(text)
+        return 'https://x/c'
+
+    def build(w, ag, parent, rows):
+        return 'tip', list(rows)
+
+    def claim_rows(w, ag):
+        own = w.named()
+        loose = [a for a in w.held if a not in own]
+        if loose or w.counted() >= fleet.MAX_PRS:
+            w.refused.append(loose)
+            ag.wait_until = fleet.time.time() + 600
+            return
+        n = fleet.claim_budget(ag)[1]
+        rows = ['%08X' % (w.next + 16 * i) for i in range(n)]
+        w.next += 16 * n
+        w.held |= set(rows)
+        fleet.new_batch(ag, '100', rows, 'https://x/claim%d' % w.next)
+
+    # ---- the workers ---------------------------------------------------------------------------------------------
+    def running(w):
+        return {a for b in w.ag.batches for a in b['running']}
+
+    def work(w, share=.1):
+        """Some running rows end, then every free slot takes a queued one: as fleet.worker does."""
+        for b in w.ag.batches:
+            for a, k in list(b['running'].items()):
+                if w.rng.random() < (share if int(a, 16) % 7 or share == 1 else share / 20):   # one in seven is slow
+                    row = next(r for r in b['rows'] if r[1] == a)
+                    ok = w.rng.random() < w.p
+                    del b['running'][a]
+                    w.ag.busy[k] -= 1
+                    b['results'][a] = dict(addr=a, exact=ok, score='9/9' if ok else '3/9', runs=5, tokens=[1, 1], key=k, size=row[2],
+                                           src='int f();', diff=[], sym='f', flags='/O2', loop='search')
+        for k in w.ag.keys:
+            while w.ag.busy[k] < w.ag.jobs and (b := next((b for b in w.ag.batches if b['queue']), None)):
+                b['running'][b['queue'].pop(0)] = k
+                w.ag.busy[k] += 1
+
+
+class Rolling(unittest.TestCase):
+    def setUp(t):
+        t.d = tempfile.mkdtemp()
+        t.keep = {k: getattr(fleet, k) for k in ('sh', 'gh_body', 'build', 'claim_rows', 'base', 'git', 'save', 'log', 'doing', 'WT', 'RN', 'T',
+                                                 'STOP', 'MAX_PRS', 'open_prs', 'flock', 'past_stop', 'time')}
+        t.backends, t.me = dict(harness.BACKENDS), list(fleet.config.ME)
+        fleet.config.ME[:] = ['tester']
+        harness.BACKENDS.clear()
+        harness.BACKENDS.update({k: dict(agent='muse', model='m', rolling=True, loop='search', runs=200) for k in ('muse', 'muse2')})
+        t.now = [1e9]
+        os.makedirs(t.d + '/rust/docs/function-index')
+        for f, text in (('/rust/docs/function-index/functions.csv', 'address,size\n'), ('/matches.csv', 'address,symbol,flags\n')):
+            with open(t.d + f, 'w') as h:
+                h.write(text)
+
+    def tearDown(t):
+        for k, v in t.keep.items():
+            setattr(fleet, k, v)
+        harness.BACKENDS.clear(); harness.BACKENDS.update(t.backends)
+        fleet.config.ME[:] = t.me
+
+    def world(t, **k):
+        w = World(t, **k)
+        fleet.CHECKED['b' * 40] = (5, 5)
+
+        for name, v in dict(sh=w.sh, gh_body=w.gh_body, build=w.build, claim_rows=w.claim_rows, base=lambda: 'b' * 40, save=lambda: None,
+                            git=lambda *a, **k: '', log=lambda *a: None, doing=lambda *a: None, WT=t.d, RN=t.d, T=t.d, STOP=t.d + '/stop',
+                            MAX_PRS=3, open_prs=w.counted, flock=lambda *a: contextlib.nullcontext(), past_stop=lambda ag: False,
+                            time=types.SimpleNamespace(time=lambda: t.now[0], strftime=lambda *a: '', localtime=lambda *a: None)).items():
+            setattr(fleet, name, v)
+        return w
+
+    def run_minutes(t, w, n, share=.1, merge=0, each=None):
+        used = []
+        for i in range(n):
+            t.now[0] += 60
+            if each:
+                each(i)
+            try:
+                fleet.tick(w.ag)
+            except RuntimeError:   # supervise logs it and looks again a minute later
+                pass
+            w.work(share)
+            used.append(sum(w.ag.busy.values()))
+            if merge and i % merge == 0:
+                for p in w.prs.values():   # the team merges what is out for review
+                    if p['state'] == 'OPEN' and not p['draft']:
+                        p['state'] = 'MERGED'
+                        w.held -= set(w.rows_of(p))
+                        break
+            t.check(w)
+        return used
+
+    def check(t, w):
+        live = [b for b in w.ag.batches if not b['final']]
+        t.assertLessEqual(len(live), 1)
+        where = [a for b in w.ag.batches for a in b['pushed']]
+        t.assertEqual(len(where), len(set(where)), 'a match is in two PRs')
+        t.assertFalse(set(where) & set(w.released))
+        for b in w.ag.batches:
+            t.assertEqual(len({r[1] for r in b['rows']}), len(b['rows']))
+            t.assertLessEqual(set(b['running']) | set(b['queue']) | set(b['results']), {r[1] for r in b['rows']})
+
+    def finish(t, w):
+        """fleet.stop: nothing new, and every row ends in a PR out for review or back on the issue."""
+        open(t.d + '/stop', 'w').close()
+        for _ in range(60):
+            t.run_minutes(w, 1, share=1)
+            for p in w.prs.values():
+                if p['state'] == 'OPEN' and not p['draft']:
+                    p['state'] = 'MERGED'
+            if not w.ag.cur() and all(b['settled'] for b in w.ag.batches):
+                break
+        os.remove(t.d + '/stop')
+        t.assertIsNone(w.ag.cur() and w.ag.cur()['num'])
+        t.assertTrue(all(b['settled'] for b in w.ag.batches))
+        t.assertFalse([p for p in w.prs.values() if p['draft'] and p['state'] == 'OPEN'], 'a draft is left behind')
+        total = (w.next - 0x82000000) // 16
+        t.assertEqual(len(w.released) + sum(len(b['pushed']) for b in w.ag.batches), total, 'a row is in neither a PR nor a release')
+
+    def rows(t, w):
+        def rows_of(p):
+            n = next(k for k, v in w.prs.items() if v is p)
+            return [a for b in w.ag.batches if b['pr'] == n for a in b['pushed']]
+        w.rows_of = rows_of
+        return w
+
+    def test_keeps_slots_full(t):
+        w = t.rows(t.world(jobs=64))
+        used = t.run_minutes(w, 400, merge=5)
+        t.assertEqual(w.refused, [])
+        t.assertGreater(sum(used[20:]) / len(used[20:]), 128 * .85)
+        sizes = [len(b['pushed']) for b in w.ag.batches if b['settled']]
+        t.assertGreater(len(sizes), 5)
+        t.assertTrue(all(20 <= n <= 60 for n in sizes), sizes)
+        t.assertLessEqual(len(w.held), 128 + 2 * 60)   # what runs, and what waits for the team to merge
+        t.finish(w)
+
+    def test_small_agent(t):
+        w = t.rows(t.world(keys=1, jobs=12))
+        t.assertEqual((fleet.refill(w.ag), fleet.claim_budget(w.ag)), (6, (12 * 64, 12)))
+        t.run_minutes(w, 300, merge=5)
+        t.assertEqual(w.refused, [])
+        claims = sum(len(b.get('claims') or [1]) for b in w.ag.batches if not b['final'])
+        t.assertGreater(claims, 1)
+        t.finish(w)
+
+    def test_no_reviews(t):
+        """Nobody merges: the last PR you may have open stays a draft that grows, so claims go on."""
+        w = t.rows(t.world())
+        used = t.run_minutes(w, 400)
+        t.assertEqual((w.refused, w.counted()), ([], 2))
+        t.assertGreater(sum(used[-50:]) / 50, 32 * .5)
+        t.assertGreater(max(len(b['pushed']) for b in w.ag.batches), 60)
+        t.finish(w)
+
+    def test_pr_limit(t):
+        """Other fleets' PRs fill the limit before the first match: nothing is opened over it, and it goes on once one merges."""
+        w = t.rows(t.world())
+        t.run_minutes(w, 1, share=0)
+        w.others = 3
+        t.run_minutes(w, 30)
+        t.assertEqual((w.prs, (w.next - 0x82000000) // 16), ({}, 32))
+        w.others = 0
+        t.run_minutes(w, 60)
+        t.assertTrue(w.prs and (w.next - 0x82000000) // 16 > 32)
+        t.finish(w)
+
+    def test_closed_by_hand(t):
+        w = t.rows(t.world())
+        t.run_minutes(w, 30)
+        b = w.ag.cur()
+        n, run = b['pr'], set(b['running'])
+        w.prs[n]['state'] = 'CLOSED'
+        w.held -= set(b['pushed'])   # (its matches are the team's to judge)
+        t.run_minutes(w, 60)
+        t.assertNotEqual(b['pr'], n)
+        t.assertIs(w.ag.cur(), b)   # the workers hold this dict
+        t.assertTrue(run)
+        t.finish(w)
+
+    def test_github_hiccups(t):
+        """Any call fails now and then: nothing is lost, doubled or left a draft."""
+        for seed in range(6):
+            w = t.rows(t.world(seed=seed))
+            rng = random.Random(seed)
+
+            def each(i):
+                if rng.random() < .3:
+                    w.fail = {rng.choice(['pr view', 'pr ready', 'pr edit', 'pr create', 'issue comment'])}
+            t.run_minutes(w, 250, merge=5, each=each)
+            w.fail = set()
+            t.finish(w)
+
+    def test_restart(t):
+        w = t.rows(t.world())
+        t.run_minutes(w, 60, merge=5)
+        w.ag.batches = json.loads(json.dumps(w.ag.batches))   # as saved and read again (fleet.load)
+        for b in w.ag.batches:
+            b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results'] and x not in b['released']]
+            b['running'] = {}
+        w.ag.busy = {k: 0 for k in w.ag.keys}
+        t.run_minutes(w, 60, merge=5)
+        t.assertEqual(w.refused, [])
+        t.finish(w)
+
+    def test_switched_on_and_off(t):
+        """The setting changes between two starts: the batch in hand goes on under the other rules."""
+        for on in (False, True):
+            w = t.rows(t.world())
+            for i in harness.BACKENDS.values():
+                i['rolling'] = on
+            t.run_minutes(w, 25, merge=5)
+            for i in harness.BACKENDS.values():
+                i['rolling'] = not on
+            t.run_minutes(w, 60, merge=5)
+            t.finish(w)
+
+    def test_rows_are_named(t):
+        """Each row in hand is in an open PR's text whenever a claim is made, and a row handed back is in none."""
+        w = t.rows(t.world())
+        real = w.claim_rows
+
+        def claim(ag):
+            b = ag.cur()
+            if b:
+                text = w.prs[b['pr']]['body']
+                t.assertFalse([a for a in b['running'] if a not in text])
+                t.assertFalse([a for a in b['released'] if a in text])
+                t.assertIn('goes for review at about 20 matches', text)
+            real(ag)
+        fleet.claim_rows = claim
+        t.run_minutes(w, 200, merge=5)
+        t.assertTrue(any('later claims: [1](' in p['body'] for p in w.prs.values()))
+        t.assertTrue(all(re.search(r'matches \d+ rows$', p['title']) for p in w.prs.values()))
+        t.finish(w)
+
+
+if __name__ == '__main__':
+    unittest.main(warnings='ignore')   # (fleet.py leaves closing its read files to Python)

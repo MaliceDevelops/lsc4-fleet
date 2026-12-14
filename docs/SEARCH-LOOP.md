@@ -27,7 +27,9 @@ decides what is EXACT.
 A variant is a text edit of the reply's own file. One that doesn't apply, or that brings in something the rules ban, is
 reported back and not compiled.
 
-## Settings (by hand, in the agent's entry)
+## Settings
+
+`loop` and `runs` (**Tries per function**) are under the agent's More options; `local_tries` is set by hand in its entry.
 
 | Setting | Default | |
 |---|---|---|
