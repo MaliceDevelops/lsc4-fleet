@@ -806,7 +806,19 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps') if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'stream', 'effort', 'usd_per_hour') if k in a}
+            if b.get('loop') != 'search':
+                b.pop('loop', None)   # harness.py's own loop
+            if b.get('stream') is not True:
+                b.pop('stream', None)
+            if b.get('effort') not in ('low', 'medium', 'high', 'max'):
+                b.pop('effort', None)   # not sent
+            if str(b.get('usd_per_hour', '')).strip():
+                b['usd_per_hour'] = float(b['usd_per_hour'])
+                if not 0 <= b['usd_per_hour'] < 1e6:
+                    raise ValueError('agent %s: dollars an hour takes a number, 0 for no limit' % name)
+            else:
+                b.pop('usd_per_hour', None)
             b['helps'] = str(b.get('helps') or '').strip().lower()
             if b['helps'] and (b['helps'] == name or not NAME.match(b['helps'])):
                 raise ValueError('agent %s: "helps" takes another agent\'s name, or nothing' % name)
@@ -818,8 +830,9 @@ def save_settings(new):
                 else:
                     b.pop(k, None)   # an empty box means the default
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
-            if old.get(name, {}).get('stop_at'):   # set by hand (fleet.py past_stop), not on the page: keep it
-                b['stop_at'] = old[name]['stop_at']
+            for k in ('stop_at', 'runs', 'local_tries'):   # set by hand (fleet.py past_stop, search.py), not on the page: keep them
+                if k in old.get(name, {}):
+                    b[k] = old[name][k]
             agents.append(b)
         s['agents'] = agents
     config.save(s)

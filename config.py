@@ -29,6 +29,10 @@ DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'Sup
 PRESETS = {
     'muse': dict(label='Meta Muse', connect='direct', base_url='https://api.meta.ai/v1', api_model='muse-ember-1.1', logo='meta.svg'),
     'deepseek': dict(label='DeepSeek', connect='direct', base_url='https://api.deepseek.com/v1', api_model='deepseek-chat'),
+    # Mikus's proxy, for who has an invite code from him: docs/MIKUS-PROXY.md. defaults: the new agent's other settings.
+    'mikus': dict(label='Mikus proxy (DeepSeek V4.1 Flash)', connect='direct', base_url='https://llm.cappu.ch/v1',
+                  api_model='deepseek-v4-1-flash-1017', usage_url='https://llm.cappu.ch/api/usage',
+                  defaults=dict(loop='search', jobs=10, batch=60, max_tokens=48000, stream=True, effort='high', usd_per_hour=13)),
     'openai': dict(label='OpenAI API', connect='direct', base_url='https://api.openai.com/v1', api_model='', logo='openai.svg'),
     'gemini': dict(label='Google Gemini', connect='direct', base_url='https://generativelanguage.googleapis.com/v1beta/openai', api_model=''),
     'openrouter': dict(label='OpenRouter', connect='direct', base_url='https://openrouter.ai/api/v1', api_model=''),
@@ -156,7 +160,10 @@ def workers(s=None):
             w = a['name'] + (str(i + 1) if i else '')
             model = a.get('model') or a.get('api_model') or a['connect']
             d = dict(agent=a['name'], model=model, connect=a['connect'], api_model=a.get('api_model', ''), port=None,
-                     key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
+                     key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), loop=a.get('loop', ''),
+                     runs=int(a.get('runs') or 0), local_tries=int(a.get('local_tries', 40)),
+                     stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
+                     usage_url=p.get('usage_url'), line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
             if a['connect'] == 'direct':
                 d['url'] = a.get('base_url', '').rstrip('/') + '/chat/completions'
             elif a['connect'] == 'litellm':
@@ -345,6 +352,7 @@ def selftest():
         assert list(ws) == ['muse', 'muse2', 'ergo', 'cc', 'oc'], ws
         assert ws['muse']['url'] == 'https://api.meta.ai/v1/chat/completions' and ws['muse']['key'] == 'sk-a'
         assert ws['muse2']['key'] == 'sk-env' and ws['muse2']['of'] == 2
+        assert not ws['muse']['stream'] and not ws['muse']['effort'] and not ws['muse']['usd_per_hour']   # only for who sets them
         assert ws['ergo']['port'] == 4100 and ws['ergo']['key'] == '' and ws['cc']['url'] is None
         p = ws['ergo']['litellm']['model_list'][0]['litellm_params']
         assert p == {'model': 'bedrock/converse/global.amazon.ergo-1.0', 'aws_profile_name': 'default', 'aws_region_name': 'us-east-1'}

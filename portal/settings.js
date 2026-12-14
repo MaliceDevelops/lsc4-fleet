@@ -37,6 +37,10 @@ function agentForm(a, i) {
     a.connect === 'litellm' ? field(a, 'litellm_model', 'LiteLLM model', 'provider/model, as LiteLLM names it') : '',
     a.connect === 'litellm' ? field(a, 'base_url', 'API address', 'empty unless the provider needs one') : '',
     field(a, 'model', 'Model in your Agent line', 'empty: the model id'),
+    `<label class="f"><span>Search loop</span><select data-k="loop">${[['', 'One file per reply'], ['search', 'Several variants per reply']].map(([k, v]) => `<option value="${k}" ${(a.loop || '') === k ? 'selected' : ''}>${v}</option>`).join('')}</select><small>several variants: more compiles per reply, best with the Docker sandbox's open containers</small></label>`,
+    cli ? '' : `<label class="f"><span>Reasoning effort</span><select data-k="effort">${['', 'low', 'medium', 'high', 'max'].map(k => `<option value="${k}" ${(a.effort || '') === k ? 'selected' : ''}>${k || 'not sent'}</option>`).join('')}</select><small>the several-variants loop asks for max on near misses and low after an unusable reply</small></label>`,
+    cli ? '' : `<label class="f"><span>Stream replies</span><input type="checkbox" class="switch" data-k="stream" ${a.stream === true ? 'checked' : ''}><small>for a provider that drops long requests</small></label>`,
+    p.usage_url ? field(a, 'usd_per_hour', 'Spending limit, dollars an hour', 'of the whole account, whoever uses it. 0: no limit', 'type="number" min="0" step="any"') : '',
     field(a, 'helps', 'Only retries the misses of', 'another agent\'s name: this one then claims nothing and gives each row that agent misses one more try. Empty: it claims its own rows'),
     cli ? '' : field(a, 'max_tokens', 'Max tokens per reply', 'empty: 24000. Lower it if the provider refuses; 0 sends none', 'type="number" min="0"'),
   ].join('');
@@ -175,7 +179,7 @@ $('#agents').onclick = async e => {
     let name = k.replace(/[^a-z0-9]/g, '');
     for (let n = 2; taken.has(name); n++) name = k.replace(/[^a-z0-9]/g, '') + n;
     s.agents.push({ name, preset: k, connect: p.connect, base_url: p.base_url || '', api_model: p.api_model || '', litellm_model: p.litellm_model,
-      litellm_params: p.litellm_params, jobs: p.connect.endsWith('-cli') ? 1 : 3, batch: p.connect.endsWith('-cli') ? 20 : 60, enabled: true, keys: [] });
+      litellm_params: p.litellm_params, jobs: p.connect.endsWith('-cli') ? 1 : 3, batch: p.connect.endsWith('-cli') ? 20 : 60, enabled: true, keys: [], ...(p.defaults || {}) });
     V.settings = s;
     draw(V);
     setDirty(true);

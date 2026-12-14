@@ -16,10 +16,11 @@ Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: 
 (the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
 matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
 """
-import argparse, concurrent.futures as cf, difflib, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, concurrent.futures as cf, difflib, glob, json, os, random, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config
 import harness_feedback as hf
+import provider
 from functools import lru_cache
 
 TOOLS, PY, HERE = config.STATE, config.PY, config.HERE
@@ -76,6 +77,7 @@ The repo's guide, HOW-TO-MATCH.md:
 
 def parse_reply(text):
     """(source, symbol, flags) from a model reply; source or symbol None when missing."""
+    text = re.sub(r'```(?:variant|json)[ \t]*\n.*?```', '', text, flags=re.S)   # search.py's edits of the block
     blocks = re.findall(r'```(?:cpp|c\+\+|c)?[ \t]*\n(.*?)```', text, re.S)
     sym = re.search(r'symbol:\s*`?([A-Za-z_][\w:~]*)`?', text)
     fl = re.search(r'flags:\s*`?(/O[12](?: /GR)?)`?', text)
@@ -94,6 +96,7 @@ def score(out):
 MAX_TOKENS = 24000  # --max-tokens; a reply that spends it all on reasoning comes back empty
 
 
+REST = {}   # worker -> when its calls may go on after a 429: one wait for all its rows, not a retry storm
 RATE, LOG_LOCK = {}, threading.Lock()  # latest x-ratelimit-* response headers per worker; one writer at a time
 
 
@@ -116,28 +119,43 @@ def http_error(code, body):
     return '%s %s%s' % (code, body[:300], ' [reset %s]' % m.group(1) if m else '')
 
 
-def ask(worker, messages, usage):
+def ask(worker, messages, usage, effort=None):
+    """The worker's reply, its tokens added to usage. effort: this call's reasoning effort, when the agent sets one."""
     b = BACKENDS[worker]
     if b['connect'].endswith('-cli'):
         return ask_cli(b, messages, usage)
     body = {'model': b['api_model'], 'messages': messages}
     if b.get('max_tokens', MAX_TOKENS):   # some providers cap it lower (settings: max_tokens, 0 = don't send)
         body['max_tokens'] = b.get('max_tokens', MAX_TOKENS)
+    if b.get('effort'):
+        body['reasoning_effort'] = effort or b['effort']
+    if b.get('stream'):
+        body.update(stream=True, stream_options={'include_usage': True})
     key = b['key'] if b['connect'] == 'direct' else 'sk-local'   # a LiteLLM proxy holds the real key itself
     for attempt in range(4):
+        while (wait := REST.get(worker, 0) - time.time()) > 0:
+            time.sleep(min(wait, 5) + random.random())   # not all at once when it ends
+        provider.wait_for_budget(b)
         try:
             req = urllib.request.Request(b['url'], json.dumps(body).encode(), {'Content-Type': 'application/json',
                                                                                'Authorization': 'Bearer ' + key})
             resp = urllib.request.urlopen(req, timeout=900)
             RATE[worker] = {k.lower(): v for k, v in resp.headers.items() if 'ratelimit' in k.lower()} or None
-            r = json.load(resp)
+            r = provider.read_stream(resp) if b.get('stream') else json.load(resp)
             u = r.get('usage') or {}
             usage[0] += u.get('prompt_tokens', 0); usage[1] += u.get('completion_tokens', 0)
             return r['choices'][0]['message'].get('content') or ''
         except urllib.error.HTTPError as e:
             err = http_error(e.code, e.read().decode('utf-8', 'replace'))
+            if e.code in (400, 422) and body.get('reasoning_effort') not in (None, b['effort']):
+                body['reasoning_effort'] = b['effort']   # it doesn't know this call's effort: the agent's own
+                continue
             if 400 <= e.code < 500 and e.code not in (408, 429):   # a bad request or key: retrying won't help
                 break
+            if e.code == 429:
+                after = (e.headers or {}).get('Retry-After') or ''
+                REST[worker] = max(REST.get(worker, 0), time.time() + (min(int(after), 900) if after.isdigit() else 20 * (attempt + 1)))
+                continue
         except Exception as e:  # rate limits and network hiccups: back off and retry
             err = e
         time.sleep(20 * (attempt + 1))
@@ -358,6 +376,8 @@ def packet(wt, n, addr, size, hint, matched):
                         creationflags=config.NOWIN).stdout
     a0, end = int(addr, 16), int(addr, 16) + size
     words = [l for l in gx.splitlines() if re.match(r'[0-9A-F]{8} ', l) and a0 <= int(l[:8], 16) < end]
+    if not words:   # without the game's code the model can only guess
+        raise RuntimeError('gx.py printed no listing for %s: check the game image and state/rust' % addr)
     try:
         image = open(config.compile_env()['GTA4_IMAGE'], 'rb')
     except (KeyError, OSError):
@@ -377,6 +397,9 @@ def packet(wt, n, addr, size, hint, matched):
 
 def work(args, guide, matched, row):
     try:
+        if BACKENDS.get(args.worker, {}).get('loop') == 'search':   # the agent's `loop` setting: several sources per reply
+            import search
+            return search.work_row(args, guide, matched, row)
         return work_row(args, guide, matched, row)
     except Exception:
         log_event(args, 'error', row[1], row[0])   # so the portal stops showing the row as running
@@ -842,4 +865,5 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.modules['harness'] = sys.modules['__main__']   # search.py imports it by name: one copy, with these arguments
     main()

@@ -38,6 +38,12 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 5. Press **Test**, then **Dry-run claim** to see which rows it would get.
 6. Press **Start fleet**. The portal, http://127.0.0.1:8787, shows it working.
 
+## Optional
+
+- [Compile inside Docker](docs/DOCKER.md): neither the compiler nor a model's code runs on your PC, and containers kept
+  open compile in about 0.4 s.
+- [The search loop](docs/SEARCH-LOOP.md): several variants per reply, for models that take much longer than a compile.
+
 ## What you need
 
 - Windows 10 or 11, Python 3.12 or newer, Git, and the GitHub CLI signed in (`gh auth login`) with access to both repos.

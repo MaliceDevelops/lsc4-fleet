@@ -101,7 +101,7 @@ def change(r):
     p = '%s/%s/harness/%s.json' % (T, r.get('helper') or r['key'], r['addr'])
     msgs = json.load(open(p, encoding='utf-8')) if os.path.exists(p) else []
     srcs = [harness.parse_reply(m['content'])[0] for m in msgs if m['role'] == 'assistant']
-    prev = next((s for s in reversed(srcs) if s and s.strip() != r['src'].strip()), None)
+    prev = r.get('before') or next((s for s in reversed(srcs) if s and s.strip() != r['src'].strip()), None)
     if prev is None:
         return 'the same source, built with %s' % r['flags']
     d = [l for l in difflib.unified_diff(prev.splitlines(), r['src'].splitlines(), lineterm='', n=0)
@@ -661,14 +661,29 @@ def pr_body(ag, b):
     if b.get('carried'):
         out.append('It also carries %d rows that matched after an earlier batch\'s PR had closed: %s.'
                    % (len(b['carried']), ' '.join('`%s`' % x for x in b['carried'])))
-    out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness, every row. Budget: '
-            '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above, and up to 8 rounds per '
-            'conversation, plus up to %d more while its score is still rising; up to two fresh '
-            'conversations per row, each from the best earlier source; a %s-token reply budget. %d of the %d finished '
-            'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
-            % (ag.model, harness.EXTRA, '{:,}'.format(harness.BACKENDS[ag.keys[0]].get('max_tokens', harness.MAX_TOKENS)),
-               len(miss), len(res), tin / 1e6, tout / 1e6),
-            'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]   # None: the table, below
+    info = harness.BACKENDS[ag.keys[0]]
+    if info.get('loop') == 'search':
+        import search
+        local = [r['addr'] for r in ex if r.get('local')]
+        out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness\'s search loop, every '
+                'row. Budget: %s; a %s-token reply budget. Every compile counts as a run. %d of the %d finished rows missed within '
+                'it. The batch used %.1fM input and %.1fM output tokens.%s'
+                % (ag.model, search.describe_budget(info), '{:,}'.format(info.get('max_tokens', harness.MAX_TOKENS)), len(miss), len(res),
+                   tin / 1e6, tout / 1e6, ' A compiler barrier added without the model settled %s.' % ' '.join('`%s`' % a for a in local)
+                   if local else ''), 'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]
+    else:
+        out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness, every row. Budget: '
+                '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above, and up to 8 rounds per '
+                'conversation, plus up to %d more while its score is still rising; up to two fresh '
+                'conversations per row, each from the best earlier source; a %s-token reply budget. %d of the %d finished '
+                'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
+                % (ag.model, harness.EXTRA, '{:,}'.format(harness.BACKENDS[ag.keys[0]].get('max_tokens', harness.MAX_TOKENS)),
+                   len(miss), len(res), tin / 1e6, tout / 1e6),
+                'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]   # None: the table, below
+    other = [r for r in res if r['runs'] and (r.get('loop') == 'search') != (info.get('loop') == 'search')]
+    if other:   # the agent's loop setting changed while the batch ran
+        out.insert(-3, '%d of the rows ran on the harness\'s other loop, before this batch switched: %s.' % (
+            len(other), ' '.join('`%s`' % r['addr'] for r in other)))
     by = lambda r: '%s after %s' % (r['helper'].capitalize(), ag.by(r['key'])) if r.get('helper') else ag.by(r['key'])
     tables = (['| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|'] +
               ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), by(r), r['runs']) for r in ex],
@@ -1218,6 +1233,12 @@ def selftest():
     harness.BACKENDS['muse']['max_tokens'] = 64000   # the PR states the agent's own reply cap (settings: max_tokens)
     assert 'a 64,000-token reply budget' in pr_body(ag, b)
     del harness.BACKENDS['muse']['max_tokens']
+    harness.BACKENDS['muse']['loop'] = 'search'   # its own budget, and the rows that ran before the switch
+    text = pr_body(ag, b)
+    assert '20 compile runs per row up to 100 bytes' in text and 'per conversation' not in text and 'on the harness\'s other loop' in text, text
+    assert text.index('other loop') < text.index('Runs until EXACT')
+    harness.BACKENDS['muse']['loop'] = ''
+    assert 'other loop' not in pr_body(ag, b)
     # GitHub refuses a PR body over 65,536 characters (batch 20's 593 rows): the table drops its Function column, then
     # becomes a plain address list, and the body always ends with its Check and Agent lines
     for n, short in ((300, False), (700, True), (2500, True)):

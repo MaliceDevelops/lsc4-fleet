@@ -1,0 +1,335 @@
+"""Offline tests of search.py. Run python -I test_search.py. No settings, model, compiler or Docker."""
+import contextlib, http.server, json, sys, threading, tempfile, types, unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+with patch.dict(sys.modules, config=types.SimpleNamespace(
+        PY=sys.executable, STATE='', HERE='.', NOWIN=0, workers=lambda: {})):
+    import harness as h
+    import provider
+    import search
+sys.modules.update(harness=h, search=search, provider=provider)   # harness.work() imports it when a row starts
+
+
+def listing(mine, game, verdict='NOT EXACT'):
+    rows = [(mine[i] if i < len(mine) else '', game[i] if i < len(game) else '') for i in range(max(len(mine), len(game)))]
+    out = ['%s %08x  %-36s | %s' % ('  ' if a == b else '**', 0x82000004 + 4 * i, a, b) for i, (a, b) in enumerate(rows)]
+    eq = sum(a == b for a, b in rows)
+    return '\n'.join(out + ['x: %d/%d equal, mine %d, theirs %d -> %s' % (
+        eq, len(rows), len(mine), len(game), 'EXACT' if mine == game else verdict)])
+
+
+GAME = ['li r3, 1', 'li r4, 2', 'li r5, 3', 'li r6, 4', 'blr']
+
+
+def build(wt, path, sym, flags):
+    """A stub compiler: each `rN = K;` in the file is one `li`; a barrier puts r5 and r6 back in order."""
+    src = Path(path).read_text()
+    if 'oops' in src:
+        return 'x.cpp(1) : error C2065: oops'
+    got = ['li r%s, %s' % m for m in h.re.findall(r'r(\d) = (\d);', src)]
+    if 'Barrier();' in src:
+        got.sort()
+    return listing(got + ['blr'], GAME)
+
+
+def code(*pairs):
+    return '// 0x82000004: sets four fields\nvoid f() {\n%s\n}' % '\n'.join('    r%d = %d;' % p for p in pairs)
+
+
+def reply(src, *variants, why='first'):
+    return '```cpp\n%s\n```\nsymbol: f\nflags: /O2\ntry: %s\n%s' % (src, why, ''.join('```variant\n%s\n```\n' % (
+        v if isinstance(v, str) else json.dumps(v)) for v in variants))
+
+
+class Tests(unittest.TestCase):
+    def run_row(self, answers, row=('-', '82000004', 64, ''), compiler=build, seed=None, rounds=8, **info):
+        """work() on one row with stub answers: (result, the prompts sent, the events)."""
+        sent, n, self.efforts = [], iter(range(10 ** 6)), []
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'w/harness').mkdir(parents=True)
+            if seed:
+                Path(d, row[1] + '-codex.cpp').write_text(seed)
+
+            def ask(worker, msgs, usage, effort=None):
+                self.efforts.append(effort)
+                sent.append([dict(m) for m in msgs])
+                usage[0] += 100
+                k = next(n)
+                return answers(k) if callable(answers) else answers[min(k, len(answers) - 1)]
+            args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=rounds, passes=2)
+            with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a: 'the packet Base budget per pass: 10 compiles.', ask=ask,
+                                compile_check=compiler, BACKENDS={'w': dict(info, loop='search')}):
+                r = h.work(args, '## Register choice\n- **Wrong li** -> write the li constant (82000000)\n', {}, row)
+                self.assertEqual(Path(d, 'w/harness/%s.exact.json' % row[1]).exists(), r['exact'])
+                self.log = json.loads(Path(d, 'w/harness/%s.json' % row[1]).read_text()) if sent else []
+            ev = [json.loads(l) for l in Path(d, 'w/harness/events.jsonl').read_text().splitlines()]
+        return r, sent, ev
+
+    def test_variant_wins(self):
+        bad = code((3, 1), (4, 9), (5, 3), (6, 4))
+        r, sent, ev = self.run_row([reply(bad), reply(code((3, 1), (4, 8), (5, 3), (6, 4)),
+                                    {'why': 'no use', 'replace': [['r3 = 1;', 'r3 = 7;']]},
+                                    {'why': 'the constant', 'replace': [['r4 = 8;', 'r4 = 2;']]})])
+        self.assertTrue(r['exact'])
+        self.assertEqual((r['runs'], r['replies'], r['local'], r['loop']), (4, 2, False, 'search'))
+        self.assertIn('r4 = 8;', r['before'])   # the PR's fix line shows the variant's own edit
+        self.assertIn('no variants', sent[0][-1]['content'])
+        self.assertNotIn('Base budget', sent[0][-1]['content'])
+        self.assertIn('up to 3 variants', sent[1][-1]['content'])
+        self.assertIn('write the li constant', sent[1][-1]['content'])   # the guide's line for this mismatch
+        self.assertEqual([(e['what'], e.get('builds')) for e in ev], [('start', None), ('compile', 1), ('compile', 3), ('done', None)])
+        self.assertTrue(ev[2]['exact'] and ev[3]['exact'])
+
+    def test_candidates(self):
+        base = 'int a;\nint a2;'
+        ok = {'why': 'x', 'replace': [['a2', 'b']]}
+        got, sym, flags, wrong = search.candidates(reply(base, ok, {'replace': [['int', 'x']]}, 'not json', ok), 4)
+        self.assertEqual([s.strip() for s, _ in got], [base, 'int a;\nint b;'])
+        self.assertEqual((sym, flags, len(wrong)), ('f', '/O2', 2))
+        self.assertIn('occurs 2 times', wrong[0])
+        self.assertEqual(len(search.candidates(reply(base, ok), 1)[0]), 1)   # none were welcome
+        for v in ('[1]', '{"replace": 3}', '{"why": "x"}', '{"replace": [["a2"]]}', '{"replace": [["a2", "a2"]]}', '{"replace": [[1, 2]]}'):
+            got, _, _, wrong = search.candidates(reply(base, v), 4)
+            self.assertEqual((len(got), len(wrong)), (1, 1), v)
+        got, _, _, wrong = search.candidates(reply(base, {'why': 'asm', 'replace': [['a2', '__as\\\nm { nop }']]}), 4)
+        self.assertEqual((len(got), len(wrong)), (1, 1))   # a variant can't bring asm in, not even over two lines
+        self.assertEqual(search.candidates('no code', 4)[0], [])
+        self.assertEqual(h.parse_reply(reply(base, ok))[0].strip(), base)   # the variant's fences are no cpp block
+
+    def test_budget_and_rising(self):
+        wrong = lambda k: reply(code((3, 1), (4, 100 + k), (5, 3), (6, 9)))   # never a new best after the first
+        one = lambda wt, path, sym, flags: build(wt, path, sym, flags)
+        r, sent, _ = self.run_row(lambda k: reply(code((3, k % 10), (4, k // 10), (5, 9), (6, 9))), compiler=one, rounds=50, local_tries=0)
+        self.assertFalse(r['exact'])
+        self.assertEqual(r['runs'], 20)   # two passes of 10 for a row up to 100 bytes
+        r, _, _ = self.run_row(lambda k: reply(code((3, k % 10), (4, k // 10), (5, 9), (6, 9))), rounds=50, local_tries=0, runs=7)
+        self.assertEqual(r['runs'], 8)   # the agent's own `runs`, and one more: its best rose on run 2
+        long = ['li r3, %d' % k for k in range(60)] + ['blr']
+
+        def rising(wt, path, sym, flags):   # one more instruction right each time: it goes on, but not forever
+            k = int(h.re.search(r'k(\d+)', Path(path).read_text())[1])
+            return listing(long[:k + 1] + ['nop'] * (60 - k), long)
+        r, _, _ = self.run_row(lambda k: reply('int k%d;' % k), compiler=rising, rounds=50, local_tries=0)
+        self.assertEqual(r['runs'], 20 + search.STRETCH)
+        r, _, _ = self.run_row(lambda k: reply('int k%d;' % k), compiler=rising, rounds=3, local_tries=0)
+        self.assertEqual(r['replies'], 6)   # the replies run out first
+
+    def test_repeats_restart_and_stop(self):
+        r, sent, ev = self.run_row(lambda k: reply(code((3, 1), (4, 9), (5, 9), (6, 9)) + '\n// %d' % k), rounds=50, local_tries=0)
+        self.assertEqual(r['replies'], 1 + search.STALE)   # one listing, over and over
+        self.assertEqual((r['restarts'], r['listings']), (1, 1))
+        after = sent[1 + search.REPEATS]
+        self.assertEqual(len(after), 2)
+        self.assertIn('same listing as 1', after[1]['content'])
+        self.assertIn('Start again from the game', after[1]['content'])
+        self.assertNotIn('r4 = 9;', after[1]['content'])   # from scratch: without the old source
+        self.assertIn('Change the structure', sent[3][-1]['content'])
+
+    def test_same_file_is_not_compiled_twice(self):
+        r, sent, ev = self.run_row([reply(code((3, 1)))], local_tries=0)
+        self.assertEqual(r['runs'], 1)
+        self.assertIn('not compiled again', sent[2][-1]['content'])
+        self.assertEqual({e['what'] for e in ev}, {'start', 'compile', 'repeat', 'done'})
+
+    def test_empty_and_unusable_replies(self):
+        r, sent, ev = self.run_row(['', 'I think it is a setter.', reply('__asm { nop }')], local_tries=0)
+        self.assertEqual([e['what'] for e in ev], ['start', 'empty', 'format', 'banned', 'done'])
+        self.assertEqual((r['exact'], r['runs'], r['score'], r['src']), (False, 0, '0/0', None))
+        self.assertIn('ran out of tokens', sent[1][-1]['content'])
+        r, sent, _ = self.run_row([reply('int oops;'), reply(code((3, 1), (4, 2), (5, 3), (6, 4)))])
+        self.assertTrue(r['exact'])
+        self.assertIn('error C2065', sent[1][-1]['content'])
+
+    def test_folding(self):
+        r, sent, _ = self.run_row(lambda k: reply(code((3, k % 10), (4, k // 10), (5, 9), (6, 9)), why='idea %d' % k), rounds=50, local_tries=0)
+        self.assertLessEqual(max(len(m) for m in sent), 2 + 2 * (search.KEEP + search.FOLD))
+        for m in sent:
+            self.assertEqual([x['role'] for x in m], ['system'] + ['user', 'assistant'] * (len(m) // 2 - 1) + ['user'])
+        for a, b in zip(sent, sent[1:]):   # between folds each prompt continues the one before, for the provider's cache
+            if len(b) > len(a):
+                self.assertEqual(b[:len(a)], a)
+        self.assertTrue(any('1. /O2 idea 0:' in m[1]['content'] for m in sent))
+        self.assertEqual(sum(m['role'] == 'assistant' for m in self.log), r['replies'])   # the saved log keeps all of it
+
+    def test_seed(self):
+        seed = '// 0x82000004: seed\nvoid Sub_82000004() {\n    r3 = 1;\n    r4 = 2;\n    r5 = 3;\n    r6 = 9;\n}'
+        r, sent, ev = self.run_row([reply(code((3, 1), (4, 2), (5, 3), (6, 4)))], seed=seed)
+        self.assertIn('r6 = 9;', sent[0][1]['content'])
+        self.assertIn('up to 3 variants', sent[0][1]['content'])
+        self.assertEqual((r['exact'], r['runs'], r['seed_probes']), (True, 1, 2))
+        self.assertGreater(r['start'], .5)
+        r, sent, _ = self.run_row([], seed=seed.replace('= 9', '= 4'))   # already EXACT: no call at all
+        self.assertEqual((r['exact'], r['runs'], sent), (True, 0, []))
+
+    def test_second_flag(self):
+        seen = []
+
+        def both(wt, path, sym, flags):
+            seen.append(flags)
+            return listing(['li r3, 1', 'blr'] if flags == '/O1' else ['li r3, 2', 'blr'], ['li r3, 1', 'blr'])
+        r, _, _ = self.run_row([reply('int x;')], row=('-', '82A00004', 64, ''), compiler=both)
+        self.assertEqual((seen, r['exact'], r['flags'], r['runs']), (['/O2', '/O1'], True, '/O1', 2))
+
+    def test_local_barrier(self):
+        r, _, ev = self.run_row([reply(code((3, 1), (4, 2), (6, 4), (5, 3)))], rounds=2)   # two instructions swapped
+        self.assertTrue(r['exact'] and r['local'])
+        self.assertEqual(r['runs'], 1 + r['local_runs'])
+        self.assertTrue(r['src'].startswith('// 0x82000004: sets four fields\nextern "C" void _ReadWriteBarrier();\n'), r['src'])
+        self.assertNotIn('Barrier', r['before'])
+        r, _, _ = self.run_row([reply(code((3, 1), (4, 2), (6, 4), (5, 3)))], rounds=2, local_tries=0)
+        self.assertFalse(r['exact'])
+        r, _, _ = self.run_row([reply(code((3, 1), (4, 2), (5, 3), (6, 9)))], rounds=2, local_tries=2)
+        self.assertEqual((r['exact'], r['local_runs'], r['local']), (False, 2, False))
+
+    def test_barrier_places(self):
+        src = '''// 0x1: x
+void f(int* p) {
+    int a = p[0];
+    p[1] = a;
+    if (a)
+        p[2] = 1;
+    p[3] = 2;
+    if (a) return;
+    p[4] = 3;
+    for (int i = 0; i < 2; i++)
+        p[i] = 0;
+    return;
+}'''
+        at = sorted({int(h.re.search(r'lines? (\d+)', why)[1]) for _, why in search.barriers(src, listing(['nop'], ['blr']))})
+        self.assertEqual(at, [4])   # never inside an unbraced branch, after a return, or before a keyword
+        for text, _ in search.barriers(src, listing(['nop'], ['blr'])):
+            rest = [l for l in text.splitlines() if 'Barrier' not in l]
+            self.assertEqual(rest, src.splitlines())   # nothing else moved
+
+    def test_budget_text(self):
+        self.assertIn('20 compile runs per row up to 100 bytes, 24 up to 200, 30 above', search.describe_budget({}))
+        self.assertNotIn('barriers', search.describe_budget({'local_tries': 0}))
+        self.assertIn('50 compile runs per row, plus', search.describe_budget({'runs': 50}))
+
+    def test_shared_rest(self):
+        """A 429 rests every row of that key, for as long as the provider asked."""
+        import io
+        now, calls = [1000.0], []   # times
+
+        def urlopen(req, timeout):
+            calls.append(now[0])
+            if len(calls) == 1:
+                raise h.urllib.error.HTTPError('u', 429, 'slow down', {'Retry-After': '30'}, io.BytesIO(b'{}'))
+            return contextlib.nullcontext()
+        ok = types.SimpleNamespace(headers={}, read=lambda: b'{"choices": [{"message": {"content": "hi"}}]}')
+
+        def answer(req, timeout):
+            urlopen(req, timeout)
+            return ok
+        fake = types.SimpleNamespace(time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s), strftime=h.time.strftime)
+        w = dict(connect='direct', api_model='m', key='k', url='http://127.0.0.1/x', max_tokens=5)
+        with patch.object(h, 'time', fake), patch.object(h.urllib.request, 'urlopen', answer), \
+                patch.dict(h.BACKENDS, {'a': w, 'b': w}), patch.dict(h.REST, clear=True):
+            self.assertEqual(h.ask('a', [], [0, 0]), 'hi')
+            self.assertGreaterEqual(calls[1] - calls[0], 30)
+            self.assertGreaterEqual(h.REST['a'], 1030)
+            self.assertNotIn('b', h.REST)   # the other key goes on
+
+
+    def test_effort(self):
+        near = reply(code((3, 1), (4, 2), (5, 3), (6, 9)))
+        self.run_row([near, 'no file', near] + [near + '// %d' % k for k in range(20)], effort='high', local_tries=0)
+        self.assertEqual(self.efforts[:4], ['high', 'max', 'low', 'high'])
+        self.assertTrue(all('max' not in self.efforts[k + 1:k + 4] for k, e in enumerate(self.efforts) if e == 'max'), self.efforts)
+        self.run_row([near], local_tries=0)
+        self.assertEqual(set(self.efforts), {None})   # an agent without the setting sends none
+
+    def test_stream(self):
+        ev = lambda *x: [b'data: ' + (e if isinstance(e, bytes) else json.dumps(e).encode()) + b'\n' for e in x]
+        part = lambda t, f=None, **k: {'choices': [dict(index=0, delta={'content': t, **k}, finish_reason=f)]}
+        end = {'choices': [], 'usage': {'prompt_tokens': 3, 'completion_tokens': 4}}
+        r = provider.read_stream([b': hello\n', b'\n'] + ev(part(None, reasoning_content='hm'), part('a\u2192'), part('b', 'stop'), end, b'[DONE]'))
+        self.assertEqual((r['choices'][0]['message']['content'], r['usage']['completion_tokens']), ('a\u2192b', 4))
+        self.assertEqual(provider.read_stream([b'{"choices": [1]}']), {'choices': [1]})   # it ignored `stream`
+        for broken in (ev(part('a')), ev(part('a'), b'[DONE]'), ev(part('a', 'stop')), ev({'error': 'x'}), ev(b'{"cho')):
+            with self.assertRaises((RuntimeError, ValueError)):
+                provider.read_stream(broken)
+
+    def test_over_http(self):
+        """ask() against a local server that streams, refuses an effort it doesn't know, and answers usage."""
+        got = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def send(self, code, data):
+                self.send_response(code)
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                got.append((self.path, self.headers['Authorization']))
+                self.send(200, b'{"usd": 5}')
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                got.append(body)
+                if body['reasoning_effort'] == 'max':
+                    return self.send(400, b'unknown effort')
+                self.send(200, b'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n\n'
+                               b'data: {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2}}\n\ndata: [DONE]\n\n')
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = 'http://127.0.0.1:%d' % srv.server_port
+        b = dict(agent='mikus', connect='direct', api_model='m', key='invite', url=url + '/v1/chat/completions', max_tokens=9, stream=True,
+                 effort='high', usd_per_hour=1.0, usage_url=url + '/api/usage')
+        usage = [0, 0]
+        write = lambda p, o: Path(p).write_text(json.dumps(o))
+        try:
+            with tempfile.TemporaryDirectory() as d, patch.dict(h.BACKENDS, mikus=b), patch.dict(provider.METERS, clear=True), \
+                    patch.multiple(provider.config, STATE=d, write=write, create=True):
+                self.assertEqual(h.ask('mikus', [{'role': 'user', 'content': 'x'}], usage, effort='max'), 'ok')
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(got[0], ('/api/usage', 'Bearer invite'))
+        self.assertEqual([x['reasoning_effort'] for x in got if isinstance(x, dict)], ['max', 'high'])
+        self.assertTrue(got[-1]['stream'] and got[-1]['max_tokens'] == 9)
+        self.assertEqual(usage, [7, 2])
+
+    def test_spending_limit(self):
+        now, usd, waits = [0.0], [100.0], []
+        with tempfile.TemporaryDirectory() as d, patch.object(
+                provider.config, 'write', lambda p, o: Path(p).write_text(json.dumps(o)), create=True):
+            mk = lambda: provider.Meter(d + '/s.json', lambda: usd[0], clock=lambda: now[0])
+            m = mk()
+            self.assertEqual(m.spent(), 0)
+            now[0], usd[0] = 60, 112
+            self.assertEqual(m.spent(), 12)
+            self.assertEqual(mk().spent(), 12)   # a restart still knows the hour
+            now[0], usd[0] = 600, 114
+
+            def sleep(s):
+                waits.append(s)
+                now[0] += s
+            b = dict(agent='mikus', key='k', usd_per_hour=13, usage_url='u')
+            with patch.dict(provider.METERS, {('u', 'k'): m}, clear=True), patch.object(provider.config, 'STATE', d):
+                provider.wait_for_budget(b, say=lambda *a, **k: None, sleep=sleep)
+                self.assertTrue(3600 < now[0] < 3800, now)   # until the first $12 are over an hour old
+                m.total = lambda: 1 / 0
+                now[0] += 60
+                self.assertIsNone(m.spent())   # not known: a call waits
+
+                def refused():
+                    raise provider.urllib.error.HTTPError('u', 401, 'no', {}, None)
+                m.total = refused
+                now[0] += 60
+                with self.assertRaisesRegex(RuntimeError, 'refused the key'):   # a wrong key says so at once
+                    m.spent()
+                provider.wait_for_budget(dict(b, usd_per_hour=0), sleep=None)   # no limit: nothing is read
+            m.total, usd[0] = (lambda: usd[0]), 2
+            now[0] += 60
+            self.assertEqual(m.spent(), 0)   # the provider's total started over
+
+
+if __name__ == '__main__':
+    unittest.main()
