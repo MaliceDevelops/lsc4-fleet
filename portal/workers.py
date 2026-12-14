@@ -87,27 +87,28 @@ def fold(events, calls):
     return rows
 
 
-def batch_rows(agent, b, tries, up, now):
-    """The batch's rows for the page. tries: worker -> fold()'s rows; up: whether the agent's fleet process runs."""
+def batch_rows(agent, b, tries, born, now):
+    """The batch's rows for the page. tries: worker -> fold()'s rows; born: when the agent's fleet process started, None when
+    it doesn't run. The fleet saves its state only as a row ends, so which rows run comes from the workers' own logs."""
     out, ran = [], collections.defaultdict(list)
     for w, rows in tries.items():
         for a, r in rows.items():
-            ran[a].append((r['last'], w, r))
+            ran[a].append((r['start'], w, r))
     for _, a, size, *_ in b['rows']:
         res, key = b['results'].get(a), b['running'].get(a)
-        mine = [x for x in ran[a] if x[1] == (key or (res or {}).get('key'))] or ran[a]
+        mine = [x for x in ran[a] if res and x[1] == res.get('key')] or ran[a]
         w, r = max(mine, key=lambda x: x[0])[1:] if mine else (None, None)
-        row = dict({'addr': a, 'bytes': size, 'agent': agent, 'worker': key or (res or {}).get('key') or (w if r else None),
+        row = dict({'addr': a, 'bytes': size, 'agent': agent, 'worker': (res or {}).get('key') or w,
                     'issue': b.get('issue'), 'batch': b['num']}, **(r or {}))
         if res:
             eq, tot = (res.get('score') or '0/0').split('/')
             row.update(state='exact' if res['exact'] else 'missed', compiles=res.get('runs', 0), tok=res.get('tokens') or row.get('tok'),
                        replies=res.get('replies') or row.get('replies'), best=[int(eq), int(tot)], secs=res.get('secs'), phase='')
-        elif key:
-            row['state'] = 'running' if up else 'stopped'
-            if up and r and r['error']:   # the fleet is about to put it back in its queue
-                row['phase'] = 'failed'
-            elif up and r and now - r['last'] > QUIET:
+        elif born is None and key:
+            row.update(state='stopped', worker=key)
+        elif born is not None and r and r['start'] >= born and not r['error']:
+            row['state'] = 'running'
+            if now - r['last'] > QUIET:
                 row['phase'] = 'quiet'
         else:
             row['state'] = 'error' if r and r['error'] else 'released' if a in b.get('released', []) else 'queued'
@@ -171,7 +172,7 @@ LOGS, LOCK, SEEN = {}, threading.Lock(), [0, None]
 
 
 def view(running, state=None, settings=None, now=None):
-    """The page's data. running: the agents whose fleet process runs."""
+    """The page's data. running: agent -> when its fleet process started, for those that run."""
     with LOCK:   # several open pages share one read
         if now is None and time.time() - SEEN[0] < 2:
             return SEEN[1]
@@ -200,7 +201,7 @@ def view(running, state=None, settings=None, now=None):
             ws = sorted({*ws, *(v for v in b['running'].values()), *(r['key'] for r in b['results'].values() if r.get('key'))})
             logs = {w: (read(w, 'events'), read(w, 'calls')) for w in ws}
             up = name in running
-            mine = batch_rows(name, b, {w: fold(*l) for w, l in logs.items()}, up, t)
+            mine = batch_rows(name, b, {w: fold(*l) for w, l in logs.items()}, running.get(name), t)
             rows += mine
             agents.append(dict(
                 name=name, model=a.get('api_model'), up=up, batch=b['num'], issue=b.get('issue'), pr=b.get('pr'), loop=a.get('loop') or 'rounds',
@@ -220,20 +221,20 @@ def selftest():
     events = [ev(t - 900, 'A', 'start'), ev(t - 800, 'A', 'error'),                     # an earlier try, forgotten
               ev(t - 400, 'A', 'start', best=.5, eq=3, tot=9), ev(t - 350, 'A', 'compile', builds=3, best=.8, eq=7, tot=9, tok=[10, 5], loop='search', pass_no=2),
               ev(t - 100, 'A', 'compile', builds=1, best=.8, eq=2, tot=9, tok=[20, 9]), ev(t - 90, 'A', 'empty', best=.8, tok=[30, 9]),
-              ev(t - 50, 'B', 'start'), ev(t - 40, 'B', 'error'), ev(t - 60, 'C', 'start'), ev(t - 5000, 'F', 'start')]
+              ev(t - 50, 'B', 'start'), ev(t - 40, 'B', 'error'), ev(t - 60, 'C', 'start'), ev(t - 5000, 'F', 'start'), ev(t - 6000, 'G', 'start')]
     calls = [ev(t - 80, 'A', 'ask'), ev(t - 70, 'A', 'failed', code=502, why='502 Bad Gateway'), ev(t - 30, 'A', 'ask'),
              ev(t - 55, 'C', 'ask'), ev(t - 20, 'C', 'reply', secs=35, tok=[100, 500])]
     r = fold(events, calls)
     a = r['A']
     assert (a['compiles'], a['replies'], a['empty'], a['failed'], a['restarts'], a['best'], a['tok']) == (4, 3, 1, 1, 1, [7, 9], [30, 9]), a
     assert a['phase'] == 'ask' and a['since'] == t - 30 and a['start'] == t - 400 and r['C']['phase'] == 'reply' and r['B']['error'] and r['B']['failed'] is None
-    b = {'num': 2, 'issue': '1', 'final': False, 'pr': None, 'rows': [['-', x, 64, ''] for x in 'ABCDEF'], 'released': [],
-         'running': {'A': 'x', 'C': 'x', 'F': 'x'}, 'queue': ['B', 'E'],
+    b = {'num': 2, 'issue': '1', 'final': False, 'pr': None, 'rows': [['-', x, 64, ''] for x in 'ABCDEFG'], 'released': [],
+         'running': {'A': 'x', 'F': 'x', 'G': 'x'}, 'queue': ['B', 'C', 'E'],   # saved before C began; G ran before a restart
          'results': {'D': {'exact': True, 'score': '9/9', 'runs': 4, 'replies': 2, 'tokens': [7, 8], 'secs': 60, 'key': 'x'}}}
-    got = {x['addr']: x for x in batch_rows('x', b, {'x': r}, True, t)}
-    assert {k: v['state'] for k, v in got.items()} == dict(A='running', B='error', C='running', D='exact', E='queued', F='running')
+    got = {x['addr']: x for x in batch_rows('x', b, {'x': r}, t - 5500, t)}
+    assert {k: v['state'] for k, v in got.items()} == dict(A='running', B='error', C='running', D='exact', E='queued', F='running', G='queued')
     assert got['F']['phase'] == 'quiet' and got['D']['best'] == [9, 9] and got['D']['secs'] == 60 and got['E']['worker'] is None
-    assert {x['state'] for x in batch_rows('x', b, {'x': r}, False, t) if x['addr'] in 'ACF'} == {'stopped'}
+    assert {x['state'] for x in batch_rows('x', b, {'x': r}, None, t) if x['addr'] in 'AFG'} == {'stopped'}
     p = provider(calls, events, t)
     assert (p['replies'], p['empty'], p['codes'], p['median'], p['out_tpm'], p['compiles']) == (2, 1, {502: 1}, 35, 100, 1), p
     assert provider([], [], t)['median'] is None
@@ -244,11 +245,11 @@ def selftest():
         config.write(d + '/fleet-state-x.json', {'x': [b], '_activity': {'x': ['busy', t]}})
         config.write(d + '/x/spending1.json', [[t - 4000, 10], [t - 3700, 11], [t - 100, 14.5]])
         s = {'agents': [{'name': 'x', 'connect': 'direct', 'api_model': 'm', 'jobs': 4, 'keys': ['x_1'], 'usd_per_hour': 13}]}
-        v = view(['x'], d, s, t)
-        assert len(v['rows']) == 6 and v['agents'][0]['spending'] == {'usd': 3.5, 'limit': 13, 'at': t - 100} and v['agents'][0]['slots'] == 4
+        v = view({'x': t - 5500}, d, s, t)
+        assert len(v['rows']) == 7 and v['agents'][0]['spending'] == {'usd': 3.5, 'limit': 13, 'at': t - 100} and v['agents'][0]['slots'] == 4
         with open(d + '/x/harness/events.jsonl', 'a', encoding='utf-8') as f:
             f.write('}\n' + json.dumps(ev(t - 10, 'E', 'start')) + '\n')
-        assert next(x for x in view(['x'], d, s, t)['rows'] if x['addr'] == 'E')['start'] == t - 10   # only the new lines were read
+        assert next(x for x in view({'x': 0}, d, s, t)['rows'] if x['addr'] == 'E')['start'] == t - 10   # only the new lines were read
         assert 'x_1' not in json.dumps(v)
     print('selftest ok')
 

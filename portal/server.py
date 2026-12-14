@@ -765,7 +765,7 @@ def settings_view():
     return {'settings': s, 'presets': config.PRESETS, 'me': me, 'jobs': JOBS, 'running': fleet_running()}
 
 
-RUNNING = [0, []]   # when read, what: the settings page polls every 2 s, PowerShell takes about one
+RUNNING = [0, [], {}]   # when read, what, and since when each runs: the settings page polls every 2 s, PowerShell takes about one
 
 
 def fleet_running():
@@ -776,13 +776,14 @@ def fleet_running():
         procs = processes()
     except Exception:
         return []
-    out = []
+    out, since = [], {}
     for r in procs:
         c = (r.get('CommandLine') or '').replace('\\', '/')
         m = re.search(r'--fleet\s+"?(\w+)=', c)
         if m and config.HERE + '/fleet.py' in c:
             out.append(m.group(1))
-    RUNNING[:] = [time.time(), sorted(set(out))]
+            since[m.group(1)] = max(since.get(m.group(1), 0), created_at(r))
+    RUNNING[:] = [time.time(), sorted(set(out)), since]
     return RUNNING[1]
 
 
@@ -929,7 +930,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             with LOCK:
                 return self.send_json(dict(S, now=time.time()))
         if path == '/api/workers':
-            return self.send_json(workers.view(fleet_running()))
+            return self.send_json(workers.view({a: RUNNING[2].get(a, 0) for a in fleet_running()}))
         if path == '/api/settings':
             return self.send_json(settings_view())
         return super().do_GET()
