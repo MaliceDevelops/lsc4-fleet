@@ -657,9 +657,10 @@ def pr_body(ag, b):
     out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness, every row. Budget: '
             '10 compile runs per conversation for rows up to 100 bytes, 12 up to 200, 15 above, and up to 8 rounds per '
             'conversation, plus up to %d more while its score is still rising; up to two fresh '
-            'conversations per row, each from the best earlier source; a 24,000-token reply budget. %d of the %d finished '
+            'conversations per row, each from the best earlier source; a %s-token reply budget. %d of the %d finished '
             'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
-            % (ag.model, harness.EXTRA, len(miss), len(res), tin / 1e6, tout / 1e6),
+            % (ag.model, harness.EXTRA, '{:,}'.format(harness.BACKENDS[ag.keys[0]].get('max_tokens', harness.MAX_TOKENS)),
+               len(miss), len(res), tin / 1e6, tout / 1e6),
             'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]   # None: the table, below
     by = lambda r: '%s after %s' % (r['helper'].capitalize(), ag.by(r['key'])) if r.get('helper') else ag.by(r['key'])
     tables = (['| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|'] +
@@ -1196,6 +1197,9 @@ def selftest():
     assert '| `82000010` | 24 | x | Muse (key 1) | 2 |' in body and '**Still running** when this opened: 82000020' in body
     assert body.endswith('Agent: tester/muse (muse-ember-1.1)') and '1 match so far' in body
     assert 'up to 8 rounds per conversation, plus up to %d more while its score is still rising' % harness.EXTRA in body
+    harness.BACKENDS['muse']['max_tokens'] = 64000   # the PR states the agent's own reply cap (settings: max_tokens)
+    assert 'a 64,000-token reply budget' in pr_body(ag, b)
+    del harness.BACKENDS['muse']['max_tokens']
     # GitHub refuses a PR body over 65,536 characters (batch 20's 593 rows): the table drops its Function column, then
     # becomes a plain address list, and the body always ends with its Check and Agent lines
     for n, short in ((300, False), (700, True), (2500, True)):
