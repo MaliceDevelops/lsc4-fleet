@@ -915,7 +915,7 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'rolling', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'max_bytes', 'rolling', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
@@ -937,16 +937,18 @@ def save_settings(new):
                 raise ValueError('agent %s: "helps" takes another agent\'s name, or nothing' % name)
             if not b['helps']:
                 del b['helps']
-            for k in ('jobs', 'batch', 'max_tokens', 'runs'):
+            for k in ('jobs', 'batch', 'max_tokens', 'runs', 'max_bytes'):
                 if str(b.get(k, '')).strip():
                     b[k] = int(b[k])
                 else:
                     b.pop(k, None)   # an empty box means the default
             if not 0 <= b.get('runs', 0) <= 1000:
                 raise ValueError('agent %s: tries per function takes a number up to 1000, or nothing' % name)
+            if not 0 <= b.get('max_bytes', 0) <= 100000:
+                raise ValueError('agent %s: biggest function takes a number of bytes up to 100000, or nothing' % name)
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
-            for k in ('stop_at', 'runs', 'local_tries'):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs`: keep them
-                if k in old.get(name, {}) and not (k == 'runs' and k in a):
+            for k in ('stop_at', 'runs', 'max_bytes', 'local_tries'):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and `max_bytes`: keep them
+                if k in old.get(name, {}) and not (k in ('runs', 'max_bytes') and k in a):
                     b[k] = old[name][k]
             agents.append(b)
         s['agents'] = agents
@@ -1447,6 +1449,9 @@ def selftest():
             assert False, 'too many tries'
         except ValueError:
             pass
+        for sent, want in (({'max_bytes': '20000'}, 20000), ({}, 20000), ({'max_bytes': ''}, None)):
+            save_settings({'agents': [dict({'name': 'muse', 'connect': 'direct', 'jobs': 4}, **sent)]})
+            assert config.load()['agents'][0].get('max_bytes') == want, sent
         save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}]})
         assert config.load()['agents'][0]['stop_at'] == 123   # the page never sends it; saving keeps it
         assert st['report_to_map'] is True   # a new install starts with it on

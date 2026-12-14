@@ -1028,12 +1028,23 @@ def claim_size(ag):
     return max(1, free_slots(ag)) if rolling(ag) else ag.count
 
 
-MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut
+MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut. An agent's `max_bytes` replaces it
 
 
-def retry_rank(paths):
-    """Every row a fleet tried and missed: address -> (tries, minus its best score as a fraction), for the picker's
-    retry order (fewest tries, then closest to a match). A row with no score counts as 0."""
+def max_bytes(ag):
+    """The biggest function the agent claims. Read on each claim, so a change needs no restart."""
+    a = next((x for x in config.load().get('agents', []) if x.get('name') == ag.name), {})
+    return int(a.get('max_bytes') or MAX_BYTES)
+
+
+def full_tries(ag):
+    """The most compiles the agent gives a row: one that missed with as many already is its last choice."""
+    return harness.BACKENDS.get(ag.keys[0], {}).get('runs') or 2 * harness.cap(MAX_BYTES)
+
+
+def retry_rank(paths, full=10 ** 9):
+    """Every row a fleet tried and missed: address -> (whether a try already used `full` compiles, tries, minus its best
+    score as a fraction), for the picker's retry order (not used up, fewest tries, closest to a match). No score counts as 0."""
     rank = {}
     for f in paths:
         for bs in json.load(open(f, encoding='utf-8')).values():
@@ -1041,18 +1052,18 @@ def retry_rank(paths):
                 for a, r in b['results'].items():
                     if not r.get('exact'):
                         x, _, y = (r.get('score') or '0/0').partition('/')
-                        tries, best = rank.get(a, (0, 0))
-                        rank[a] = (tries + 1, min(best, -int(x) / int(y) if y and int(y) else 0))
+                        used, tries, best = rank.get(a, (False, 0, 0))
+                        rank[a] = (used or (r.get('runs') or 0) >= full, tries + 1, min(best, -int(x) / int(y) if y and int(y) else 0))
     return rank
 
 
-def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
+def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYTES):
     """The fleet's copy of nextbatch.py: (source, whether the small-first patch applied). Its last check reads every
     open issue once instead of once per picked row (7 s each, 23 min for 200 rows). It hands out the smallest rows
-    first across your systems and systems no hand-out names (other people's after them), none over MAX_BYTES;
+    first across your systems and systems no hand-out names (other people's after them), none over `biggest` bytes;
     rows functions.csv doesn't list are kept. Rows you gave up on come back last, after every row never tried (JOIN.md:
-    the tool won't hand them back unless you claim them by hand): fewest tries, then closest (`rank`, retry_rank's),
-    then smallest; ones functions.csv doesn't list after all of those (mostly other agents' cause-not-found rows). `first` (rows the user wants done now) go before every row past the table, tried or not. A claim stops
+    the tool won't hand them back unless you claim them by hand): ones that used up their tries last, else fewest tries, then closest (`rank`,
+    retry_rank's), then smallest; ones functions.csv doesn't list after all of those (mostly other agents' cause-not-found rows). `first` (rows the user wants done now) go before every row past the table, tried or not. A claim stops
     at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
     slow = '    if clash := [x for x in got if x in everyone(listing())]:'
     src = src.replace(slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:')
@@ -1066,8 +1077,8 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
             '    if not _SIZES:\n'
             "        _SIZES.update((f['address'].upper(), int(f['size'] or 0)) for f in local_csv(INDEX))\n"
             '    return _SIZES.get(a, 0)\n\n\ndef small(a):\n    return size(a) <= MAX_BYTES\n\n\n'
-            'def again(rows):   # lsc4-fleet: rows you gave up on, last: fewest tries, closest to a match, smallest; unlisted last\n'
-            '    return sorted(rows, key=lambda a: (not size(a), *_RANK.get(a, (1, 0)), size(a), a))\n\n\n'
+            'def again(rows):   # lsc4-fleet: rows you gave up on, last: not used up, fewest tries, closest to a match, smallest; unlisted last\n'
+            '    return sorted(rows, key=lambda a: (not size(a), *_RANK.get(a, (False, 1, 0)), size(a), a))\n\n\n'
             'def fit(rows, count):   # lsc4-fleet: stop at BYTES of code once LEAST rows are in\n'
             '    out, total = [], 0\n'
             '    for a in rows[:count]:\n'
@@ -1075,7 +1086,7 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
             '            break\n'
             '        out.append(a)\n'
             '        total += size(a)\n'
-            '    return out\n\n' % (MAX_BYTES, rank or {}, list(first), tuple(budget)))
+            '    return out\n\n' % (biggest, rank or {}, list(first), tuple(budget)))
     src = src.replace(index.group(0), index.group(0) + size, 1)
     src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if int(f['size'] or 0) <= MAX_BYTES else None")
     src = src.replace(later, later.replace('skip)', 'skip) + again(gone - others - nothing)').replace('todo + ', 'todo + _FIRST + '))
@@ -1104,12 +1115,12 @@ def claim_rows(ag):
         sh(['git', '-C', RN, 'checkout', '-q', '--detach', 'origin/main'])
         wish = T + '/%s-first.txt' % ag.name   # rows the user wants in the next claim, first; one claim, then it is removed
         first = open(wish, encoding='utf-8').read().split() if os.path.exists(wish) else []
-        src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), retry_rank(glob.glob(T + '/fleet-state-*.json')),
-                                      claim_budget(ag), first)
+        src, capped = picker_source(open(RN + '/tools/nextbatch.py', encoding='utf-8').read(), retry_rank(glob.glob(T + '/fleet-state-*.json'), full_tries(ag)),
+                                      claim_budget(ag), first, max_bytes(ag))
         tool = 'tools/.nextbatch-fleet.py'
         open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src)
         if not capped:
-            log('%s claim error: the picker source changed, so this claim uses the repo order with no %d-byte cap' % (ag.name, MAX_BYTES))
+            log('%s claim error: the picker source changed, so this claim uses the repo order with no %d-byte cap' % (ag.name, max_bytes(ag)))
         p = subprocess.run([PY, '-I', RN + '/' + tool, '--cpp', '--count', str(claim_size(ag)), '--agent', ag.name,   # (from this app's folder)
                             '--model=' + ag.model], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS,
                            env=config.tool_env())   # (it runs gh and git by name: PATH holds only theirs and Windows' folders)
@@ -1851,7 +1862,21 @@ def selftest():
         systems = {'me': {'x'}, 'ann': {'z'}}
         assert ns['cpp_more']('me', systems, index, set()) == ['82000104', '82000108', '8200010C']
         assert ns['cpp_pick'](['82000100', '82000104', '82FFFFF0'], {}, set(), [], 5) == ['82000104', '82FFFFF0']
+        ns['_SIZES'].clear()
+        big, _ = picker_source(NBSRC, biggest=20000)   # an agent's own max_bytes: the same order, bigger rows after the small ones
+        ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
+        exec(compile(big, 'nextbatch_fleet', 'exec'), ns)
+        ns['local_csv'] = lambda path: index
+        assert ns['cpp_more']('me', systems, index, set()) == ['82000104', '82000108', '82000100', '8200010C']
+        assert ns['cpp_pick'](['82000104', '82000100'], {}, set(), [], 5) == ['82000104', '82000100']
     assert picker_source('nothing to patch') == ('nothing to patch', False)
+    keep_load = config.load
+    try:
+        for a, want in (({'name': 'muse', 'max_bytes': 20000}, 20000), ({'name': 'muse'}, MAX_BYTES), ({'name': 'other', 'max_bytes': 9}, MAX_BYTES)):
+            config.load = lambda *x: {'agents': [a]}
+            assert max_bytes(types.SimpleNamespace(name='muse')) == want, a
+    finally:
+        config.load = keep_load
     # rows we gave up on come back after every row never tried: fewest tries, then closest to a match, then smallest
     d = tempfile.mkdtemp()
     miss = lambda a, score: dict(addr=a, exact=False, score=score)
@@ -1860,7 +1885,11 @@ def selftest():
                         dict(results={'82000108': miss('82000108', '2/4'), '82000114': miss('82000114', None)})],
                '_checked': {}}, open(d + '/fleet-state-muse.json', 'w', encoding='utf-8'))
     rank = retry_rank(glob.glob(d + '/fleet-state-*.json'))
-    assert rank == {'82000108': (2, -0.5), '8200010C': (1, -0.75), '82000104': (1, -0.75), '82000114': (1, 0)}
+    assert rank == {'82000108': (False, 2, -0.5), '8200010C': (False, 1, -0.75), '82000104': (False, 1, -0.75), '82000114': (False, 1, 0)}
+    json.dump({'muse': [dict(results={'82000108': dict(miss('82000108', '39/40'), runs=240), '82000104': dict(miss('82000104', '1/4'), runs=199)})]},
+              open(d + '/used.json', 'w', encoding='utf-8'))
+    used = retry_rank([d + '/used.json'], 200)
+    assert used == {'82000108': (True, 1, -0.975), '82000104': (False, 1, -0.25)} and sorted(used, key=used.get) == ['82000104', '82000108']   # used up: last
     if NBSRC:
         src, capped = picker_source(NBSRC, rank)
         assert capped and 'again(gone - others - nothing)' in src

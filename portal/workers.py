@@ -48,7 +48,7 @@ class Log:
 
 def new_row(t):
     return dict(start=t, last=t, best=None, ratio=-1, compiles=0, replies=0, empty=0, tok=[0, 0], failed=None, why='',
-                restarts=0, phase='', since=t, error=False)
+                restarts=0, phase='', since=t, error=False, ended=False)
 
 
 def fold(events, calls):
@@ -75,7 +75,7 @@ def fold(events, calls):
         if what == 'error':
             r['error'] = True
         elif what == 'done':
-            r.update(compiles=e.get('runs') or r['compiles'], replies=e.get('replies') or r['replies'],
+            r.update(ended=True, compiles=e.get('runs') or r['compiles'], replies=e.get('replies') or r['replies'],
                      restarts=e.get('restarts', r['restarts']), listings=e.get('listings'), local=e.get('local_runs'))
         elif what != 'start':   # a reply: compile, repeat, empty, format, banned
             r['replies'] += 1
@@ -106,6 +106,9 @@ def batch_rows(agent, b, tries, born, now):
                        replies=res.get('replies') or row.get('replies'), best=[int(eq), int(tot)], secs=res.get('secs'), phase='')
         elif born is None and key:
             row.update(state='stopped', worker=key)
+        elif born is not None and r and r['ended']:
+            row = dict({k: row[k] for k in ('addr', 'bytes', 'agent', 'issue', 'batch')}, worker=None,   # its try in an earlier batch is over
+                       state='released' if a in b.get('released', []) else 'queued')
         elif born is not None and r and r['start'] >= born and not r['error']:
             row['state'] = 'running'
             if now - r['last'] > QUIET:
@@ -263,6 +266,9 @@ def selftest():
     assert {k: v['state'] for k, v in got.items()} == dict(A='running', B='error', C='running', D='exact', E='queued', F='running', G='queued')
     assert got['F']['phase'] == 'quiet' and got['D']['best'] == [9, 9] and got['D']['secs'] == 60 and got['E']['worker'] is None
     assert {x['state'] for x in batch_rows('x', b, {'x': r}, None, t) if x['addr'] in 'AFG'} == {'stopped'}
+    again = fold([ev(t - 5000, 'E', 'start'), ev(t - 4900, 'E', 'compile', builds=4, best=.9, eq=9, tot=10), ev(t - 4800, 'E', 'done', runs=200)], [])
+    e = next(x for x in batch_rows('x', b, {'x': again}, t - 5500, t) if x['addr'] == 'E')
+    assert e['state'] == 'queued' and e.get('phase') is None and e['worker'] is None   # missed in an earlier batch, claimed again: waiting, not quiet
     p = provider(calls, events, t)
     assert (p['replies'], p['empty'], p['codes'], p['median'], p['out_tpm'], p['compiles']) == (2, 1, {502: 1}, 35, 100, 1), p
     assert provider([], [], t)['median'] is None
