@@ -102,9 +102,10 @@ def wait_for_budget(b, say=print, sleep=time.sleep):
 
 
 class Pace:
-    """How many calls one key has running at once, set by what comes back. Calls wait here in line. Every WINDOW seconds in
-    which the limit was used in full and nearly every call succeeded it rises by one; it goes back when more calls bring no
-    more output, and at once after a 429. What it learned is kept in state/, so a restart goes on from there."""
+    """How many calls one key has running at once, set by what comes back. Calls wait here in line. Every WINDOW seconds (up
+    to three of them while replies are few) in which the limit was used in full and nearly every call succeeded it rises by
+    one; it goes back when more calls bring no more output, and at once after a 429. What it learned is kept in state/, so a
+    restart goes on from there."""
     START, LOW, MOST, WINDOW = 10, 3, 40, 300
     HOLD, WALL = 900, 1800   # seconds it stays put after more calls didn't help, and under a limit a 429 showed
     OLD = 12 * 3600          # a limit learned longer ago than this says little about the provider now
@@ -210,7 +211,10 @@ class Pace:
         bad, s = len(m.events) - len(good), dict(
             replies=len(good), failed=len(m.events) - len(good), rpm=round(len(good) * 60 / secs, 2),
             out_tpm=round(sum(e[3] for e in good) * 60 / secs), median=round(statistics.median(e[2] for e in good)) if good else None)
-        full, limited = m.peak >= was and secs < 2 * m.WINDOW, any(e[1] == 429 for e in m.events)
+        full, limited = m.peak >= was and secs < 4 * m.WINDOW, any(e[1] == 429 for e in m.events)
+        if full and not limited and now >= m.rest and was >= m.START and len(good) < min(8, was) and not (
+                len(m.events) >= 6 and bad * 4 >= len(m.events)) and secs < 3 * m.WINDOW:
+            return   # long replies: the window goes on until there are enough of them, else it would never judge
         top = min(m.MOST, m.wall if now < m.walled else m.MOST)
         if full and len(good) >= min(8, was) and bad * 10 <= len(m.events):
             m.seen.append((was, s['out_tpm']))

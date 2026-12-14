@@ -21,8 +21,8 @@ The tile fills these in. You can change them on the settings page:
 | Stream replies | on | its gateway drops a request that stays silent for 5 minutes (error 502) |
 | Spending limit | $13 an hour | keeps a shared account from running away |
 
-**Rows at once** has no fixed number here. The fleet starts with 10 calls at a time, and every 5 minutes it looks at what
-came back:
+**Rows at once** has no fixed number here. The fleet starts with 10 calls at a time, and every 5 minutes (up to 15 while
+replies are few) it looks at what came back:
 
 - All 10 were in use and nearly every call succeeded: one more, up to 40.
 - Output over the last hour no longer grew with the number of calls: back by 3, and no rise for 15 minutes.

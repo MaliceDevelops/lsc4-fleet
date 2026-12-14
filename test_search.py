@@ -398,6 +398,11 @@ class Pacing(unittest.TestCase):
         self.assertEqual((seen[0], seen[-1]), (10, m.MOST))   # a provider with room to spare: up to the most the fleet runs
         self.assertGreater(m.rows(), m.limit)
 
+    def test_long_replies(self):
+        m = self.pace()   # 12-14: at 10 calls only 7 replies came in 5 minutes; under 8 each window was thrown away, for good
+        _, seen = self.run_for(m, 3, secs=430)
+        self.assertGreater(seen[-1], 20)
+
     def test_stops_where_more_brings_nothing(self):
         m = self.pace()
         rate, seen = self.run_for(m, 8, takes=18)   # it works on 18 at once; more only wait there
