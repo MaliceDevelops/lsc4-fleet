@@ -13,7 +13,7 @@ const STATES = [['running', 'Running', r => r.state === 'running' || r.state ===
   ['error', 'Failed, will retry', r => r.state === 'error'], ['released', 'Handed back', r => r.state === 'released']];
 // what a running row's worker does now: the last thing calls.jsonl or events.jsonl said about it
 const PHASE = { ask: ['Thinking', 'cop', 'Waiting for the model’s reply'], reply: ['Compiling', 'ok', 'Compiling the reply and comparing it with the game'],
-  failed: ['Retrying', 'amber', 'The last call failed; it waits, then asks again'], hold: ['Spending limit', 'amber', 'Waiting until the last hour cost less than the limit'],
+  failed: ['Retrying', 'amber', 'The last call failed; it waits, then asks again'], line: ['In line', '', 'Waits for another call of this key to end: the limit follows what the provider keeps up with'], hold: ['Spending limit', 'amber', 'Waiting until the last hour cost less than the limit'],
   quiet: ['Quiet', 'bad', 'Nothing logged for 20 minutes'], '': ['Working', 'cop', 'Between two logged steps'] };
 const STATE = { stopped: ['Stopped', 'bad', 'The fleet of this agent does not run'], queued: ['Queued', '', 'Waits for a free worker'],
   exact: ['Exact', 'ok', ''], missed: ['Missed', 'bad', ''], error: ['Failed', 'amber', 'Its model call failed for good; the batch tries it again'],
@@ -78,6 +78,7 @@ function draw() {
     const p = a.provider || {}, bad = Object.entries(p.codes || {}), s = a.spending;
     const facts = !a.up ? ['not running'] : [`${p.rpm ?? 0} replies/min`, `${many(p.compiles || 0, 'compile')}`,
       p.median != null && `${dur(p.median)} a reply`, p.out_tpm != null && `${tok(p.out_tpm)} tokens out/min`,
+      ...(a.pace || []).map((x, i) => `<span title="${esc(x.note || '')}. It rises while the provider keeps up.">${a.pace.length > 1 ? `key ${i + 1}: ` : ''}${num(x.running)} of at most ${num(x.limit)} calls at once</span>`),
       p.empty && `<span class="amber">${many(p.empty, 'empty reply', 'empty replies')}</span>`,
       bad.length ? `<span class="amber">failed: ${bad.map(([c, n]) => `${num(n)} × ${esc(c)}`).join(', ')}</span>` : p.known && 'no failed calls',
       s && `<span class="${s.usd >= s.limit ? 'amber' : ''}" title="The whole account, whoever else uses the key">${s.at ? `$${s.usd.toFixed(2)} of $${s.limit} in the last hour` : `limit $${s.limit} an hour, nothing read yet`}</span>`];

@@ -62,7 +62,7 @@ def fold(events, calls):
         if r is None:
             continue   # its start is older than what was read
         r['last'] = e['t']
-        if what in ('ask', 'reply', 'failed', 'hold'):   # calls.jsonl
+        if what in ('ask', 'reply', 'failed', 'hold', 'line'):   # calls.jsonl
             if what != r['phase']:
                 r['since'] = e['t']
             r['phase'], r['failed'] = what, (r['failed'] or 0) + (what == 'failed')   # None: its worker keeps no call log yet
@@ -144,6 +144,26 @@ def spending(agent, keys, limit, state, now):
     return {'usd': round(usd, 2), 'limit': limit * max(keys, 1), 'at': at}
 
 
+def paces(a, state=None):
+    """What provider.Pace last wrote for each key of an adaptive agent; None for one with a fixed number of rows."""
+    if a.get('adaptive') is not True:
+        return None
+    out = []
+    for n in range(1, max(len(a.get('keys') or []), 1) + 1):
+        try:
+            with open('%s/%s/pace%d.json' % (state or config.STATE, a['name'], n), encoding='utf-8') as f:
+                out.append({k: v for k, v in json.load(f).items() if k in ('limit', 'rows', 'running', 'waiting', 'note')})
+        except (OSError, ValueError, AttributeError):   # nothing yet, or being replaced
+            pass
+    return out
+
+
+def per_key(a, state=None):
+    """Rows each key works on at once, as far as settings.json and Pace say."""
+    p = paces(a, state)
+    return round(sum(x.get('rows', 0) for x in p) / len(p)) if p else a.get('jobs')
+
+
 LAST_CPU = []
 
 
@@ -205,7 +225,7 @@ def view(running, state=None, settings=None, now=None):
             rows += mine
             agents.append(dict(
                 name=name, model=a.get('api_model'), up=up, batch=b['num'], issue=b.get('issue'), pr=b.get('pr'), loop=a.get('loop') or 'rounds',
-                slots=(a.get('jobs') or 0) * max(len(a.get('keys') or []), 1), activity=activity if up else None,
+                slots=(per_key(a, state) or 0) * max(len(a.get('keys') or []), 1), pace=paces(a, state) if up else None, activity=activity if up else None,
                 spending=spending(name, len(a.get('keys') or []), float(a.get('usd_per_hour') or 0), state, t),
                 provider=provider([c for _, c in logs.values() for c in c], [e for e, _ in logs.values() for e in e], t)))
         out = {'now': t, 'agents': agents, 'rows': rows, 'machine': machine(), 'span': SPAN}
@@ -228,6 +248,14 @@ def selftest():
     a = r['A']
     assert (a['compiles'], a['replies'], a['empty'], a['failed'], a['restarts'], a['best'], a['tok']) == (4, 3, 1, 1, 1, [7, 9], [30, 9]), a
     assert a['phase'] == 'ask' and a['since'] == t - 30 and a['start'] == t - 400 and r['C']['phase'] == 'reply' and r['B']['error'] and r['B']['failed'] is None
+    with tempfile.TemporaryDirectory() as d:
+        os.mkdir(d + '/x')
+        a = {'name': 'x', 'jobs': 10, 'adaptive': True, 'keys': ['x_1', 'x_2']}
+        assert paces(a, d) == [] and per_key(a, d) == 10   # nothing known before its first call
+        with open(d + '/x/pace1.json', 'w') as f:
+            json.dump(dict(at=t, limit=12, rows=15, running=11, waiting=2, note='it kept up', last={}), f)
+        assert paces(a, d) == [dict(limit=12, rows=15, running=11, waiting=2, note='it kept up')] and per_key(a, d) == 15
+        assert paces(dict(a, adaptive=False), d) is None and per_key(dict(a, adaptive=False), d) == 10
     b = {'num': 2, 'issue': '1', 'final': False, 'pr': None, 'rows': [['-', x, 64, ''] for x in 'ABCDEFG'], 'released': [],
          'running': {'A': 'x', 'F': 'x', 'G': 'x'}, 'queue': ['B', 'C', 'E'],   # saved before C began; G ran before a restart
          'results': {'D': {'exact': True, 'score': '9/9', 'runs': 4, 'replies': 2, 'tokens': [7, 8], 'secs': 60, 'key': 'x'}}}

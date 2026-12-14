@@ -24,7 +24,7 @@ every batch and claim no more.
 """
 import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
-import config, harness
+import config, harness, provider
 
 T, PY = harness.TOOLS, harness.PY
 SETTINGS = config.load()
@@ -111,6 +111,12 @@ def change(r):
          if l[:1] in '+-' and l[:3] not in ('+++', '---') and l[1:].strip()]
     side = lambda c: ' / '.join(['`%s`' % config.plain(l[1:].strip()) for l in d if l[0] == c][:2]) or 'nothing'
     return '%s in place of %s' % (side('+'), side('-'))
+
+
+def slots(ag, key):
+    """How many rows this key works on at once: the agent's `jobs`, or what its provider keeps up with (`adaptive`)."""
+    p = provider.pace(harness.BACKENDS.get(key))
+    return p.rows() if p else ag.jobs
 
 
 class Agent:
@@ -494,8 +500,8 @@ def worker(ag, key):
                 time.sleep(15)
             log('%s: proxy back' % key)
         with LOCK:
-            while not (b := next((b for b in ag.batches if b['queue']), None)):
-                LOCK.wait()
+            while not (b := next((b for b in ag.batches if b['queue']), None)) or ag.busy[key] >= slots(ag, key):
+                LOCK.wait(15)   # (how many rows an adaptive key takes changes without a word)
             addr = b['queue'].pop(0)
             b['running'][addr] = key
             ag.busy[key] += 1
@@ -977,7 +983,7 @@ CLAIM_BYTES_PER_ROW = 64   # a claim holds about this many bytes of code per row
 
 def claim_budget(ag):
     """(bytes of code a claim may hold, the fewest rows it takes): one row a slot, so every slot starts with one."""
-    return ag.count * CLAIM_BYTES_PER_ROW, len(ag.keys) * ag.jobs
+    return ag.count * CLAIM_BYTES_PER_ROW, sum(slots(ag, k) for k in ag.keys)
 
 
 MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut
@@ -1174,7 +1180,7 @@ def tick(ag):
                  'other: not started'))
     with LOCK:
         # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
-        ready = b and not b['queue'] and 2 * sum(ag.jobs - ag.busy[k] for k in ag.keys) >= len(ag.keys) * ag.jobs
+        ready = b and not b['queue'] and 2 * sum(max(0, slots(ag, k) - ag.busy[k]) for k in ag.keys) >= sum(slots(ag, k) for k in ag.keys)
     if ready:
         finalize(ag, b)
     for x in ag.batches:   # a tail row that missed is released now: an unreleased miss makes nextbatch refuse the next claim
@@ -1789,14 +1795,16 @@ def main():
         ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(WT + '/matches.csv').read().splitlines()[1:]}
         for k in ag.keys:
             os.makedirs('%s/%s/harness' % (T, k), exist_ok=True)
-            for _ in range(ag.jobs):
+            p = provider.pace(harness.BACKENDS[k])
+            for _ in range(type(p).MOST + type(p).MOST // 4 if p else ag.jobs):   # (an adaptive key's threads mostly wait for their turn)
                 threading.Thread(target=worker, args=(ag, k), daemon=True).start()
     threading.Thread(target=base, daemon=True).start()   # the first full check runs while the first batch does
     threading.Thread(target=keepup, daemon=True).start()
     if SETTINGS['sandbox']:
         import sandbox
         sandbox.ON = True   # only this process keeps containers open (settings: sandbox_warm)
-    log('fleet up: ' + ', '.join('%s on %d keys x %d, %d rows a claim' % (g.name, len(g.keys), g.jobs, g.count) for g in AGENTS))
+    log('fleet up: ' + ', '.join('%s on %d keys x %s, %d rows a claim' % (g.name, len(g.keys), '%d (adaptive)' % slots(g, g.keys[0]) if provider.pace(
+        harness.BACKENDS[g.keys[0]]) else g.jobs, g.count) for g in AGENTS))
     for ag in AGENTS:   # one supervisor per agent: a 10-minute nextbatch claim for one never holds up another
         threading.Thread(target=supervise, args=(ag,), daemon=True).start()
     while True:

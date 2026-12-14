@@ -454,7 +454,7 @@ def fleet_setup(s=None):
     """Per agent from settings.json: keys, jobs per key, claim size, stop time, and its harness workers (one per key)."""
     s = s or config.load()
     ws = config.workers(s)
-    return {a['name']: dict(keys=len(a.get('keys') or []), jobs=a.get('jobs'), claim=a.get('batch'), stop_at=a.get('stop_at'),
+    return {a['name']: dict(keys=len(a.get('keys') or []), jobs=workers.per_key(a), adaptive=a.get('adaptive') is True, claim=a.get('batch'), stop_at=a.get('stop_at'),
                             workers=[w for w, i in ws.items() if i.get('agent') == a['name']]) for a in s.get('agents', [])}
 
 
@@ -489,7 +489,7 @@ def fleet_timeline(path=None, setup=None):
         ts = [(t, w) for (a, w), t in last.items()]
         su = setup.get(ag) or {}
         done = [e for w in su.get('workers', []) for e in list(EVENTS.get(w, [])) if e.get('what') == 'done' and now - e['t'] < 1800]
-        out.append({'keys': su.get('keys'), 'jobs': su.get('jobs'), 'claim': su.get('claim'), 'stop_at': su.get('stop_at'),
+        out.append({'keys': su.get('keys'), 'jobs': su.get('jobs'), 'adaptive': su.get('adaptive'), 'claim': su.get('claim'), 'stop_at': su.get('stop_at'),
                     'pace': 2 * len(done), 'pace_exact': 2 * sum(bool(e.get('exact')) for e in done),'agent': ag, 'started': min((t for t, w in ts if w == 'start'), default=None),
                     'ended': max((t for t, w in ts if w == 'done'), default=None) if b['final'] else None, 'batch': b['num'], 'issue': b.get('issue'), 'pr': b.get('pr'), 'final': b['final'],
                     'cells': cells, 'tips': tips, 'activity': act[0] if act else None, 'bytes': sum(r[2] for r in b['rows']),
@@ -915,9 +915,11 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'stream', 'effort', 'usd_per_hour') if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
+            if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
+                b.pop('adaptive', None)   # `jobs` rows at once
             if b.get('stream') is not True:
                 b.pop('stream', None)
             if b.get('effort') not in ('low', 'medium', 'high', 'max'):
@@ -1364,7 +1366,7 @@ def selftest():
                         {'t': 3.0, 'addr': 'Z', 'what': 'start'},   # Z: not in the batch
                         {'t': time.time() - 60, 'addr': 'Y', 'what': 'done', 'exact': True}]   # Y: an earlier batch's, 1 min ago
     setup = {'muse': dict(keys=2, jobs=4, claim=200, stop_at=9e9, workers=['t-muse'])}
-    assert fleet_timeline(d + '/fl.json', setup) == [{'keys': 2, 'jobs': 4, 'claim': 200, 'stop_at': 9e9, 'pace': 2, 'pace_exact': 2,
+    assert fleet_timeline(d + '/fl.json', setup) == [{'keys': 2, 'jobs': 4, 'adaptive': None, 'claim': 200, 'stop_at': 9e9, 'pace': 2, 'pace_exact': 2,
                                                'agent': 'muse', 'started': 5.0, 'ended': None, 'batch': 2, 'issue': None, 'pr': None, 'final': False,
                                                'cells': 'emrq', 'tips': [['A', 4, 'muse', None], ['B', 4, 'muse2', None],
                                                                                  ['C', 4, 'muse2', None], ['D', 4, None, None]],
@@ -1429,6 +1431,9 @@ def selftest():
         assert st['xdk'] == 'C:/x/XDK' and st['agents'][0]['keys'] == ['muse_1'] and st['agents'][0]['jobs'] == 4
         st['agents'][0]['stop_at'] = 123
         config.save(st)
+        for on, connect, want in ((True, 'direct', True), ('yes', 'direct', None), (True, 'claude-cli', None)):
+            save_settings({'agents': [{'name': 'muse', 'connect': connect, 'jobs': 4, 'adaptive': on}]})
+            assert config.load()['agents'][0].get('adaptive') is want, (on, connect)
         save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}]})
         assert config.load()['agents'][0]['stop_at'] == 123   # the page never sends it; saving keeps it
         assert st['report_to_map'] is True   # a new install starts with it on

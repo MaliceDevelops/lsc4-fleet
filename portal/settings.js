@@ -57,7 +57,8 @@ function agentForm(a, i) {
       <label class="f"><span>How it connects</span><select data-k="connect">${Object.entries(CONNECT).map(([k, v]) => `<option value="${k}" ${a.connect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       ${a.connect === 'direct' ? field(a, 'base_url', 'API address', 'base URL, before /chat/completions') : ''}
       ${field(a, 'api_model', 'Model id', cli ? 'empty: the CLI\'s default' : 'exactly as the provider names it')}
-      ${field(a, 'jobs', 'Functions at the same time', '', 'type="number" min="1" max="16"')}
+      ${!cli && a.adaptive === true ? '' : field(a, 'jobs', 'Functions at the same time', '', 'type="number" min="1" max="16"')}
+      ${cli ? '' : `<label class="f"><span>As many as the provider keeps up with</span><input type="checkbox" class="switch" data-k="adaptive" ${a.adaptive === true ? 'checked' : ''}><small>${a.adaptive === true ? 'on: functions at the same time rise while more of them bring more output, and drop when the provider refuses' : 'sets the functions at the same time by itself, from the replies that come back'}</small></label>`}
       ${field(a, 'batch', 'Functions per batch (one PR)', '', 'type="number" min="1" max="200"')}
     </div>
     <details class="more"><summary>More options</summary><div class="fields">${more}</div></details>
@@ -353,7 +354,7 @@ $('#agents').onclick = async e => {
   } catch (err) { /* shown in #err */ }
 };
 // a change of connection shows that connection's fields
-$('#agents').onchange = e => { if (e.target.dataset.k === 'connect') { V.settings = readForm(); draw(V); } };
+$('#agents').onchange = e => { if (['connect', 'adaptive'].includes(e.target.dataset.k)) { V.settings = readForm(); draw(V); } };
 const fleet = action => async () => {
   try {
     if (dirty) await save();

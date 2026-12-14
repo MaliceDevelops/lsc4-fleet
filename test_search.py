@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config   # the real one: the checks of a source are the harness's, and read it; config.scratch() keeps this PC's own state out
+real_workers = config.workers
 config.workers = lambda s=None: {}
 config.keys = lambda: {'mikus_1': 'a-saved-key'}
 import harness as h
@@ -353,6 +354,162 @@ void f(int* p) {
             m.total, usd[0] = (lambda: usd[0]), 2
             now[0] += 60
             self.assertEqual(m.spent(), 0)   # the provider's total started over
+
+
+class Pacing(unittest.TestCase):
+    """provider.Pace on a clock of its own: a stub provider answers as many calls as it can take."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.file, self.now = tmp.name + '/pace1.json', 0.0
+
+    def pace(self):
+        return provider.Pace(self.file, clock=lambda: self.now)
+
+    def run_for(self, m, hours, takes=10 ** 6, refuses=10 ** 6, secs=170, wobble=.15, bad=0, want=10 ** 6):
+        """Calls for so many hours, one step a second. takes: how many it works on at full speed, more share it; refuses:
+        a 429 when more run; bad: the share that fails with a 502; want: how many rows there are to ask for."""
+        import random
+        rnd, calls, done, seen, end = random.Random(4), [], 0, [], self.now + hours * 3600
+        while self.now < end:
+            self.now += 1
+            with m.cv:
+                m.adjust()
+                while m.active < min(m.limit, want) and self.now >= max(m.next, m.rest):
+                    m.next, m.active = self.now + m.spacing, m.active + 1
+                    m.peak = max(m.peak, m.active)
+                    calls.append([self.now, secs * rnd.uniform(1 - wobble, 1 + wobble), m.active > refuses])
+                for c in calls[:]:
+                    c[1] -= min(1, takes / max(1, len(calls)))
+                    if c[2] or c[1] <= 0:
+                        calls.remove(c)
+                        ok = not c[2] and rnd.random() >= bad
+                        m.record(self.now - c[0], ok, 200 if ok else 429 if c[2] else 502, tokens=12000 if ok else 0)
+                        m.active -= 1
+                        done += ok
+            seen.append(m.limit)
+        with m.cv:
+            m.active = 0
+        return done / hours, seen
+
+    def test_rises_while_it_helps(self):
+        m = self.pace()
+        rate, seen = self.run_for(m, 4)
+        self.assertEqual((seen[0], seen[-1]), (10, m.MOST))   # a provider with room to spare: up to the most the fleet runs
+        self.assertGreater(m.rows(), m.limit)
+
+    def test_stops_where_more_brings_nothing(self):
+        m = self.pace()
+        rate, seen = self.run_for(m, 8, takes=18)   # it works on 18 at once; more only wait there
+        late = seen[len(seen) // 2:]
+        self.assertTrue(15 < sum(late) / len(late) < 22 and max(late) < 30, (min(late), max(late)))
+        self.assertGreater(rate, .85 * 18 * 3600 / 170)
+
+    def test_hard_limit(self):
+        m = self.pace()
+        rate, seen = self.run_for(m, 8, refuses=14)
+        late = seen[len(seen) // 4:]
+        self.assertGreater(sum(late) / len(late), 13)   # it stays at the limit, and seldom tries one more
+        self.assertLessEqual(max(late), 15)
+        m = self.pace()
+        rate, seen = self.run_for(m, 3, refuses=5)   # fewer than it starts with
+        self.assertLessEqual(max(seen[len(seen) // 3:]), 6)
+        self.assertGreaterEqual(min(seen), m.LOW)
+
+    def test_errors_and_few_rows(self):
+        m = self.pace()
+        _, seen = self.run_for(m, 3, bad=.35)   # a provider with 502s isn't full: no rise, and never under the start
+        self.assertEqual((min(seen), max(seen) <= 12), (10, True))
+        m = self.pace()
+        m.limit = 10
+        _, seen = self.run_for(m, 2, want=6)   # too few rows to fill it says nothing about more
+        self.assertEqual(set(seen), {10})
+
+    def test_one_burst_is_one_cut(self):
+        m = self.pace()
+        m.active = 10
+        with m.cv:
+            for _ in range(4):
+                m.record(1, status=429, retry_after=120)
+                m.active -= 1
+        self.assertEqual((m.limit, m.wall, m.rest), (8, 9, 120))
+        self.now, m.active = 400, 8
+        m.record(1, status=429)
+        self.assertEqual(m.limit, 6)   # later, under the limit it had shown: a cut of its own
+        m.wall, m.limit, m.active, self.now = 14, 15, 15, 3000
+        m.record(1, status=429)
+        self.assertEqual((m.limit, m.walled), (14, 3000 + 4 * m.WALL))   # one more was tried: only that one goes
+        self.now = 600
+        m.record(1, ok=True, tokens=5)
+        self.assertEqual(m.burst, 0)
+
+    def test_line_and_restart(self):
+        m = provider.Pace(self.file)
+        m.spacing, m.limit, order, waits = 0, 1, [], []
+        go = threading.Event()
+
+        def row(i):
+            with m.call(lambda: waits.append(i)) as out:
+                order.append(i)
+                if i == 0:
+                    go.wait(5)
+                out.update(ok=True, tokens=1)
+        ts = []
+        for i in range(4):
+            ts.append(threading.Thread(target=row, args=(i,), daemon=True))
+            ts[-1].start()
+            for _ in range(400):
+                if len(order) + len(m.waiting) > i:
+                    break
+                h.time.sleep(.005)
+        go.set()
+        for t in ts:
+            t.join(10)
+        self.assertEqual((order, waits, m.active, len(m.waiting)), ([0, 1, 2, 3], [1, 2, 3], 0, 0))   # in the order they came
+        with self.assertRaises(ValueError):
+            with m.call():
+                raise ValueError   # not counted, and its place is free again
+        self.assertEqual((m.active, len(m.events)), (0, 4))
+        m.limit, m.saved = 17, float('-inf')
+        m.save()
+        self.assertEqual((self.pace().limit, self.pace().note), (17, 'as before the restart'))
+        o = json.loads(Path(self.file).read_text())
+        Path(self.file).write_text(json.dumps(dict(o, at=o['at'] - 13 * 3600)))
+        self.assertEqual(self.pace().limit, 10)   # too long ago
+        Path(self.file).write_text('{')
+        self.assertEqual(self.pace().limit, 10)
+
+    def test_ask_and_slots(self):
+        """harness.ask() tells the Pace what came back, and the fleet takes as many rows as it says."""
+        import io, fleet
+        m = provider.Pace(self.file)
+        m.spacing = 0
+        answers = [h.urllib.error.HTTPError('u', 502, 'bad gateway', {}, io.BytesIO(b'')), None,
+                   h.urllib.error.HTTPError('u', 401, 'no', {}, io.BytesIO(b'{}'))]
+
+        def urlopen(req, timeout):
+            self.assertEqual(m.active, 1)
+            if e := answers.pop(0):
+                raise e
+            return types.SimpleNamespace(headers={}, read=lambda: b'{"choices": [{"message": {"content": "hi"}}], "usage": {"completion_tokens": 7}}')
+        w = dict(agent='a', connect='direct', api_model='m', key='k', url='http://127.0.0.1/x', max_tokens=5, adaptive=True)
+        with patch.object(provider, 'pace', lambda b: m if b and b.get('adaptive') else None), patch.object(h.urllib.request, 'urlopen', urlopen), \
+                patch.object(h.time, 'sleep', lambda s: self.assertEqual(m.active, 0)), patch.dict(h.BACKENDS, {'a': w, 'b': dict(w, adaptive=False)}):
+            self.assertEqual(h.ask('a', [], [0, 0]), 'hi')
+            self.assertEqual([(e[0], e[1], e[3]) for e in m.events], [(False, 502, 0), (True, 0, 7)])
+            with self.assertRaisesRegex(RuntimeError, '401'):
+                h.ask('a', [], [0, 0])
+            self.assertEqual((len(m.events), m.active), (2, 0))   # a refused key says nothing about how many calls it takes
+            ag = types.SimpleNamespace(jobs=3, keys=['a', 'b'], count=1)
+            m.limit = 16
+            self.assertEqual([fleet.slots(ag, k) for k in ag.keys], [20, 3])
+            self.assertEqual(fleet.claim_budget(ag)[1], 23)
+        self.assertIsNone(provider.pace(dict(w, adaptive=False)))
+
+    def test_agents(self):
+        mk = lambda **k: real_workers(dict(config.DEFAULTS, agents=[dict(dict(name='mk', preset='mikus', connect='direct', base_url='https://x/v1'), **k)]))['mk']
+        self.assertTrue(mk(adaptive=True)['adaptive'] and config.PRESETS['mikus']['defaults']['adaptive'])
+        self.assertFalse(mk()['adaptive'] or mk(adaptive=True, connect='claude-cli')['adaptive'])
 
 
 if __name__ == '__main__':

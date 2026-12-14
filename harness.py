@@ -16,7 +16,7 @@ Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: 
 (the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
 matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
 """
-import argparse, concurrent.futures as cf, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, concurrent.futures as cf, contextlib, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config
 import harness_feedback as hf
@@ -301,7 +301,8 @@ CALLER = threading.local()   # .addr: the row this thread works on, for log_call
 
 def log_call(worker, what, **more):
     """One line in state/<worker>/harness/calls.jsonl for the portal's Workers page. what: ask (a model call goes out),
-    reply, failed (it is tried again, or the row is given up), hold (waiting for the spending limit)."""
+    reply, failed (it is tried again, or the row is given up), hold (waiting for the spending limit), line (waiting for a
+    call of the same key to end, provider.Pace)."""
     if getattr(CALLER, 'addr', None):
         if 'why' in more:   # an error can quote the key it was sent
             more['why'] = config.scrub(more['why'])[:200]
@@ -342,19 +343,31 @@ def ask(worker, messages, usage, effort=None):
     if b.get('stream'):
         body.update(stream=True, stream_options={'include_usage': True})
     key = b['key'] if b['connect'] == 'direct' else config.proxy_key(worker)   # a LiteLLM proxy holds the real key itself
+    pace = provider.pace(b)   # None: the agent has a fixed number of rows
     for attempt in range(4):
         while (wait := REST.get(worker, 0) - time.time()) > 0:
             time.sleep(min(wait, 5) + random.random())   # not all at once when it ends
         provider.wait_for_budget(b, say)
-        t0 = time.time()
-        log_call(worker, 'ask', **({'effort': body['reasoning_effort']} if body.get('reasoning_effort') else {}))
         try:
-            req = urllib.request.Request(b['url'], json.dumps(body).encode(), {'Content-Type': 'application/json',
-                                                                               'Authorization': 'Bearer ' + key})
-            resp = urllib.request.urlopen(req, timeout=900)
-            RATE[worker] = {k.lower(): v for k, v in resp.headers.items() if 'ratelimit' in k.lower()} or None
-            r = provider.read_stream(resp) if b.get('stream') else json.load(resp)
-            u = r.get('usage') or {}
+            with pace.call(lambda: log_call(worker, 'line')) if pace else contextlib.nullcontext({}) as out:
+                t0 = time.time()
+                log_call(worker, 'ask', **({'effort': body['reasoning_effort']} if body.get('reasoning_effort') else {}))
+                try:
+                    req = urllib.request.Request(b['url'], json.dumps(body).encode(), {'Content-Type': 'application/json',
+                                                                                       'Authorization': 'Bearer ' + key})
+                    resp = urllib.request.urlopen(req, timeout=900)
+                    RATE[worker] = {k.lower(): v for k, v in resp.headers.items() if 'ratelimit' in k.lower()} or None
+                    r = provider.read_stream(resp) if b.get('stream') else json.load(resp)
+                    u = r.get('usage') or {}
+                    out.update(ok=True, tokens=u.get('completion_tokens') or 0)
+                except urllib.error.HTTPError as e:
+                    if e.code in (408, 429) or e.code >= 500:   # (a bad request or key says nothing about how many calls it takes)
+                        after = (e.headers or {}).get('Retry-After') or ''
+                        out.update(status=e.code, retry_after=min(int(after), 900) if after.isdigit() else 0)
+                    raise
+                except Exception:
+                    out.update(status=0)
+                    raise
             usage[0] += u.get('prompt_tokens', 0); usage[1] += u.get('completion_tokens', 0)
             text = r['choices'][0]['message'].get('content') or ''
             log_call(worker, 'reply', secs=round(time.time() - t0, 1), tok=[u.get('prompt_tokens', 0), u.get('completion_tokens', 0)])
@@ -367,6 +380,8 @@ def ask(worker, messages, usage, effort=None):
                 continue
             if 400 <= e.code < 500 and e.code not in (408, 429):   # a bad request or key: retrying won't help
                 break
+            if e.code == 429 and pace:   # its line rests for everyone already
+                continue
             if e.code == 429:
                 after = (e.headers or {}).get('Retry-After') or ''
                 REST[worker] = max(REST.get(worker, 0), time.time() + (min(int(after), 900) if after.isdigit() else 20 * (attempt + 1)))
