@@ -270,6 +270,12 @@ def start_portal():
     return launch([PY, '-I', 'server.py'], PORTAL[0], T + '/portal.log')
 
 
+def revive_portal():
+    """The portal, started by a process of its own that ends: as this fleet's child it would go with it when stop() ends
+    the fleet's whole process tree, and the Stop button runs in the portal: the fleets after this one then kept running."""
+    return launch([PY, '-I', config.HERE + '/fleet.py', '--portal'], config.HERE, T + '/portal-start.log')
+
+
 def start_proxy(k):
     argv, d, env = config.proxy_argv(k, harness.BACKENDS[k])
     return launch(argv, d, d + '/proxy.log', env)
@@ -279,7 +285,7 @@ def services():
     """name -> (port, how to start it): every LiteLLM proxy this fleet's keys use, and the portal."""
     out = {k: (harness.BACKENDS[k]['port'], lambda k=k: start_proxy(k)) for ag in AGENTS for k in ag.keys if harness.BACKENDS[k]['port']}
     if KEEP_PORTAL:
-        out['portal'] = (PORTAL[1], start_portal)
+        out['portal'] = (PORTAL[1], revive_portal)
     return out
 
 
@@ -1424,7 +1430,15 @@ def selftest():
     assert list(services()) == ['ergo'] and services()['ergo'][0] == 4100
     global KEEP_PORTAL
     KEEP_PORTAL = True
-    assert services()['portal'][0] == PORTAL[1]
+    port, start = services()['portal']
+    assert port == PORTAL[1]
+    keep_launch, argv = globals()['launch'], []
+    globals()['launch'] = lambda a, *_: argv.append(a)
+    try:
+        start()
+    finally:
+        globals()['launch'] = keep_launch
+    assert argv == [[PY, '-I', config.HERE + '/fleet.py', '--portal']], argv   # never its own child: stop() ends those
     KEEP_PORTAL = False
     AGENTS.clear()
     with flock('fleet-selftest', 60):   # taken, held, released; a stale one is taken over
