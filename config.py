@@ -529,8 +529,11 @@ def exes(s=None):
 
 def find(name):
     """Where Windows finds name on the PATH this started with (never in the working folder: see the top); opencode, else
-    as the OpenCode desktop app ships it."""
+    as the OpenCode desktop app ships it. Git for Windows' own mingw64/bin/git.exe, first on PATH in Git Bash, gives way to
+    its cmd/git.exe: only that one finds Git's shell with PATH as safe_path has it, and every sign-in through gh needs it."""
     p = shutil.which(name, path=FIND_PATH)
+    if name == 'git' and p and (m := re.fullmatch(r'(.+)[\\/](?:mingw64|clangarm64|usr)[\\/]bin[\\/]git\.exe', p, re.I)) and os.path.isfile(m[1] + '/cmd/git.exe'):
+        p = m[1] + '/cmd/git.exe'
     oc = os.path.expandvars(r'%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe')
     return (p or (oc if name == 'opencode' and os.path.isfile(oc) else '')).replace('\\', '/')
 
@@ -1432,6 +1435,22 @@ BASE_PY = getattr(sys, '_base_executable', sys.executable)   # the self-tests' P
 # launcher that, ended, ends all under it, so a test of ending a tree would pass with no tree ending done
 
 
+def selftest_find():
+    """Started from Git Bash, git is still Git for Windows' cmd/git.exe (find)."""
+    g, keep = globals(), FIND_PATH
+    d = tempfile.mkdtemp().replace('\\', '/')
+    try:
+        for p in ('/Git/mingw64/bin', '/Git/cmd', '/Other/mingw64/bin'):
+            os.makedirs(d + p)
+            open(d + p + '/git.exe', 'w').close()
+        for first, want in (('/Git/mingw64/bin', '/Git/cmd'), ('/Git/cmd', '/Git/cmd'), ('/Other/mingw64/bin', '/Other/mingw64/bin')):
+            g['FIND_PATH'] = d + first
+            assert os.path.normcase(find('git')) == os.path.normcase(d + want + '/git.exe'), (first, find('git'))
+    finally:
+        g['FIND_PATH'] = keep
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def selftest_r10():
     """Round 10: programs by checked full path, never from the working folder; a compile's whole process tree ends at its
     limit; folders above a guarded one and its owner count; a place on this PC is found in any spelling."""
@@ -2033,6 +2052,7 @@ def selftest():
     ku, unsigned = unsigned, lambda *a, **k: ''   # (their fake programs are copies of Windows' own: signed by Microsoft, or not at all)
     kpo, policy = policy, lambda n: '' if n == 'opencode' else kpo(n)   # (and OpenCode's settings folder came later: round 14)
     try:
+        selftest_find()
         selftest_r10()
         selftest_r11()
         selftest_r12()
