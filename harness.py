@@ -918,22 +918,66 @@ def reserve(best, hist, seen, remaining, left):
     return 'Flat near match. Change representation this round. ' + family[k]
 
 
+NEAR_DIR = 'near-misses'   # in the C++ repo: the best attempt at a function nobody has matched yet (its README.md)
+NEAR_NOTE = re.compile(r'[ \t]*//[ \t]*(near miss|tried|symbol):[ \t]*(.*)')
+
+
+def near_shared(wt, addr):
+    """The near miss the team keeps for addr on the C++ repo's main: (source, symbol or '', flags or '', what was tried),
+    ('', '', '', []) when there is none. It is other people's text: compiled as any model's source is, after its checks."""
+    if not wt or not re.fullmatch(r'[0-9A-F]{8}', addr):
+        return '', '', '', []
+    r = subprocess.run([config.exe('git'), '-C', wt, 'show', 'origin/main:%s/%s.cpp' % (NEAR_DIR, addr)], capture_output=True,
+                       creationflags=config.NOWIN)
+    text = plain(r.stdout) if r.returncode == 0 else None
+    if not text:
+        return '', '', '', []
+    lines, sym, flags, tried = text.replace('\r\n', '\n').split('\n'), '', '', []
+    while lines and (m := NEAR_NOTE.fullmatch(lines[0])):
+        if m[1] == 'tried':
+            tried.append(m[2].strip()[:200])
+        elif m[1] == 'symbol' and (x := re.fullmatch(r'(\w+), flags: (/O[12])', m[2].strip())):
+            sym, flags = x[1], x[2]
+        lines.pop(0)
+    src = '\n'.join(lines)
+    if not sym and 'Sub_' + addr not in src:   # (files from before the symbol line name their function as they like)
+        sym = (re.findall(r'^[\w\s*&:]*?\b(\w+)\s*\([^;{)]*\)\s*\{', src, re.M) or [''])[-1]
+    return src, sym, flags, tried[:20]
+
+
+def near_text(r, who, parent_text=''):
+    """The file that keeps a missed row's best source for the next person, or None when it may not be shared: the README's
+    first line, the symbol and flags, the last ideas that failed, then the source as a match is committed."""
+    eq, tot = map(int, r['score'].split('/'))
+    src = commit_text(r['src'], r['sym'])
+    if src is None or keyish(src):
+        return None
+    note = lambda t: re.sub(r'[^ -~]|[\\?]', ' ', config.scrub(config.paths(' '.join(str(t).split()))))[:200].strip()
+    tried = [t for t in map(note, r.get('tried') or []) if t and not config.local(t)]
+    return '\n'.join(['// near miss: %d/%d equal (%d%%), %s, not EXACT: keep out of src/' % (eq, tot, 100 * eq // tot, note(who)),
+                      '// symbol: %s, flags: %s' % (r['sym'], r['flags'])] + ['// tried: ' + t for t in tried] + [src.strip('\n'), ''])
+
+
 def seed(args, addr, seen=None):
     """The best earlier source for addr (any worker's, or a saved near miss: state/nearmiss/<ADDR>-*best.cpp and
-    maple-tools/nearmiss/<ADDR>-*.cpp, Codex's included), compiled now: (ratio, src, sym, flags, out). Each is compiled as
+    maple-tools/nearmiss/<ADDR>-*.cpp, Codex's included; or the one the team shares, near_shared), compiled now: (ratio, src, sym, flags, out). Each is compiled as
     <ADDR>.cpp, since match.py reads the address from the file name (a near miss under its own name never compiled)."""
     seen = {} if seen is None else seen
     files = seen.setdefault('src', {})
     best = (-1.0, None, None, None, '')
     cands = (glob.glob('%s/nearmiss/%s-*best.cpp' % (TOOLS, addr)) + glob.glob('%s/%s-*.cpp' % (MAPLE, addr))
              + glob.glob('%s/*/harness/%s.cpp' % (TOOLS, addr)))
-    for p in cands:
+    shared = near_shared(args.wt, addr)
+    for p in cands + [None] * bool(shared[0]):
         try:
-            with open(p, encoding='utf-8', errors='replace') as f:
-                src = f.read()
+            if p is None:
+                src = shared[0]
+            else:
+                with open(p, encoding='utf-8', errors='replace') as f:
+                    src = f.read()
         except OSError:
             continue  # a worker can move a candidate while we are collecting files
-        sym = 'Sub_' + addr
+        sym = p is None and shared[1] or 'Sub_' + addr
         if banned(src) or not includes_ok(src) or not src.strip() or (src.strip(), sym, '/O2') in files:
             continue
         for flags in ('/O2', '/O1'):

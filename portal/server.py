@@ -915,13 +915,15 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'max_bytes', 'pr_rows', 'rolling', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'max_bytes', 'pr_rows', 'rolling', 'share_near', 'adaptive', 'stream', 'effort', 'usd_per_hour') if k in a}
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
                 b.pop('adaptive', None)   # `jobs` rows at once
             if b.get('rolling') is not True:
                 b.pop('rolling', None)   # one claim and one PR per batch
+            if b.get('share_near') is not True:
+                b.pop('share_near', None)   # misses stay on this PC
             if b.get('stream') is not True:
                 b.pop('stream', None)
             if b.get('effort') not in ('low', 'medium', 'high', 'max'):

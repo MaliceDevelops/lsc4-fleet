@@ -722,6 +722,8 @@ def build(ag, parent, rows):
         lines.insert(next((j for j in range(1, len(lines)) if int(lines[j][:8], 16) > int(a, 16)), len(lines)), line(r))
         csvt, readme = '\n'.join(lines) + '\n', harness.readme_insert(readme, a, r['src'], r['flags'])
         git('read-tree', tip, env=env)
+        if git('ls-tree', '--name-only', tip, '%s/%s.cpp' % (harness.NEAR_DIR, a)).strip():   # matched: the near miss goes (its README)
+            git('update-index', '--force-remove', '%s/%s.cpp' % (harness.NEAR_DIR, a), env=env)
         for p, text in (('matches.csv', csvt), ('README.md', readme), ('src/%s.cpp' % a, r['src'])):
             blob = git('hash-object', '-w', '--stdin', inp=text.encode('utf-8')).strip()
             git('update-index', '--add', '--cacheinfo', '100644,%s,%s' % (blob, p), env=env)
@@ -729,6 +731,66 @@ def build(ag, parent, rows):
         tip = git('commit-tree', tree, '-p', tip, '-m', '%s: match %s (past the table)\n\nAgent: %s' % (r['issue'], a, r.get('line') or ag.line)).strip()
         kept.append(r)
     return tip, kept
+
+
+NEAR, NEAR_FILES = 5, 10   # share(): a miss at most this many instructions off is kept, this many files a PR
+
+
+def near_misses(ag, tip):
+    """The agent's released misses worth keeping for others, closest first: [(words off, row)]. None that is matched, that
+    main already keeps as close, or that was shared before."""
+    done = set(re.findall(r'^([0-9A-F]{8}),', git('show', 'origin/main:matches.csv') + git('show', tip + ':matches.csv'), re.M))
+    best = {}
+    for b in ag.batches:
+        for a, r in list(b['results'].items()):
+            eq, _, tot = (r.get('score') or '').partition('/')
+            off = int(tot) - int(eq) if eq.isdigit() and tot.isdigit() else 0
+            if r['exact']:
+                done.add(a)
+            elif 0 < off <= NEAR and r.get('src') and a in b['released'] and not r.get('shared') and (a not in best or off < best[a][0]):
+                best[a] = off, r
+    here = lambda rev: set(re.findall(r'([0-9A-F]{8})\.cpp', git('ls-tree', '--name-only', rev, harness.NEAR_DIR + '/')))
+    main, mine, out = here('origin/main'), here(tip), []
+    for a, (off, r) in best.items():
+        if a in done or a in main and a not in mine:   # (added on main meanwhile: the two would conflict)
+            continue
+        if a in main:
+            m = re.match(r'// near miss: (\d+)/(\d+) ', git('show', 'origin/main:%s/%s.cpp' % (harness.NEAR_DIR, a)))
+            if not m or int(m[2]) - int(m[1]) <= off:
+                continue
+        out.append((off, r))
+    return sorted(out, key=lambda x: (x[0], x[1]['addr']))
+
+
+def share(ag, b):
+    """The agent's `share_near`: its closest misses go in the C++ repo's near-misses folder, as one commit on the batch's PR
+    right before that goes out for review. Never sooner: nextbatch.py takes a function an open PR names, in a file name
+    too, as that PR's, so a draft would keep everyone else off them for hours."""
+    if not harness.BACKENDS.get(ag.keys[0], {}).get('share_near') or not b.get('tip') or b.get('near'):
+        return
+    env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tempfile.gettempdir(), 'fleet-%s.idx' % ag.name))
+    git('read-tree', b['tip'], env=env)
+    kept = []
+    for _, r in near_misses(ag, b['tip']):
+        text = harness.near_text(r, '%s batch %d, %d compiles' % (ag.model, b['num'], r['runs']))
+        if text is None:
+            continue
+        blob = git('hash-object', '-w', '--stdin', inp=text.encode('utf-8')).strip()
+        git('update-index', '--add', '--cacheinfo', '100644,%s,%s/%s.cpp' % (blob, harness.NEAR_DIR, r['addr']), env=env)
+        kept.append(r)
+        if len(kept) == NEAR_FILES:
+            break
+    if not kept:
+        return
+    tip = git('commit-tree', git('write-tree', env=env).strip(), '-p', b['tip'], '-m',
+              '%s: keep %d near misses (%s/)\n\nAgent: %s' % (b['issue'], len(kept), harness.NEAR_DIR, ag.line)).strip()
+    git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
+    with LOCK:
+        b['tip'], b['near'] = tip, len(kept)
+        for r in kept:
+            r['shared'] = True
+        save()
+    log('%s batch %d: shared %d near misses in #%d' % (ag.name, b['num'], len(kept), b['pr']))
 
 
 def gh_body(args, text):
@@ -815,6 +877,9 @@ def pr_body(ag, b):
     if miss:
         out += ['', '**Misses:** %d, released on #%s with their best scores and the words that still differ%s.'
                 % (len(miss), b['issue'], ' ([release](%s))' % b['release_urls'][-1] if b.get('release_urls') else '')]
+    if b.get('near'):   # (how many, not which: nextbatch.py takes an address in a PR's text as that PR's)
+        out += ['', '**Near misses:** the closest %d of the rows released so far are in `%s/`, each with its score and the last ideas that '
+                'failed, so the next try starts from them.' % (b['near'], harness.NEAR_DIR)]
     n, tot = b['check']
     out += ['', '**Check:** `match.py --all` on main %s gave %d of %d EXACT, and each new row was compiled again from its '
             'committed source.' % (b['base'][:8], n, tot), '', 'Agent: ' + ag.line]
@@ -986,7 +1051,12 @@ def settle(ag, b):
             [r for r in new if r['addr'] not in b['pushed']])
     if b.get('draft') and b['pr']:   # its last rows are done: the draft may merge now
         try:
-            if b.get('rolling'):   # its text still names rows that went on in the next PR
+            try:
+                share(ag, b)
+            except Exception as e:   # never worth holding the matches back
+                log('%s batch %d: near misses not shared: %s' % (ag.name, b['num'], str(e)[:150]))
+            if b.get('rolling') or b.get('near'):   # its text still names rows that went on in the next PR
+                b['told'] = None
                 tell(ag, b)
             sh(['gh', 'pr', 'ready', str(b['pr']), '-R', CPP])
             b['draft'] = False

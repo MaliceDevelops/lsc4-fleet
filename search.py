@@ -298,6 +298,9 @@ def work_row(args, guide, matched, row):
     if not exact:
         packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(args.wt, n, addr, size, hint, matched))
         talk = Talk(h.RULES + guide + FORMAT, packet)
+        if tried := h.near_shared(args.wt, addr)[3] if args.seed else []:   # (a shared near miss says what failed)
+            talk.packet += '\n\nSomeone tried this function before. Their last ideas, none EXACT:\n' + '\n'.join('- ' + x for x in tried)
+            talk.head = talk.packet
         if best[1]:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far')
     while not exact and replies < most and quiet < stale and blank < 3:
@@ -385,7 +388,8 @@ def work_row(args, guide, matched, row):
              src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
              seed_probes=probes, restarts=s.restarts, local_runs=tries, local=bool(exact and s.runs > by_model),
              listings=len(s.listings), before=s.best.base if exact and s.best else None,
-             diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
+             diff=[l for l in best[4].splitlines() if l.startswith('**')][:3],
+             tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[-12:]])
     h.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
                 **{k: r[k] for k in ('runs', 'replies', 'loop', 'seed_probes', 'restarts', 'local_runs', 'local', 'listings')})
     if exact:
