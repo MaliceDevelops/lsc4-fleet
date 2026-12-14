@@ -81,7 +81,9 @@ def words(diff):
         p = l[2:].strip().split(None, 1)
         ours, _, theirs = (p[1] if len(p) > 1 else '').partition('|')
         out.append('`%s` | `%s`' % (config.plain(config.paths(ours.strip())), config.plain(config.paths(theirs.strip()))))
-    return '; '.join(out)
+    # A release comment is also machine input. Preserve each hex value but
+    # prevent the claim parser from collecting branch targets as new rows.
+    return re.sub(r'\b(0x)?(8[0-9a-f]{3})([0-9a-f]{4})\b', r'\1\2_\3', '; '.join(out), flags=re.I)
 
 
 def describe(src):
@@ -987,9 +989,9 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
     """The fleet's copy of nextbatch.py: (source, whether the small-first patch applied). Its last check reads every
     open issue once instead of once per picked row (7 s each, 23 min for 200 rows). It hands out the smallest rows
     first across your systems and systems no hand-out names (other people's after them), none over MAX_BYTES;
-    rows functions.csv doesn't list are kept. Rows you gave up on come back last, after every row never tried (JOIN.md:
+    unlisted addresses and excluded systems never receive an automatic claim. Rows you gave up on come back last, after every row never tried (JOIN.md:
     the tool won't hand them back unless you claim them by hand): fewest tries, then closest (`rank`, retry_rank's),
-    then smallest; ones functions.csv doesn't list after all of those (mostly other agents' cause-not-found rows). `first` (rows the user wants done now) go before every row past the table, tried or not. A claim stops
+    then smallest. `first` (rows the user wants done now) go before every row past the table, tried or not. A claim stops
     at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
     slow = '    if clash := [x for x in got if x in everyone(listing())]:'
     src = src.replace(slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:')
@@ -997,14 +999,18 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=()):
     pick = '    return [a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text][:count]'
     index = re.search(r"^INDEX = .*\n", src, re.M)
     later = '        got = cpp_pick(todo + cpp_more(me, systems, local_csv(INDEX), skip), taken, matched, prs, a.count)'
-    if not (index and more in src and pick in src and later in src):
+    if not (index and 'NOT_YET =' in src and more in src and pick in src and later in src):
         return src, False
     size = ('\nMAX_BYTES = %d   # lsc4-fleet: no row over this many bytes\n_SIZES = {}\n_RANK = %r\n_FIRST = %r\nBYTES, LEAST = %r\n\n\ndef size(a):\n'
             '    if not _SIZES:\n'
-            "        _SIZES.update((f['address'].upper(), int(f['size'] or 0)) for f in local_csv(INDEX))\n"
-            '    return _SIZES.get(a, 0)\n\n\ndef small(a):\n    return size(a) <= MAX_BYTES\n\n\n'
-            'def again(rows):   # lsc4-fleet: rows you gave up on, last: fewest tries, closest to a match, smallest; unlisted last\n'
-            '    return sorted(rows, key=lambda a: (not size(a), *_RANK.get(a, (1, 0)), size(a), a))\n\n\n'
+            '        for f in local_csv(INDEX):\n'
+            '            system = f.get("system", "").strip().lower()\n'
+            '            status = f.get("status", "").strip().lower()\n'
+            '            if system not in (NOT_YET | {"network"}) and status != "not code" and not status.startswith("part of"):\n'
+            '                _SIZES[f["address"].upper()] = int(f["size"] or 0)\n'
+            '    return _SIZES.get(a, 0)\n\n\ndef small(a):\n    return 0 < size(a) <= MAX_BYTES and size(a) %% 4 == 0\n\n\n'
+            'def again(rows):   # lsc4-fleet: rows you gave up on, last: fewest tries, closest to a match, smallest\n'
+            '    return sorted((a for a in rows if small(a)), key=lambda a: (*_RANK.get(a, (1, 0)), size(a), a))\n\n\n'
             'def fit(rows, count):   # lsc4-fleet: stop at BYTES of code once LEAST rows are in\n'
             '    out, total = [], 0\n'
             '    for a in rows[:count]:\n'
@@ -1046,7 +1052,8 @@ def claim_rows(ag):
         tool = 'tools/.nextbatch-fleet.py'
         open(RN + '/' + tool, 'w', encoding='utf-8', newline='\n').write(src)
         if not capped:
-            log('%s claim error: the picker source changed, so this claim uses the repo order with no %d-byte cap' % (ag.name, MAX_BYTES))
+            ag.wait_until = time.time() + 600
+            return doing(ag, "Claim paused: upstream picker changed. Review the size and system filters.")
         p = subprocess.run([PY, '-I', RN + '/' + tool, '--cpp', '--count', str(ag.count), '--agent', ag.name,   # (from this app's folder)
                             '--model=' + ag.model], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS,
                            env=config.tool_env())   # (it runs gh and git by name: PATH holds only theirs and Windows' folders)
@@ -1159,7 +1166,8 @@ def tick(ag):
                  'other: not started'))
     with LOCK:
         # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
-        ready = b and not b['queue'] and 2 * sum(ag.jobs - ag.busy[k] for k in ag.keys) >= len(ag.keys) * ag.jobs
+        # (a batch with none of its own rows running has nothing to wait for, whoever's rows fill the slots)
+        ready = b and not b['queue'] and (not b['running'] or 2 * sum(ag.jobs - ag.busy[k] for k in ag.keys) >= len(ag.keys) * ag.jobs)
     if ready:
         finalize(ag, b)
     for x in ag.batches:   # a tail row that missed is released now: an unreleased miss makes nextbatch refuse the next claim
@@ -1191,7 +1199,20 @@ def selftest_claim_lock():
     keep, seen, where = (T, RN, sh, doing, subprocess.run), [], []
     T, RN, sh, doing = tempfile.mkdtemp(), tempfile.mkdtemp(), lambda *a, **k: '', lambda ag, text: None
     os.makedirs(RN + '/tools')
-    open(RN + '/tools/nextbatch.py', 'w').close()
+    # Give the claim-lock test the same picker anchors required at startup.
+    # No picker runs here. nextbatch below intercepts the subprocess.
+    fixture = '''INDEX = "functions.csv"
+NOT_YET = {"network"}
+def cpp_more():
+    rows.append((z, int(f['size'] or 0), a))
+def cpp_pick():
+    return [a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text][:count]
+def main():
+    if True:
+        got = cpp_pick(todo + cpp_more(me, systems, local_csv(INDEX), skip), taken, matched, prs, a.count)
+'''
+    with open(RN + '/tools/nextbatch.py', 'w', encoding='utf-8') as f:
+        f.write(fixture)
     def nextbatch(argv, **k):   # what nextbatch sees while it reads the claims and posts its own
         seen.append((RN_LOCK.locked(), os.path.exists(T + '/fleet-rn.lock'), k.get('timeout')))
         where.append((argv[2], k.get('cwd')))   # the review's case: run from this app's folder, never the clone (its git.exe)
@@ -1560,6 +1581,12 @@ def selftest():
         ag.busy['muse2'] = 1
         tick(ag)
         assert ('finalize',) in calls
+        # a batch with no rows of its own left closes even with every slot busy on the next batch's rows
+        ag.batches = [dict(num=6, issue='105', rows=[], queue=[], running={}, results={}, final=False, settled=False, pr=None, released=[]),
+                      dict(num=7, issue='105', rows=[], queue=['G'], running={}, results={}, final=False, settled=False, pr=None, released=[])]
+        ag.busy.update(muse=3, muse2=3); calls.clear()
+        tick(ag)
+        assert ('finalize',) in calls
         # a final batch settles once every row still running was already handed back: its late matches need not wait
         globals().update(settle=lambda ag_, x: calls.append(('settle', x['num'])))
         mk_b = lambda run, rel: dict(num=18, issue='105', rows=[], queue=[], running=run, final=True, settled=False, pr=534,
@@ -1650,7 +1677,7 @@ def selftest():
         ns['local_csv'] = lambda path: index
         systems = {'me': {'x'}, 'ann': {'z'}}
         assert ns['cpp_more']('me', systems, index, set()) == ['82000104', '82000108', '8200010C']
-        assert ns['cpp_pick'](['82000100', '82000104', '82FFFFF0'], {}, set(), [], 5) == ['82000104', '82FFFFF0']
+        assert ns['cpp_pick'](['82000100', '82000104', '82FFFFF0'], {}, set(), [], 5) == ['82000104']
     assert picker_source('nothing to patch') == ('nothing to patch', False)
     # rows we gave up on come back after every row never tried: fewest tries, then closest to a match, then smallest
     d = tempfile.mkdtemp()
@@ -1667,10 +1694,12 @@ def selftest():
         ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
         exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
         ns['local_csv'] = lambda path: index
-        # rows functions.csv doesn't list (82000114, 82FFFFF0) go after every listed one: 12-13 they were mostly rows other
-        # agents gave up on (cause-not-found) and Muse matched 3% of them, against 25-30% of its own retries
+        index.extend([F('82000118', 64, 'network'), F('8200011C', 0, 'x'),
+                      dict(F('82000120', 64, 'x'), status='part of 82000108')])
         assert ns['again']({'82000108', '8200010C', '82000104', '82000114', '82FFFFF0'}) == \
-            ['8200010C', '82000104', '82000108', '82000114', '82FFFFF0']   # 82FFFFF0: released by hand, no fleet record
+            ['8200010C', '82000104', '82000108']
+        assert not ns['cpp_pick'](['82000118', '8200011C', '82000120', '82FFFFF0'], {}, set(), [], 5)
+        assert '0x8238_1010' in words(['** 82380F30  bne 0x90 | bne 0x82381010'])
         # rows named in state/<agent>-first.txt go before every other row past the table (one claim, then the file goes)
         src, capped = picker_source(NBSRC, rank, first=['82000108', '8200010C'])
         assert capped and 'cpp_pick(todo + _FIRST + cpp_more(' in src and "_FIRST = ['82000108', '8200010C']" in src

@@ -594,10 +594,10 @@ def holders():
     """holders.py's answer, or None. It runs the Rust repo's nextbatch.py, so as Dry run: never while that repo's tools/ waits
     for your OK, never while a fleet claim checks the clone out, and with git and gh only where you OK'd them."""
     if time.time() - HELD['t'] >= 900:
-        HELD['t'] = time.time()
-        if 'rust' in config.tools_held():
+        if 'rust' in config.tools_held():   # no 15-minute wait: the next refresh after your OK runs it
             HELD['v'] = None
             return None
+        HELD['t'] = time.time()
         import fleet
         with fleet.RN_LOCK, fleet.flock('fleet-rn', fleet.CLAIM_STALE):
             HELD['v'] = json.loads(run([config.PY, '-I', os.path.dirname(HERE) + '/holders.py'], timeout=300, env=config.tool_env()))
@@ -1551,7 +1551,7 @@ def selftest():
         try:
             config.tools_held, HELD['t'] = (lambda: ['rust']), 0
             assert holders() is None and ran == []
-            config.tools_held, HELD['t'] = (lambda: []), 0
+            config.tools_held = lambda: []   # once you OK the tools, the next refresh runs it: no 15-minute wait for the hold
             assert holders() == {'82000000': 'open'} and ran[0][0][-1].endswith('/holders.py') and ran[0][1] == config.safe_path()
             with fleet.flock('fleet-rn', 60):
                 HELD['t'], th = 0, threading.Thread(target=holders)
