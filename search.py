@@ -290,6 +290,7 @@ def work_row(args, guide, matched, row):
     """One row from start to end: the same result as harness.work_row()."""
     n, addr, size, hint = row
     info = h.BACKENDS.get(args.worker, {})
+    ticket = getattr(args, 'ticket', None)   # overnight.py's budget for one visit, or None
     d = '%s/%s/harness' % (h.TOOLS, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
     if os.path.exists(done):   # matched by an earlier run that was stopped before it committed
@@ -311,32 +312,50 @@ def work_row(args, guide, matched, row):
     stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= h.O1_FROM else VARIANTS
     used = min(getattr(args, 'used', 0), limit)   # compiles it had before the fleet restarted: they count
     limit, early = max(limit - used, per), False
+    if ticket:   # an overnight visit: the ticket sets the budget; Muse may explore longer after a stalled listing, Claude visits stay short
+        limit, most, used = ticket.builds, ticket.turns, 0
+        stale, stall = 6 if ticket.model == 'muse' else 2, max(5, min(limit, 30) // 3)
     replies = quiet = blank = 0
     hardest = -4   # the last reply that was asked for at the highest effort
     exact, talk = h.score(best[4])[2], None
     if not exact:
-        packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(args.wt, n, addr, size, hint, matched))
+        packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(args.wt, n, addr, size, hint, matched, getattr(args, 'row_pin', None)))
         talk = Talk(h.RULES + guide + FORMAT, packet)
         if tried := h.near_shared(args.wt, addr)[3] if args.seed else []:   # (a shared near miss says what failed)
             talk.packet += '\n\nSomeone tried this function before. Their last ideas, none EXACT:\n' + '\n'.join('- ' + x for x in tried)
             talk.head = talk.packet
+        if ticket:
+            import overnight
+            talk.head += '\n' + overnight.ROLES[ticket.model] + '\n' + getattr(args, 'history', '')
         if best[1]:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far')
     while not exact and replies < most and quiet < stale and blank < 3:
+        if ticket and s.runs >= limit:
+            break
         if early := hopeless(s, info.get('early_stop'), time.time() - t0):
             break
         if s.runs >= limit and not (s.runs < limit + STRETCH and s.runs - s.rose < RISING and s.rose):
             break
         left = max(limit, min(s.rose + RISING, limit + STRETCH)) - s.runs
+        if ticket:
+            left = min(left, limit - s.runs)
         few = 1 if blank or not s.best else min(per, left)   # the first real comparison comes before any variant
         before, effort = usage[0], {}
         if info.get('effort'):   # think hardest about a near miss, at most every fourth reply; least after a reply without a file
             close = s.best and h.score(s.best.out)[1] and gap(s.best.out) <= 3
             effort = dict(effort='low' if blank else 'max' if close and replies - hardest >= 4 else info['effort'])
             hardest = replies if effort['effort'] == 'max' else hardest
-        reply = h.ask(args.worker, talk.messages('\n\n%d compiles left. %s' % (left, (
+        messages = talk.messages('\n\n%d compiles left. %s' % (left, (
             'Send one complete file, no variants.' if few == 1 else
-            'Send a complete file; up to %d variants are welcome.' % (few - 1)))), usage, **effort)
+            'Send a complete file; up to %d variants are welcome.' % (few - 1))))
+        if ticket:
+            try:
+                reply = ticket.ask(args.worker, messages, usage, **effort)
+            except overnight.Interrupted as exc:
+                ticket.interrupted = str(exc)
+                break
+        else:
+            reply = h.ask(args.worker, messages, usage, **effort)
         replies += 1
         tried, sym, flags, notes = candidates(reply, few)
         new, fresh, top = 0, 0, None
@@ -348,6 +367,8 @@ def work_row(args, guide, matched, row):
                     continue
                 if new >= left:
                     break
+                if ticket:
+                    ticket.debit('build')
                 t, same = s.add(src, sym, option, why, h.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
                 new += 1
                 fresh += same is None and bool(h.score(t.out)[1])
@@ -393,7 +414,9 @@ def work_row(args, guide, matched, row):
         if top:
             notes.append(tips(guide, top.out, told).strip())
         talk.add(reply, '\n'.join(x for x in notes if x), s)
-    local = info.get('local_tries', LOCAL)
+        if ticket:
+            ticket.checkpoint(best, s)
+    local = 0 if ticket else info.get('local_tries', LOCAL)
     tries, by_model = 0, s.runs
     if not exact and local:
         tries, won = local_tries(args, addr, s, local)
@@ -411,6 +434,9 @@ def work_row(args, guide, matched, row):
              listings=len(s.listings), before=s.best.base if exact and s.best else None,
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3],
              early=early, tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[-12:]])
+    if ticket:
+        ticket.checkpoint(best, s)
+        r.update(rank=best[0], history=s.ledger[-6:], aligned_gap=gap(best[4]) if tot else None)
     h.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
                 **{k: r[k] for k in ('runs', 'replies', 'loop', 'seed_probes', 'restarts', 'local_runs', 'local', 'listings')})
     if exact:

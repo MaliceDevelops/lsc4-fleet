@@ -16,7 +16,7 @@
 <header class="top">
   <div class="wrap top-in">
     <div class="brand"><span class="dot" id="pulse"></span> LSC4 <b>agent portal</b></div>
-    <nav class="tabs" aria-label="Pages"><a href="index.html" aria-current="page">Portal</a><a href="workers.html">Workers</a><a href="settings.html">Settings</a></nav>
+    <nav class="tabs" aria-label="Pages"><a href="index.html" aria-current="page">Portal</a><a href="workers.html">Workers</a><a href="agents.html">Agents</a><a href="settings.html">Settings</a></nav>
     <div class="top-r">
       <span class="muted" id="clock"></span>
       <button id="btn-notify" title="Show a desktop notification when a PR merges or closes">Notifications</button>
@@ -66,8 +66,9 @@
   </section>
 
   <section>
-    <div class="sec-h"><h2>Agents</h2><span class="age" data-at="agents"></span></div>
-    <div class="agents" id="agents"></div>
+    <div class="sec-h"><h2>Overnight matching</h2><a class="btn" href="agents.html">Open Agents ↗</a></div>
+    <div id="overnight" class="muted">Checking worker status…</div>
+    <details><summary>Process details</summary><div class="agents" id="agents"></div></details>
   </section>
 
   <section class="two">

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agents · LSC4 Fleet</title><link rel="stylesheet" href="agents.css">
+</head><body>
+<header><nav><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 6h22L17 16h10L17 26H5l10-10H5Z" fill="currentColor"/></svg>LSC4 <span>Fleet</span></a><a href="index.html">Overview</a><a href="workers.html">Workers</a><a aria-current="page" href="agents.html">Agents</a><a href="settings.html">Settings</a><span id="signal">Connecting…</span></nav></header>
+<main>
+<div class="hero">
+  <div><h1>Agents <span id="mode"></span></h1><div id="headline"></div></div>
+  <div class="actions">
+    <button id="freeze" title="Stop screen updates while the workers continue">Freeze view</button>
+    <button id="configure" aria-controls="controls" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h5m4 0h7M2 14h9m4 0h3"/><circle cx="9" cy="6" r="2"/><circle cx="13" cy="14" r="2"/></svg>Run settings</button>
+    <button class="primary" id="toggle">Pause fleet</button>
+  </div>
+</div>
+<div id="notice" role="status" hidden></div>
+<div id="controls" hidden>
+  <section class="tier-panel" id="tiers" aria-label="Tier settings"></section>
+  <div class="settingsHelp">
+    <div><b>Search limits</b><p id="effort"></p><p id="capacity"></p></div>
+    <div><b>Pause fleet</b><p>Workers save their progress after requests return. Resume with the remaining attempts. Freeze view only pauses screen updates.</p></div>
+    <div><button id="drain">Finish batch &amp; stop</button><p>Finish claimed functions within budget, publish verified matches, return misses and stop taking work.</p></div>
+  </div>
+</div>
+<div class="workspace">
+  <div class="primaryColumn">
+    <div id="progress" aria-label="Batch progress"></div>
+    <section class="standing" id="standing" aria-labelledby="standingTitle" hidden>
+      <h2 id="standingTitle">Matched so far <small id="standingAge"></small></h2>
+      <div class="stTiles" id="stTiles"></div>
+      <div class="sizeHead"><h3>By function size</h3><div class="sizeLegend" id="sizeLegend"></div></div>
+      <div id="sizeRows"></div>
+      <div class="foot">Muse's rate counts its latest try on each row. The same numbers as a table: <a class="link" href="index.html#sizes-sec">Overview</a></div>
+    </section>
+    <section class="jobs" id="functions">
+      <div class="queueTitle"><h2>Functions</h2><span id="shown"></span>
+        <button id="filterToggle" aria-controls="facets" aria-expanded="false">Filters</button>
+        <button id="legendToggle" aria-controls="legend" aria-expanded="false">Guide</button>
+      </div>
+      <div id="tabs" role="group" aria-label="Filter functions by status"></div>
+      <div id="tabNote"></div>
+      <div id="legend" hidden><dl id="definitions"></dl></div>
+      <div id="facets" hidden>
+<input id="filter" type="search" aria-label="Search address, solver or tier reason" placeholder="Address, solver, VMX…">
+<select id="batchFilter" aria-label="Batch"><option value="">All batches</option></select>
+<select id="tierFilter" aria-label="Tier"><option value="">All tiers</option><option value="1">T1</option><option value="2">T2</option><option value="3">T3</option><option value="4">T4</option><option value="0">Unrated</option></select>
+<select id="solverFilter" aria-label="Solver"><option value="">All solvers</option><option value="muse">Muse</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option></select>
+<select id="sizeFilter" aria-label="Function size"><option value="">All sizes</option><option value="1">1–64 B</option><option value="2">65–128 B</option><option value="3">129–256 B</option><option value="4">257+ B</option></select>
+<select id="sort" aria-label="Sort rows"><option value="">Queue order</option><option value="age">Longest work</option><option value="score">Closest match</option><option value="size">Most bytes</option><option value="runs">Most builds</option><option value="turns">Most turns</option></select>
+<button id="reset">Reset</button>
+</div>
+<div class="scroll"><table aria-label="Functions in the selected view">
+<thead><tr><th>Function</th><th>Agent</th><th>Work time</th><th title="Equal instruction words / total instruction words">Best match</th><th>Builds</th><th>Status</th></tr></thead>
+<tbody id="jobs"></tbody></table><p id="empty" hidden>No functions in this view.</p></div>
+    </section>
+    <section class="summary"><h2>Last 12 hours</h2><div id="recap"></div></section>
+  </div>
+  <aside>
+    <section class="solvers"><h2>Agent activity <small id="slotCount"></small></h2><div id="models"></div><div class="foot" id="routing"></div></section>
+    <section class="quota"><h2>Claude usage <small id="plan"></small></h2><div id="bars"></div><div class="foot" id="quotaFoot"></div></section>
+    <section class="log"><h2>Recent activity <small>Local time</small></h2><ol id="events"></ol></section>
+  </aside>
+</div>
+<footer>LSC4 Fleet · Local session <span>Closing this page keeps workers running.</span></footer>
+</main>
+<dialog><div class="drawer"><button id="close" aria-label="Close details">Close ×</button><div id="detail"></div></div></dialog>
+<script src="agents.js"></script></body></html>

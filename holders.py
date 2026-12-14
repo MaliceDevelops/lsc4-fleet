@@ -23,8 +23,11 @@ def classify(rows, matched, mine, taken, me, text, network, nothing, others):
 
 def main():
     os.chdir(HERE)   # (not the clone, as the fleet runs it: nextbatch finds its files from __file__, and runs git and gh by name)
-    ns = {'__name__': 'nb', '__file__': config.RN + '/tools/nextbatch.py'}
-    exec(compile(open(config.RN + '/tools/nextbatch.py', encoding='utf-8').read(), 'nb', 'exec'), ns)
+    if len(sys.argv)!=2:
+        raise RuntimeError('A verified picker snapshot is required')
+    ns = {'__name__': 'nb', '__file__': sys.argv[1] + '/tools/nextbatch.py'}
+    with open(ns['__file__'], encoding='utf-8') as src:
+        exec(compile(src.read(), 'nb', 'exec'), ns)
     CPP, me, rows_of = ns['CPP'], config.me(), lambda i: {m.group(1).upper() for m in ns['ANY_ROW'].finditer(i['body'] or '')}
     issues = ns['full_comments'](CPP, ns['gh_json']('issue', 'list', '-R', CPP, '--state', 'open', '--limit', '200',
                                                     '--json', 'number,title,body,comments,author'))
