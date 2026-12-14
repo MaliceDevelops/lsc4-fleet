@@ -1096,7 +1096,8 @@ def merge_main(ag, b):
         git('update-index', *(['--add', '--cacheinfo', '100644,%s,%s' % (blob, f)] if blob else ['--force-remove', f]), env=env)
     tree = git('write-tree', '--missing-ok', env=env).strip()   # (the clone fetches contents when they're read: main's own needn't be here)
     files = lambda x, y: set(git('diff', '--no-renames', '--name-only', x, y).splitlines())
-    if more := files(main, tree) - files(old, tip):   # the PR must still change only what it changed
+    mine = files(old, tip)   # the PR must still change only what it changed, and its sources must be as they were checked
+    if more := files(main, tree) - mine | {f for f in files(tip, tree) & mine if f not in LISTS and not f.startswith(near)}:
         raise RuntimeError('the merge would also change %s' % ', '.join(sorted(more)[:3]))
     new = git('commit-tree', tree, '-p', tip, '-p', main, '-m', "%s: merge main, keeping both sides' rows\n\nAgent: %s" % (b['issue'], ag.line)).strip()
     git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (new, b['branch']))   # (refused if anyone else pushed there)

@@ -96,6 +96,17 @@ class Merge(unittest.TestCase):
                 fleet.merge_main(t.ag, b)
             t.assertEqual((b['tip'], t.at()), (tip, tip))
 
+    def test_no_source_changes(t):
+        """A git that takes a matched near miss for a renamed file would put main's edit of it in the source: refused."""
+        main = t.commit(t.old, t.rows + ['82000032'], {'near-misses/82000030.cpp': 'a\nmain\nc\n'})
+        tip = t.commit(t.old, t.rows + ['82000030'], {'src/82000030.cpp': 'a\nb\nc\n', 'near-misses/82000030.cpp': None})
+        b, git = t.pr(main, tip), fleet.git
+        with patch.object(fleet, 'git', lambda *a, **k: git(*(x for x in a if x not in ('-c', 'merge.renames=false')), **k) if 'merge-tree' in a else git(*a, **k)):
+            with t.assertRaisesRegex(RuntimeError, 'also change src/82000030.cpp'):
+                fleet.merge_main(t.ag, b)
+        t.assertEqual((b['tip'], t.at()), (tip, tip))
+        t.assertTrue(fleet.merge_main(t.ag, b))
+
     def test_someone_else_pushed(t):
         main, tip = t.commit(t.old, t.rows + ['82000054'], {}), t.commit(t.old, t.rows + ['82000052'], {})
         b = t.pr(main, tip)
