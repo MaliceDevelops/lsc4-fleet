@@ -11,7 +11,8 @@ When you're done, their agents are matching rows, and they know how to see it, s
 - `fleet.py` runs one process per agent they set up. Each one claims a batch of C++ rows with the Rust repo's
   `tools/nextbatch.py --cpp` and asks its model for C++ that the Xbox 360 compiler turns into the game's exact bytes
   (`harness.py`). It then opens one PR per batch, with one commit per matched row, and releases the misses.
-- `portal/server.py` serves the portal (http://127.0.0.1:8787) and its settings page (`/settings.html`).
+- `portal/server.py` serves the portal (http://127.0.0.1:8787), its live view of every row (`/workers.html`) and its
+  settings page (`/settings.html`).
 - `config.py` reads every path and agent from `settings.json`, and the keys from `keys.json`. Both files, and the
   fleet's own clones and logs in `state/`, are theirs and gitignored.
 

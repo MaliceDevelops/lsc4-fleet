@@ -1,5 +1,5 @@
 """Offline tests of search.py. Run python -I test_search.py. No settings, model, compiler or Docker."""
-import contextlib, http.server, json, sys, threading, tempfile, types, unittest
+import importlib.util, contextlib, http.server, json, sys, threading, tempfile, types, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -274,7 +274,7 @@ void f(int* p) {
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 got.append(body)
                 if body['reasoning_effort'] == 'max':
-                    return self.send(400, b'unknown effort')
+                    return self.send(400, b'unknown effort (keys sk-proj-abcdefghijklmnop1234, a-saved-key)')
                 self.send(200, b'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n\n'
                                b'data: {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2}}\n\ndata: [DONE]\n\n')
         srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -284,10 +284,17 @@ void f(int* p) {
                  effort='high', usd_per_hour=1.0, usage_url=url + '/api/usage')
         usage = [0, 0]
         write = lambda p, o: Path(p).write_text(json.dumps(o))
+        spec = importlib.util.spec_from_file_location('real_config', Path(__file__).with_name('config.py'))
+        real = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(real)
+        real.keys = lambda: {'mikus_1': 'a-saved-key'}
         try:
             with tempfile.TemporaryDirectory() as d, patch.dict(h.BACKENDS, mikus=b), patch.dict(provider.METERS, clear=True), \
-                    patch.multiple(provider.config, STATE=d, write=write, create=True):
+                    patch.multiple(provider.config, STATE=d, write=write, scrub=real.scrub, create=True), patch.object(h, 'TOOLS', d), \
+                    patch.object(h.CALLER, 'addr', '82000000', create=True):
+                Path(d, 'mikus/harness').mkdir(parents=True)
                 self.assertEqual(h.ask('mikus', [{'role': 'user', 'content': 'x'}], usage, effort='max'), 'ok')
+                calls = [json.loads(l) for l in Path(d, 'mikus/harness/calls.jsonl').read_text().splitlines()]
         finally:
             srv.shutdown()
             srv.server_close()
@@ -295,6 +302,10 @@ void f(int* p) {
         self.assertEqual([x['reasoning_effort'] for x in got if isinstance(x, dict)], ['max', 'high'])
         self.assertTrue(got[-1]['stream'] and got[-1]['max_tokens'] == 9)
         self.assertEqual(usage, [7, 2])
+        self.assertEqual([c['what'] for c in calls], ['ask', 'failed', 'ask', 'reply'])   # what the Workers page shows
+        self.assertEqual((calls[1]['code'], calls[3]['tok'], calls[0]['addr']), (400, [7, 2], '82000000'))
+        self.assertIn('unknown effort', calls[1]['why'])
+        self.assertNotRegex(json.dumps(calls), 'abcdefghijklmnop|a-saved-key')
 
     def test_spending_limit(self):
         now, usd, waits = [0.0], [100.0], []

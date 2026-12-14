@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LSC4 workers</title>
+<link rel="icon" href="claude-code.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@600;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="workers">
+<div id="bg" aria-hidden="true"></div>
+
+<header class="top">
+  <div class="wrap top-in">
+    <div class="brand"><span class="dot" id="pulse"></span> LSC4 <b>workers</b></div>
+    <nav class="tabs" aria-label="Pages"><a href="index.html">Portal</a><a href="workers.html" aria-current="page">Workers</a><a href="settings.html">Settings</a></nav>
+    <div class="top-r">
+      <span class="muted small num" id="machine"></span>
+      <span class="muted small num" id="clock"></span>
+      <button id="pause" aria-pressed="false" title="Stop updating this page. The workers go on.">Pause</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="notice" class="warn" role="status" hidden></div>
+  <section class="kpis" id="kpis" aria-label="Current batches in numbers"></section>
+  <section class="card">
+    <div class="sec-h"><h2>How the models answer</h2><span class="age" id="span"></span></div>
+    <div id="providers"></div>
+  </section>
+  <section class="card">
+    <div class="w-bar">
+      <div class="w-tabs" id="states" role="group" aria-label="Show rows that are"></div>
+      <select id="agent" aria-label="Agent"><option value="">All agents</option></select>
+      <input id="find" type="search" placeholder="Find an address" aria-label="Find an address" autocomplete="off">
+    </div>
+    <div class="w-wrap"><table class="sizes w-rows"><thead><tr id="head"></tr></thead><tbody id="body"></tbody></table></div>
+    <p class="muted small" id="count"></p>
+  </section>
+  <footer class="muted small">Each agent's current batch, from the fleet's own logs on this PC. Click a row for details, a column to sort by it.</footer>
+</main>
+<script src="workers.js"></script>
+</body>
+</html>

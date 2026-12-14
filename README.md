@@ -36,7 +36,8 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 4. Under **Agents**, pick your provider in **Add an agent**, then press **Save settings**. Paste a key and press
    **Add key**.
 5. Press **Test**, then **Dry-run claim** to see which rows it would get.
-6. Press **Start fleet**. The portal, http://127.0.0.1:8787, shows it working.
+6. Press **Start fleet**. The portal, http://127.0.0.1:8787, shows it working; its **Workers** tab shows every row of the
+   current batches live, and how each provider is answering.
 
 ## Optional
 

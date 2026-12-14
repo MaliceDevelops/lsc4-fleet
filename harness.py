@@ -112,6 +112,20 @@ def log_event(args, what, addr, n='', rnd=0, out='', best=(-1.0,), usage=(0, 0),
         f.write(line + '\n')
 
 
+CALLER = threading.local()   # .addr: the row this thread works on, for log_call
+
+
+def log_call(worker, what, **more):
+    """One line in state/<worker>/harness/calls.jsonl for the portal's Workers page. what: ask (a model call goes out),
+    reply, failed (it is tried again, or the row is given up), hold (waiting for the spending limit)."""
+    if getattr(CALLER, 'addr', None):
+        if 'why' in more:   # an error can quote the key it was sent
+            more['why'] = config.scrub(more['why'])[:200]
+        line = json.dumps(dict(t=round(time.time(), 1), addr=CALLER.addr, what=what, **more))
+        with LOG_LOCK, open('%s/%s/harness/calls.jsonl' % (TOOLS, worker), 'a', encoding='utf-8') as f:
+            f.write(line + '\n')
+
+
 def http_error(code, body):
     """A failed call's error: the body's start, plus `[reset <ms>]` when the body says when a rate limit resets
     (OpenRouter's daily free allowance), so the fleet can rest the worker until then."""
@@ -123,7 +137,19 @@ def ask(worker, messages, usage, effort=None):
     """The worker's reply, its tokens added to usage. effort: this call's reasoning effort, when the agent sets one."""
     b = BACKENDS[worker]
     if b['connect'].endswith('-cli'):
-        return ask_cli(b, messages, usage)
+        t0, before = time.time(), list(usage)
+        log_call(worker, 'ask')
+        try:
+            reply = ask_cli(b, messages, usage)
+        except Exception as e:
+            log_call(worker, 'failed', why=str(e))
+            raise
+        log_call(worker, 'reply', secs=round(time.time() - t0, 1), tok=[usage[0] - before[0], usage[1] - before[1]])
+        return reply
+
+    def say(*a, **k):   # wait_for_budget's one line when it holds a call
+        log_call(worker, 'hold')
+        print(*a, **k)
     body = {'model': b['api_model'], 'messages': messages}
     if b.get('max_tokens', MAX_TOKENS):   # some providers cap it lower (settings: max_tokens, 0 = don't send)
         body['max_tokens'] = b.get('max_tokens', MAX_TOKENS)
@@ -135,7 +161,9 @@ def ask(worker, messages, usage, effort=None):
     for attempt in range(4):
         while (wait := REST.get(worker, 0) - time.time()) > 0:
             time.sleep(min(wait, 5) + random.random())   # not all at once when it ends
-        provider.wait_for_budget(b)
+        provider.wait_for_budget(b, say)
+        t0 = time.time()
+        log_call(worker, 'ask', **({'effort': body['reasoning_effort']} if body.get('reasoning_effort') else {}))
         try:
             req = urllib.request.Request(b['url'], json.dumps(body).encode(), {'Content-Type': 'application/json',
                                                                                'Authorization': 'Bearer ' + key})
@@ -144,9 +172,12 @@ def ask(worker, messages, usage, effort=None):
             r = provider.read_stream(resp) if b.get('stream') else json.load(resp)
             u = r.get('usage') or {}
             usage[0] += u.get('prompt_tokens', 0); usage[1] += u.get('completion_tokens', 0)
-            return r['choices'][0]['message'].get('content') or ''
+            text = r['choices'][0]['message'].get('content') or ''
+            log_call(worker, 'reply', secs=round(time.time() - t0, 1), tok=[u.get('prompt_tokens', 0), u.get('completion_tokens', 0)])
+            return text
         except urllib.error.HTTPError as e:
             err = http_error(e.code, e.read().decode('utf-8', 'replace'))
+            log_call(worker, 'failed', code=e.code, why=' '.join(re.sub(r'<[^>]*>', ' ', err).split()))
             if e.code in (400, 422) and body.get('reasoning_effort') not in (None, b['effort']):
                 body['reasoning_effort'] = b['effort']   # it doesn't know this call's effort: the agent's own
                 continue
@@ -158,6 +189,7 @@ def ask(worker, messages, usage, effort=None):
                 continue
         except Exception as e:  # rate limits and network hiccups: back off and retry
             err = e
+            log_call(worker, 'failed', why='%s: %s' % (type(e).__name__, e))
         time.sleep(20 * (attempt + 1))
     raise RuntimeError('model call failed: %s' % err)
 
@@ -396,6 +428,7 @@ def packet(wt, n, addr, size, hint, matched):
 
 
 def work(args, guide, matched, row):
+    CALLER.addr = row[1]
     try:
         if BACKENDS.get(args.worker, {}).get('loop') == 'search':   # the agent's `loop` setting: several sources per reply
             import search
@@ -404,6 +437,8 @@ def work(args, guide, matched, row):
     except Exception:
         log_event(args, 'error', row[1], row[0])   # so the portal stops showing the row as running
         raise
+    finally:
+        CALLER.addr = None
 
 
 def work_row(args, guide, matched, row):

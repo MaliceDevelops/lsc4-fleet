@@ -12,9 +12,10 @@ import argparse, collections, csv, glob, http.server, io, json, os, re, shutil, 
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))   # config.py and harness.py live one folder up
+sys.path[:0] = [os.path.dirname(HERE), HERE]   # config.py and harness.py live one folder up, workers.py here
 import config  # noqa: E402
 import report  # noqa: E402
+import workers  # noqa: E402
 
 HOME = os.path.expanduser('~').replace('\\', '/')
 TOOLS = config.STATE   # every worker's harness logs and the fleet's state files
@@ -927,6 +928,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == '/api/state':
             with LOCK:
                 return self.send_json(dict(S, now=time.time()))
+        if path == '/api/workers':
+            return self.send_json(workers.view(fleet_running()))
         if path == '/api/settings':
             return self.send_json(settings_view())
         return super().do_GET()
