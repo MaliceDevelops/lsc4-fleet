@@ -107,9 +107,11 @@ function drawTeam(F, mine) {
   if (!F) return;
   const T = F.team;
   $('#team-sub').textContent = `${num(T.functions)} functions · ${kb(T.bytes)} of game code · from the live page's feed, generated ${ago(F.generated_at)}`;
-  $('#team-bars').innerHTML = [['Written in Rust', T.rust, 'rust'], ['Proven', T.proven, 'proven'], ['Matched in C++', T.cpp, 'cpp']].map(([name, v, k]) =>
+  const rows = [['Written in Rust', T.rust, 'rust'], ['Proven', T.proven, 'proven'], ['Matched in C++', T.cpp, 'cpp']].map(([name, v, k]) =>
     `<div class="bar-row ${k}"><div class="bar-top"><b>${name}</b><span class="num">${num(v[0])} fns · <b>${v[1]}%</b> of functions · <b>${v[2]}%</b> of code</span></div>
-     <div class="track"><div class="fill" style="width:${v[1]}%"></div><div class="fill code" style="width:${v[2]}%" title="${v[2]}% of the code"></div></div></div>`).join('');
+     <div class="track"><div class="fill" style="width:${v[1]}%"></div><div class="fill code" style="width:${v[2]}%" title="${v[2]}% of the code"></div></div></div>`);
+  $('#team-bars').innerHTML = rows.slice(0, 2).join('');   // the Rust rows, then the Rust bar by state, then C++
+  $('#team-cpp').innerHTML = rows[2];
   $('#team-stack').innerHTML = T.groups.map((g, i) => `<i style="width:${100 * g[1] / T.functions}%;background:var(--g${i})" title="${esc(g[0])}: ${num(g[1])} functions, ${kb(g[2])}"></i>`).join('');
   $('#team-legend').innerHTML = T.groups.map((g, i) => `<span style="--c:var(--g${i})">${esc(g[0])} <b class="num">${num(g[1])}</b></span>`).join('');
   const me = F.me, p14 = me.prs14 || [], top = Math.max(1, ...p14);
