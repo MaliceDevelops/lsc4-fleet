@@ -1091,6 +1091,8 @@ def selftest_wait():
         assert dest(ags[0]) == 'litellm  openrouter/x' and dest(dict(ags[0], connect='direct')) == 'direct  ' and \
             dest({'connect': 'direct', 'litellm_model': 'z'}) == 'direct  z'   # unchanged for an agent off LiteLLM
         ags[:] = [{'name': 'b', 'connect': 'direct', 'base_url': '', 'keys': []}]
+        new = add_agent(ags, config.PRESETS, 'mikus')[0][-1]   # a preset's own settings come with it
+        assert (new['loop'], new['jobs'], new['usd_per_hour'], new['stream']) == ('search', 10, 13, True), new
         assert add_agent(ags, P, 'opencode-free')[1] == 'opencodefree' and add_agent(ags, P, 'opencode-free')[0][-1]['connect'] == 'opencode-cli'
         # paths: typed on the map they wait; the board learns only that one waits, never the path
         opened = {}

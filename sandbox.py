@@ -188,7 +188,9 @@ def warm(s, wt, path, rest):
     if POOL.where != (s['sandbox'], s['sandbox_volume'], s['image'], wt):   # another clone, or settings changed since
         return None
     try:
-        files = {e.name: open(e.path, 'rb').read().decode('utf-8') for e in os.scandir(os.path.dirname(path))}
+        top = os.path.dirname(path)   # (with the folders of src/structs/ it includes from)
+        files = {os.path.relpath(os.path.join(r, n), top).replace('\\', '/'): open(os.path.join(r, n), 'rb').read().decode('utf-8')
+                 for r, _, fs in os.walk(top) for n in fs}
     except (OSError, ValueError):
         return None
     r = POOL.compile(addr=addr, symbol=rest[0], flags=list(rest[1:]), files=files)
@@ -258,6 +260,8 @@ def selftest():
     src = t + '/82000000.cpp'
     open(src, 'w').write('int x;')
     open(t + '/common.h', 'w').write('int y;')
+    os.makedirs(t + '/structs/rage')
+    open(t + '/structs/rage/a.h', 'w').write('int z;')
     for out, want in (('Z:\\in\\82000000.cpp(1) : error C2065: \'q\'', "82000000.cpp(1) : error C2065: 'q'"),
                       ('Z:\\tmp\\tmpab_1\\82000000.cpp(1) : x', '82000000.cpp(1) : x'), ('/repo/src/82000000.cpp', '82000000.cpp'),
                       ('z:\\work\\stage1\\xdk\\include\\xbox\\xtl.h(9)', 'XDK/include\\xbox\\xtl.h(9)'),
@@ -281,7 +285,7 @@ def selftest():
         args = [src, 'f', '/O2']
         replies[:] = [dict(rc=1, out='x -> NOT EXACT', err='')]
         assert match(s, d, args).stdout == 'x -> NOT EXACT' and not runs   # a miss needs no second compile
-        assert jobs[-1]['files'] == {'82000000.cpp': 'int x;', 'common.h': 'int y;'}   # its folder, nothing else
+        assert jobs[-1]['files'] == {'82000000.cpp': 'int x;', 'common.h': 'int y;', 'structs/rage/a.h': 'int z;'}   # its folder, nothing else
         replies[:] = [dict(rc=0, out='x: no verdict', err='')]   # (an exit code that says EXACT is checked, whatever it printed)
         assert match(s, d, args).stdout == 'x -> EXACT' and len(runs) == 1; runs.clear()
         assert [w.proc is not None for w in POOL.workers] == [True, False]   # one at a time: one container is enough
@@ -378,6 +382,7 @@ def compare(addrs):
                 p, files = '%s/%s.cpp' % (d, a), {}
                 assert not harness.repo_reach(config.WT, text, files=files), a   # and the repo files it includes, checked
                 for n, b in {**files, a + '.cpp': text.encode('utf-8')}.items():
+                    os.makedirs(os.path.dirname('%s/%s' % (d, n)), exist_ok=True)
                     open('%s/%s' % (d, n), 'wb').write(b)
                 t0 = time.time()
                 w = warm(s, os.path.abspath(config.WT), p, [sym, *flags.split()])

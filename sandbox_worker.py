@@ -30,11 +30,12 @@ def main():
             j = json.loads(line)
             if not re.fullmatch(r'[0-9A-F]{8}', j['addr']) or any(f not in ('/O1', '/O2', '/GR') for f in j['flags']) \
                     or not j['symbol'] or j['symbol'].startswith('-') or j['addr'] + '.cpp' not in j['files'] \
-                    or any(not re.fullmatch(r'\w+(?:\.\w+)?', n) for n in j['files']):
+                    or any(not re.fullmatch(r'(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?', n) for n in j['files']):
                 raise ValueError('bad job')
             with tempfile.TemporaryDirectory(dir='/tmp') as d:   # each source gets its own folder
                 src = '%s/%s.cpp' % (d, j['addr'])
-                for n, text in j['files'].items():   # the source, and the repo files it includes
+                for n, text in j['files'].items():   # the source, and the repo files it includes in their folders
+                    os.makedirs(os.path.dirname('%s/%s' % (d, n)), exist_ok=True)
                     with open('%s/%s' % (d, n), 'wb') as f:
                         f.write(text.encode('utf-8'))
                 r = subprocess.run([sys.executable, '/repo/tools/match.py', src, j['symbol'], *j['flags']], cwd=d,

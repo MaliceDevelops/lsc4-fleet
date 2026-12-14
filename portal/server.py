@@ -1194,7 +1194,7 @@ def selftest():
                 return e.code
         post = {'X-Portal': '1', 'Content-Type': 'application/json'}
         for h in ({}, {'X-Portal-Token': ''}, {'X-Portal-Token': TOKEN[0][:-1]}, {'X-Portal-Token': TOKEN[0] + 'x'}):   # the review's case: no pass
-            assert call('/api/state', h) == 403 and call('/api/settings', h) == 403 and call('/api/settings', dict(h, **post), b'{"max_prs": 1}') == 403
+            assert call('/api/state', h) == 403 and call('/api/workers', h) == 403 and call('/api/settings', h) == 403 and call('/api/settings', dict(h, **post), b'{"max_prs": 1}') == 403
         assert call('/api/state', {'X-Portal-Token': TOKEN[0]}) == 200 and call('/style.css', {}) == 200   # its own files hold no secret
         assert call('/api/nothing', dict(post, **{'X-Portal-Token': TOKEN[0]}), b'{}') == 404
         kp, report.PORT = report.PORT, srv.server_port   # the PC's own calls (the map's commands) carry it

@@ -2186,6 +2186,8 @@ def selftest():
         assert ws['muse']['url'] == 'https://api.meta.ai/v1/chat/completions' and ws['muse']['key'] == 'sk-a'
         assert ws['muse2']['key'] == 'sk-env' and ws['muse2']['of'] == 2
         assert not ws['muse']['stream'] and not ws['muse']['effort'] and not ws['muse']['usd_per_hour']   # only for who sets them
+        ags = [dict(name=n, preset='mikus', connect='direct', base_url=u) for n, u in (('mk', PRESETS['mikus']['base_url']), ('mk', 'https://x.example/v1'))]
+        assert [workers(dict(DEFAULTS, agents=[x]))['mk']['usage_url'] for x in ags] == [PRESETS['mikus']['usage_url'], None]   # the key goes nowhere else
         assert ws['ergo']['port'] == 4100 and ws['ergo']['key'] == '' and ws['cc']['url'] is None
         p = ws['ergo']['litellm']['model_list'][0]['litellm_params']
         assert p == {'model': 'bedrock/converse/global.amazon.ergo-1.0', 'aws_profile_name': 'default', 'aws_region_name': 'us-east-1'}

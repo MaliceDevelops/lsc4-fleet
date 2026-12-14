@@ -61,8 +61,8 @@ def refused(src):
         return ('Inline asm, naked functions, __emit, __gregister_get/set, #pragma optimize, __pragma, _Pragma, ##, \\u or \\U escapes, '
                 'trigraphs and %: are not allowed.')
     if not h.includes_ok(src):
-        return ('Only plain #include <name.h>, "common.h" or "<ADDRESS>.cpp" lines are allowed, no path or #import, and each # line '
-                'starts with # and its directive at the very start of the line.')
+        return ('Only plain #include <name.h>, "common.h", "<ADDRESS>.cpp" or "structs/<folder>/<name>.h" lines are allowed, no other '
+                'path, no #import, and each # line starts with # and its directive at the very start of the line.')
     return ''
 
 
