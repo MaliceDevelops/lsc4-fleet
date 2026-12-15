@@ -433,8 +433,12 @@ const gauge=(v,max,label)=>'<div class="gauge" role="meter" aria-valuemin="0" ar
 const stTile=(label,value,sub,g)=>'<div class="stTile"><span>'+label+'</span><b>'+value+'</b><small>'+sub+'</small>'+(g||'')+'</div>';
 function renderStanding(S){
   const Z=S.sizes,me=S.mycpp,ago=k=>S.err?.[k]?'could not read: '+S.err[k].slice(0,90):S.at?.[k]?'read '+Math.max(0,Math.round((S.now-S.at[k])/60))+'m ago':'reading…';
-  $('standing').hidden=!(Z?.length||me);
-  if($('standing').hidden)return;
+  // no numbers yet: say what to do instead of hiding the box (billy 12-15 could not find it)
+  const empty=!(Z?.length||me);
+  $('standing').hidden=false;
+  for(const el of $('standing').querySelectorAll('.sizeHead,.sizeTable,.foot'))el.hidden=empty;
+  if(empty){$('standingAge').textContent=S.err?.sizes?'could not read: '+S.err.sizes.slice(0,120):'';$('sizeRows').innerHTML='';
+    $('stTiles').innerHTML='<p class="stNote">No numbers yet. On Settings, press Set up repos (once). The numbers show up here within 5 minutes after that.</p>';return;}
   const sum=k=>(Z||[]).reduce((n,r)=>n+r[k],0),fns=sum('total'),done=sum('matched'),code=sum('bytes'),doneCode=sum('matched_bytes');
   $('standingAge').textContent='Sizes '+ago('sizes')+' · yours '+ago('mycpp')+(S.err?.holders?' · who holds rows could not be read: '+S.err.holders.slice(0,90):'');
   $('stTiles').innerHTML=

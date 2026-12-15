@@ -1,5 +1,7 @@
+(() => {
 'use strict';
-// Polls /api/state (server.py) every 3 s and draws every panel from it. All text from outside goes through esc().
+// The old Portal page's panels, now on Agents (billy 12-15): batch timeline, process details, warnings, merge alerts.
+// Its own scope, so its helpers never clash with agents.js. Polls /api/state (server.py) every 3 s and draws every panel from it. All text from outside goes through esc().
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = n => (n ?? 0).toLocaleString();
@@ -16,7 +18,6 @@ const until = t => {
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
 };
-const kb = b => b >= 1048576 ? (b / 1048576).toFixed(2) + ' MB' : b >= 1024 ? (b / 1024).toFixed(1) + ' KB' : (b || 0) + ' B';
 const tok = n => n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n || 0);
 const band = r => r >= 0.85 ? 'hi' : r >= 0.6 ? 'mid' : 'lo';
 const pct = r => Math.round(r * 100) + '%';
@@ -26,7 +27,6 @@ const LOGO = { Codex: 'openai.svg', Claude: 'claude-code.svg' };
 // an agent's provider logo when its preset has one (server sends it), else its initial
 const logo = (n, src) => (src = src || LOGO[n] || LOGO[String(n).split(' ')[0]]) ? `<span class="logo"><img src="${esc(src)}" alt=""></span>`
   : `<span class="logo letter">${esc(String(n || '?')[0].toUpperCase())}</span>`;
-const EVERY = { me: 300, agents: 5, fleet: 3, feed: 60, prs: 60, usage: 60, mycpp: 1800, near: 600, sizes: 300 };
 const REPO = { cpp: 'C++', rust: 'Rust' };
 
 
@@ -89,36 +89,6 @@ function checkAlerts(S) {
 }
 
 // ---- panels ----
-function drawAges(S) {
-  document.querySelectorAll('.age[data-at]').forEach(el => {
-    const k = el.dataset.at, at = S.at?.[k], err = S.err?.[k];
-    el.classList.toggle('stale', !!err || (at && (S.now - at) > 3 * EVERY[k] + 15));
-    el.textContent = err ? 'error: ' + err.slice(0, 120) : at ? 'read ' + ago(at) : 'reading…';
-    el.title = err || '';
-  });
-}
-
-function drawSizes(Z) {
-  $('#sizes-sec').hidden = !(Z && Z.length);
-  if (!Z || !Z.length) return;
-  const pc = (a, b) => b ? 100 * a / b : 0;
-  $('#sizes').innerHTML = `<table class="sizes"><thead><tr><th scope="col">Size</th><th scope="col" class="w">Matched</th>
-    <th scope="col">Done</th><th scope="col">Left</th><th scope="col" title="Free for you to claim now, tried before or not">Open to you</th><th scope="col" title="A fleet batch runs it, a first-list queues it for the next claim, or you claimed it">Yours now</th><th scope="col" title="The network system: not handed out yet (JOIN.md section 7)">Network</th><th scope="col" title="In another manager's hand-out table: ask its owner first">Others' hand-outs</th><th scope="col" title="Someone else's live claim (under 7 days old)">Claimed by others</th><th scope="col" title="Named in an open pull request, or SDK-supplied / not here yet">Other</th><th scope="col">Total</th><th scope="col">Muse tried</th>
-    <th scope="col">Muse matched</th><th scope="col">Typical compiles</th><th scope="col">Typical time a row</th></tr></thead><tbody>` +
-    Z.map(r => {
-      const p = pc(r.matched, r.total), m = r.muse, h = r.held, hc = k => h ? num(h[k] || 0) : '…';
-      return `<tr${r.hi === 256 ? ' class="cap"' : ''}><th scope="row">${esc(r.label)}</th>
-        <td class="w" title="${kb(r.matched_bytes)} of ${kb(r.bytes)} of code matched"><div class="track slim"><div class="fill" style="width:${p}%"></div></div><span class="num small">${p.toFixed(1)}%</span></td>
-        <td class="num ok">${num(r.matched)}</td><td class="num">${num(r.total - r.matched)}</td>
-        <td class="num"><b>${hc('open')}</b></td><td class="num">${hc('yours')}</td><td class="num muted">${hc('network')}</td>
-        <td class="num muted">${hc('handout')}</td><td class="num muted">${hc('claimed')}</td>
-        <td class="num muted" title="${h ? `${num(h.pr || 0)} named in open pull requests, ${num(h.not_out || 0)} SDK or not here yet` : ''}">${h ? num((h.pr || 0) + (h.not_out || 0)) : '…'}</td>
-        <td class="num muted">${num(r.total)}</td>
-        ${m ? `<td class="num">${num(m.tried)}</td><td class="num">${Math.round(pc(m.exact, m.tried))}%</td><td class="num">${num(m.compiles)}</td>
-        <td class="num">${m.minutes == null ? '–' : m.minutes + ' min'}</td>` : '<td colspan="4" class="muted">not tried</td>'}</tr>`;
-    }).join('') + '</tbody></table>';
-}
-
 const spinner = '<span class="spinner"><span class="double-bounce1"></span><span class="double-bounce2"></span></span>';
 const pill = st => `<span class="pill ${st}">${st === 'working' ? spinner : '<span class="still"></span>'}${st[0].toUpperCase() + st.slice(1)}</span>`;
 
@@ -230,7 +200,7 @@ function tipFor(el) {
   return el.dataset.title ? esc(el.dataset.title) : null;
 }
 document.addEventListener('mouseover', e => {
-  const el = e.target.closest?.('[data-t],[title],[data-title]'), h = el && tipFor(el);
+  const el = e.target.closest?.('.portal [data-t],.portal [title],.portal [data-title]'), h = el && tipFor(el);
   TIP.classList.toggle('on', !!h);
   if (h) TIP.innerHTML = h;
 });
@@ -262,21 +232,7 @@ function drawWarnings(S) {
   $('#warn').innerHTML = w.map(x => `<div>${esc(x)}</div>`).join('');
 }
 
-// this start's pass for the portal (start.cmd opens this page with it after '#'): kept for this portal's own pages only
-const PASS = (h => { if (/^[\w-]{20,}$/.test(h)) { localStorage.setItem('portal-pass', h); history.replaceState(null, '', location.pathname + location.search); }
-  return localStorage.getItem('portal-pass') || ''; })(location.hash.slice(1));
-async function overnightSummary() {
-  try {
-    const res = await fetch('/api/agents', {cache:'no-store',headers:{'X-Portal-Token':PASS}});
-    const d = await res.json();
-    const count = state => (d.rows || []).filter(x=>x.status===state).length;
-    $('#overnight').textContent = !d.heartbeat ? 'Off: no agent has run in Overnight mode on this PC' : d.now-d.heartbeat>25 ? 'Fleet offline' :
-      [d.hold.length?'Tools approval needed':({run:'Running',drain:'Draining',pause:'Paused',complete:'Complete'})[d.policy.mode],
-       count('Active')+' active',count('Queued')+' queued',count('Exact')+' verified','Claude '+d.windows.map(w=>w&&w.reset>d.now?w.pct+'%':'—').join(' / ')+' (5h / week)'].join('   ·   ');
-  } catch { $('#overnight').textContent='Worker status unavailable'; }
-}
-overnightSummary();
-setInterval(overnightSummary,10000);
+const PASS = localStorage.getItem('portal-pass') || '';
 // ---- loop ----
 async function tick() {
   let S;
@@ -284,19 +240,16 @@ async function tick() {
     const r = await fetch('/api/state', { cache: 'no-store', headers: { 'X-Portal-Token': PASS } });
     S = await r.json();
     if (!r.ok) throw new Error(S.error);
-    $('#pulse').className = 'dot on';
   } catch (e) {
-    $('#pulse').className = 'dot off';
-    $('#pulse').title = S?.error ? 'The portal says ' + S.error : 'The portal server is not answering. Start it with start.cmd.';
     return;
   }
-  const draw = [() => drawAges(S), () => drawSizes(S.sizes), () => drawFleet(S.fleet), () => { if (S.agents) $('#agents').innerHTML = S.agents.map(agentCard).join(''); },
+  const draw = [() => drawFleet(S.fleet), () => { if (S.agents) $('#agents').innerHTML = S.agents.map(agentCard).join(''); },
     () => drawWarnings(S), () => checkAlerts(S)];
   for (const f of draw) try { f(); } catch (e) { console.error(e); }  // one broken panel never blanks the rest
 }
 setInterval(() => {
-  $('#clock').textContent = new Date().toLocaleTimeString();
   for (const el of document.querySelectorAll('.timer:not(.done)')) el.textContent = clock(+el.dataset.t0);  // batch clocks tick between polls
 }, 1000);
 tick();
 setInterval(tick, 3000);
+})();
