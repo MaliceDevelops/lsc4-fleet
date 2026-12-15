@@ -822,13 +822,14 @@ def hide(box, key, on):
 def acl_view(s):
     """The warning boxes at the settings page's top: this app's folder, code or keys that other accounts on this PC can
     change (said plainly, with the fix), and what Codex and OpenCode each wait for (an admin's step or your OK), each
-    only while an enabled agent uses it. keys: each box's box_key; hidden: the ones you hid, as they say now."""
+    only while an enabled agent uses it. keys: each box's box_key; hidden: the ones you hid, as they say now (the folders
+    box: while your OK covers what it lists, so a file this app makes in a folder you OK'd doesn't open it again)."""
     used = {a.get('connect', '')[:-4] for a in s['agents'] if a.get('enabled', True) and a.get('connect', '').endswith('-cli')}
     v = {'open': (o := config.acl_open()), 'ok': config.acl_ok(o), 'home': os.path.expanduser('~'),
          'policy': {n: w for n in config.SETTINGS if n in used and config.find(n) and (w := config.policy(n))}}
     v['keys'] = dict({n: box_key(w) for n, w in v['policy'].items()}, **({'acl': box_key(o)} if o else {}))
     h = hidden_now()
-    v['hidden'] = sorted(b for b, k in v['keys'].items() if h.get(b) == k and (b != 'acl' or v['ok']))
+    v['hidden'] = sorted(b for b, k in v['keys'].items() if (h.get(b) == k if b != 'acl' else b in h and v['ok']))
     return v
 
 
@@ -1434,6 +1435,9 @@ def selftest():
                 os.rename(config.ACL_OK, config.ACL_OK + '.x')   # not OK'd any more, the same list: in full again
                 assert acl_view(config.load())['hidden'] == []
                 os.rename(config.ACL_OK + '.x', config.ACL_OK)
+                config.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state/map_wait.json', ['Authenticated Users'])]
+                assert config.acl_ok() and acl_view(config.load())['hidden'] == ['acl']   # alice's case: a file the app made in
+                config.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users'])]   # the folder OK'd: still OK'd, folded
             finally:
                 config.pin_ok = kp
             assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and ran[-1] == ('--up',)

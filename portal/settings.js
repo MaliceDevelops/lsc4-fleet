@@ -254,7 +254,8 @@ function drawSign(m) {   // this PC's sign-in to the map: its own token, from a 
   signWas = k;
   $('#mapsign').innerHTML = (m.paired && m.waiting
     ? `<span class="bad">This PC is paired with the map${m.login ? ' as ' + esc(m.login) : ''}, but you have another PC paired there: this one sends and gets
-       nothing until you press OK for it on that PC's own settings page (within a day). That page shows this PC's lock, below: check they're the same.</span> <button data-sign="out">Sign this PC out</button>`
+       nothing until you press OK for it on that PC's own settings page (within a day). That page shows this PC's lock, below: check they're the same.
+       Can't get to that PC? Press <b>Sign out all my PCs</b> on the map's board, then pair this one again: with no other PC paired, it counts at once.</span> <button data-sign="out">Sign this PC out</button>`
     : m.paired
     ? `<span class="muted">This PC is paired with the map${m.login ? ' as ' + esc(m.login) : ''}: it has its own token there, and gh's token stays here.</span>
        <button data-sign="out" title="Its token stops working on the map, and it sends nothing until you pair it again">Sign this PC out</button>`
