@@ -1,2 +1,5 @@
 # bash in the sandbox container reads this one
 sandbox.sh text eol=lf
+# macOS: bash reads these
+start.command text eol=lf
+xbox-cl.sh text eol=lf
