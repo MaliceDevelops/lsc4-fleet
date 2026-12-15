@@ -232,6 +232,45 @@ def moved(diff, told='', most=4):
             % (t, extra[t], missing[t]) for t in extra if t in missing and 'yours +0x%s |' % extra[t] not in told][:most]
 
 
+def in_place(diff):
+    """diff without the extra and missing lines of one instruction at the same offset in both: aligned() lined up its
+    neighbours another way, but the word itself is where the game has it, and the model can't act on the pair (Muse was
+    told `missing addi r11, r11, 0x30` and `extra addi r11, r11, 0x30`, both at +0x50, beside the lis that really was missing)."""
+    seen = {'extra': set(), 'missing': set()}
+    for l in diff:
+        if m := MOVE.match(l):
+            seen[m[2].split()[0]].add((m[1], m[3]))
+    both = seen['extra'] & seen['missing']
+    return [l for l in diff if not ((m := MOVE.match(l)) and (m[1], m[3]) in both)]
+
+
+REG = re.compile(r'\b(?:cr|r|f|v)\d+\b')
+PAIR = re.compile(r"\+0x([0-9A-F]+): yours `(.*)` \| the game's `(.*)`$")
+
+
+def renamed(diff, least=3, most=6):
+    """(one line per register yours has where the game's has another, on least or more lines that differ in nothing else;
+    diff without those lines). One allocation choice shows at every use: in a 218-instruction miss of Muse's, `your r28 |
+    the game's r26` took 9 of the 40 lines shown, and 55 differences were cut off."""
+    by = {}
+    for k, l in enumerate(diff):
+        m = PAIR.match(l)
+        if m and REG.sub('#', m[2]) == REG.sub('#', m[3]):
+            pairs = {(x, y) for x, y in zip(REG.findall(m[2]), REG.findall(m[3])) if x != y}
+            if len(pairs) == 1:
+                by.setdefault(pairs.pop(), []).append(k)
+    drop, lines = set(), []
+    for (x, y), ks in sorted(by.items(), key=lambda p: (-len(p[1]), p[1][0])):
+        if len(ks) < least:
+            continue
+        drop.update(ks)
+        at = ', '.join('+0x' + PAIR.match(diff[k])[1] for k in ks[:most]) + (', ...' if len(ks) > most else '')
+        lines.append("Register: your %s is the game's %s on %d lines that differ in nothing else (%s). Change what decides "
+                     "which value gets which register (declaration order, how long a value lives, its type), not each use."
+                     % (x, y, len(ks), at))
+    return lines, [l for k, l in enumerate(diff) if k not in drop]
+
+
 def compact_arm(addr, band):
     return hashlib.sha256(('muse-compact-v1:' + band + ':' + addr).encode()).digest()[0] < 128
 

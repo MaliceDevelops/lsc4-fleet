@@ -256,7 +256,8 @@ Rules:
 - Bitfields on this compiler are packed from the top bit down (the first field is the most significant).
 - After each compile you get the verdict, then your instructions lined up with the game's: each line names an offset
   and an instruction that is extra in yours, missing from yours, or different (yours | the game's).
-  Trace a swapped register from definition to use. Try the single suggested edit first, preserving matched code.
+  A `Register:` line stands for every line where only that register differs. Trace a swapped register from definition
+  to use. When the feedback suggests an edit (`Try: ...`), test that first, preserving matched code.
   If a listing repeats, change the source representation. Do not repeat a failed edit.
 - Respect the game callee's live arguments. Relocation matching cannot verify which constant you used.
   Use the image bits shown for literal loads, even when a different value would pass the comparison.
@@ -887,13 +888,16 @@ def feedback(out, packet_text='', repeated=False):
                      if not any(('+0x%X:' % k) in l and u in l and v in l for l in diff)]
             if pairs:
                 extra.append('By position (yours | game): ' + '; '.join(pairs))
+        regs, shown = hf.renamed(hf.in_place(diff))   # (diff itself stays whole: pairs above, and aligned's callers)
+        if diff and not regs and not shown:   # (only in-place pairs: better those than no difference at all)
+            shown = diff
         if not exact:
-            extra += hf.moved(diff, ' '.join(extra))
+            extra += hf.moved(shown, ' '.join(extra))
         if not diff and not exact:
-            diff = [l for l in rows if l.startswith('**')] or ['No differing words printed. Check size and symbol.']
-        more = '\n(%d more not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
+            shown = [l for l in rows if l.startswith('**')] or ['No differing words printed. Check size and symbol.']
+        more = '\n(%d more not shown)' % (len(shown) - 40) if len(shown) > 40 else ''
         text = '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (
-            summ[-1], a, at, '\n'.join(diff[:40] + extra), more)
+            summ[-1], a, at, '\n'.join(regs + shown[:40] + extra), more)
     return config.scrub(config.paths(text))
 
 
@@ -906,7 +910,7 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None):
     if not words:   # without the game's code the model can only guess
         raise RuntimeError('gx.py printed no listing for %s: check the game image and state/rust' % addr)
     try:
-        image = open(config.compile_env()['GTA4_IMAGE'], 'rb')
+        image = open(config.image(), 'rb')
     except (KeyError, OSError):
         image = None
     try:

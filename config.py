@@ -7,7 +7,7 @@ state/ holds the fleet's own clones (state/cpp, state/rust), each worker's harne
 
   python -I config.py --selftest
 """
-import ast, contextlib, csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+import ast, contextlib, csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time
 
 # Windows runs a program named without a folder (git, gh, ...) from the working folder first, before PATH, unless this is
 # set; nextbatch.py and match.py are run with a clone as theirs, so a git.exe the team merged there would run. Their
@@ -478,11 +478,20 @@ def match(wt, args, secs, cwd=HERE, s=None):
     if boxed(s):
         import sandbox
         return sandbox.match(s, wt, args, secs)
-    return run_tree([PY, wt + '/tools/match.py', *args], secs, cwd=cwd, env=compile_env(s))
+    env = compile_env(s)
+    try:
+        return run_tree([PY, wt + '/tools/match.py', *args], secs, cwd=cwd, env=env)
+    finally:   # its own temp folder goes with it: kept, 92,000 of them made each cl_tmp scan hold ~220 rows back (12-15)
+        shutil.rmtree(env['TMP'], ignore_errors=True)
 
 
 def xdk(s=None):
     return (s or load())['xdk'].replace('\\', '/').rstrip('/')
+
+
+def image(s=None):
+    """The game image match.py reads (compile_env's GTA4_IMAGE), without making a temp folder for compiles."""
+    return (s or load())['image'].replace('\\', '/')
 
 
 def compile_env(s=None):
@@ -490,7 +499,7 @@ def compile_env(s=None):
     INCLUDE the headers only, as the C++ repo's SETUP.md has it (with src/ on it too, an XDK header that asks for one the
     XDK doesn't ship, xbcrash.h for <xboxdbg.h>, would read a src/ file no check saw), and PATH safe_path."""
     s, c = s or load(), pins()['cl']
-    e = dict(os.environ, XBOX_CL=c + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'), INCLUDE=c + '/include/xbox',
+    e = dict(os.environ, XBOX_CL=c + '/bin/win32/cl.exe', GTA4_IMAGE=image(s), INCLUDE=c + '/include/xbox',
              PATH=safe_path(), **dict.fromkeys(('TMP', 'TEMP'), cl_tmp()))
     if os.name != 'nt':   # macOS/Linux: cl.exe is a Windows program: xbox-cl.sh runs that same copy under Wine
         w, bottle = wine()
@@ -522,16 +531,26 @@ def cl_tmp():
     """A temp folder of its own for one match.py run's compiles: cl 14.00 names its intermediate files _CL_<8 hex> in TMP,
     so compiles at once in one TMP (the fleet's workers, the setup check) share that folder with each other and with
     whatever else this account runs: the likely cause of a C1083 "Cannot open compiler intermediate file ...\_CL_...:
-    Permission denied" seen in a setup check. Folders from runs over a day old are taken away here."""
+    Permission denied" seen in a setup check. match() removes its folder when its run ends; folders left over a day old
+    (a process ended mid-compile) are taken away here, by one thread at most once an hour: every compile scanning them
+    under the GIL, 222 of Muse's 280 rows waited here at once."""
     top = os.path.dirname(RUN) + '/cltmp'   # state/cltmp (the self-tests' own folder in them)
     os.makedirs(top, exist_ok=True)
-    for e in os.scandir(top):
+    if time.time() - SWEPT[0] > 3600 and SWEEP.acquire(blocking=False):
         try:
-            if time.time() - e.stat().st_mtime > 86400:
-                shutil.rmtree(e.path, onexc=force)
-        except OSError:
-            pass
+            SWEPT[0] = time.time()
+            for e in os.scandir(top):
+                try:
+                    if time.time() - e.stat().st_mtime > 86400:
+                        shutil.rmtree(e.path, onexc=force)
+                except OSError:
+                    pass
+        finally:
+            SWEEP.release()
     return tempfile.mkdtemp(dir=top).replace('\\', '/')
+
+
+SWEPT, SWEEP = [0.0], threading.Lock()   # cl_tmp: when this process last swept state/cltmp, and one sweep at a time
 
 
 # ---- the programs it runs: by full path, each checked against its hash as you OK'd it, before every run ------------
@@ -2058,6 +2077,14 @@ def selftest_r11():
     assert (ce.get('LSC4_CL', ce['XBOX_CL']), ce['INCLUDE'], ce['PATH']) == (c + '/bin/win32/cl.exe', c + '/include/xbox', safe_path())
     ce2 = compile_env(s)   # each run's compiles get a temp folder of their own, in state/cltmp
     assert ce['TMP'] == ce['TEMP'] != ce2['TMP'] and os.path.isdir(ce2['TMP']) and os.path.dirname(ce2['TMP']) == os.path.dirname(RUN) + '/cltmp'
+    assert image(s) == ce['GTA4_IMAGE'] == 'C:/img.bin'
+    kr, made = run_tree, []   # match() takes its run's temp folder away when the run ends, as it ends
+    try:
+        run_tree = lambda argv, secs, **kw: made.append(kw['env']['TMP']) or subprocess.CompletedProcess(argv, 0, '', '')
+        match(x, ['a.cpp'], 5, s=s)
+    finally:
+        run_tree = kr
+    assert made and not os.path.exists(made[0]), made
     kpath, called = os.environ['PATH'], []   # match.py and nextbatch.py get the safe PATH whatever this process has; git and gh are checked first
     try:
         os.environ['PATH'], exe = 'C:\\elsewhere', lambda n: called.append(n)

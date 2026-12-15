@@ -373,7 +373,7 @@ def classify_batch(rows):
     import capstone
     md = capstone.Cs(capstone.CS_ARCH_PPC,capstone.CS_MODE_32|capstone.CS_MODE_BIG_ENDIAN)
     result = {}
-    with open(config.compile_env()['GTA4_IMAGE'],'rb') as f:
+    with open(config.image(),'rb') as f:
         for _, addr, size, _ in rows:
             result[addr]=classify_words(md,f,addr,size)
     return result
