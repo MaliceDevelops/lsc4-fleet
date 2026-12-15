@@ -1280,8 +1280,9 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
 def claim_wait(out):
     """Seconds before claiming again after nextbatch posted no claim. Its pick losing rows to another agent's claim
     while it ran (several fleets share the small-row pool) is a race: the next tick's fresh read
-    skips those rows. Anything else (PR limit, held rows) waits 10 minutes."""
-    return 60 if 'were claimed while this ran' in out else 600
+    skips those rows. So are misses of yours not handed back yet: the next tick does. Anything else (the PR limit, say)
+    waits 10 minutes."""
+    return 60 if 'were claimed while this ran' in out else 120 if 'that are unmatched and in no open pull request' in out else 600
 
 
 def claim_rows(ag):
@@ -1443,6 +1444,9 @@ def advance(ag, b):
     if b['pr']:
         tell(ag, b)
         if room:
+            with LOCK:   # misses that ended while this ran (a push takes a minute or two): nextbatch refuses a claim over one
+                since = [r for r in b['results'].values() if not r['exact'] and r['addr'] not in b['released']]
+            release(ag, b, since)
             claim(ag)
     with LOCK:
         save()
@@ -1918,6 +1922,7 @@ def selftest():
     # a pick that lost rows to someone else's claim mid-run is tried again at the next tick; other refusals wait 10 min
     assert claim_wait('8299AF40 822DB7E8 were claimed while this ran: run it again') == 60
     assert claim_wait('REFUSED: MaliceDevelops has 3 open C++ pull requests (3 count: one draft is free)') == 600
+    assert claim_wait('REFUSED: agent muse of x still holds 2 claimed row(s) on C++ #100 that are unmatched and in no open pull request of yours (8282ABE8 82878B48)') == 120
     harness.BACKENDS['muse']['max_tokens'] = 64000   # the PR states the agent's own reply cap (settings: max_tokens)
     assert 'a 64,000-token reply budget' in pr_body(ag, b)
     del harness.BACKENDS['muse']['max_tokens']
