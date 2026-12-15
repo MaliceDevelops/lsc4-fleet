@@ -31,6 +31,10 @@ async function api(path, body) {
 
 const logo = p => p.logo ? `<div class="logo"><img src="${esc(p.logo)}" alt=""></div>` : `<div class="logo letter">${esc((p.label || '?')[0])}</div>`;
 const field = (a, k, label, help, attrs = '') => `<label class="f"><span>${label}</span><input data-k="${k}" value="${esc(a[k] ?? '')}" ${attrs} spellcheck="false">${help ? `<small>${help}</small>` : ''}</label>`;
+// a preset with a known model list (billy 12-15): a dropdown, the CLI's default and any id already saved kept as choices
+const modelPick = (a, models) => { const ids = models.map(m => m[0]), cur = a.api_model || '';
+  const opts = [['', "The CLI's default"], ...models, ...(cur && !ids.includes(cur) ? [[cur, cur]] : [])];
+  return `<label class="f"><span>Model</span><select data-k="api_model">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><small>uses your plan's limits: Haiku uses the least</small></label>`; };
 const pill = (on, off) => off ? '<span class="pill off">off</span>' : on ? '<span class="pill working"><span class="still"></span>running</span>' : '<span class="pill">stopped</span>';
 
 // a helper runs inside the fleet of the agent it helps
@@ -79,7 +83,7 @@ function agentForm(a, i) {
       ${field(a, 'name', 'Name', 'Lowercase. Names your claims, branches and PRs.')}
       <label class="f"><span>How it connects</span><select data-k="connect">${Object.entries(CONNECT).map(([k, v]) => `<option value="${k}" ${a.connect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       ${a.connect === 'direct' ? field(a, 'base_url', 'API address', 'base URL, before /chat/completions') : ''}
-      ${field(a, 'api_model', 'Model id', cli ? 'empty: the CLI\'s default' : 'exactly as the provider names it')}
+      ${p.models && a.connect === p.connect ? modelPick(a, p.models) : field(a, 'api_model', 'Model id', cli ? 'empty: the CLI\'s default' : 'exactly as the provider names it')}
       <label class="f"><span>Its job</span><select data-k="helps"><option value="">Claims functions of its own</option>${jobs.map(n => `<option value="${esc(n)}" ${a.helps === n ? 'selected' : ''}>Helps ${esc(n)}</option>`).join('')}</select><small>${a.helps ? `claims nothing: it takes over functions ${esc(a.helps)} missed, and its matches go in ${esc(a.helps)}'s PRs. Restart ${esc(a.helps)} after a change here` : 'or takes over functions another agent missed'}</small></label>
       ${a.helps ? effort + helperFields(a) : `${!cli && a.adaptive === true ? '' : field(a, 'jobs', 'Functions at the same time', (a.keys || []).length > 1 ? `for each key: with your ${a.keys.length} keys, up to ${a.keys.length} times as many` : 'for each key', 'type="number" min="1" max="16"')}
       ${field(a, 'ramp', 'Ramp up on start, minutes', `after a start or restart, functions at the same time rise evenly to the full number over this many minutes, on every key alike${(a.keys || []).length > 1 ? ` (your ${a.keys.length} keys each ramp their own share)` : ''}. Every function recompiles and asks the provider at once after a restart: with many at the same time that burst alone runs into rate limits (429s). 0: all at once. Empty: 5`, 'type="number" min="0" max="60"')}

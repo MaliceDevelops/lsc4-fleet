@@ -81,7 +81,8 @@ PRESETS = {
     'opencode-free': dict(label='OpenCode free models (OpenCode app, no key)', connect='opencode-cli',
                           api_model='opencode/muse-ember-1.1-free', nokey=True),
     'claude-cli': dict(label='Claude subscription (claude CLI)', connect='claude-cli', api_model='claude-opus-5-5', nokey=True,
-                       logo='claude-code.svg'),
+                       logo='claude-code.svg', models=[('claude-haiku-5-5', 'Haiku 5.5 (cheapest on your limits)'),
+                       ('claude-sonnet-5-5', 'Sonnet 5.5'), ('claude-opus-5-5', 'Opus 5.5'), ('claude-fable-5-2', 'Fable 5.2 (strongest)')]),
     'codex-cli': dict(label='ChatGPT subscription (codex CLI)', connect='codex-cli', api_model='', nokey=True, logo='openai.svg'),
     'agy-cli': dict(label='Google AI subscription (Antigravity CLI)', connect='agy-cli', api_model='gemini-4-neon-high', nokey=True),
 }
