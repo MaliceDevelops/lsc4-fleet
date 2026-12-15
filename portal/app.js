@@ -75,6 +75,12 @@ $('#btn-notify').onclick = async () => {
   drawNotify();
 };
 drawNotify();
+$('#btn-kill').onclick = async () => {   // billy 12-15: the whole fleet program off; only start.cmd brings it back
+  if (!confirm('KILL FLEET PROGRAM?\n\nThis stops every agent on this PC and shuts down this dashboard too. It stays off until you start it again from start.cmd (start.command on a Mac).')) return;
+  const r = await fetch('/api/quit', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json', 'X-Portal': '1', 'X-Portal-Token': PASS } }).catch(e => ({ ok: false, statusText: e.message }));
+  if (!r.ok) return alert('The dashboard did not stop: ' + (r.statusText || r.status));
+  document.body.innerHTML = '<main class="wrap"><div class="card"><h1>Fleet program stopped</h1><p class="muted">Every agent on this PC and this dashboard are off. Start it again from start.cmd (start.command on a Mac).</p></div></main>';
+};
 $('#btn-test').onclick = () => {
   raise({ kind: 'merged', repo: 'cpp', n: 0, title: 'Test: this is how a merged PR looks' });
   raise({ kind: 'closed', repo: 'rust', n: 0, title: 'Test: this is how a PR closed without merging looks' });

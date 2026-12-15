@@ -7,9 +7,12 @@ setting one batch goes on instead: free slots get new rows while slow ones run, 
 
   python -I fleet.py --up              start every enabled agent's fleet that is not running (settings.json)
   python -I fleet.py --stop [agent]     stop one fleet, or all of them
+  python -I fleet.py --quit             stop the whole fleet program: every fleet, then the portal (stop.bat)
   python -I fleet.py --restart <agent>  stop it and start it again (after changing its settings)
-  python -I fleet.py --portal [--open]  start only the portal, http://127.0.0.1:8787 (start.cmd does this, and opens the
-                                        map's Fleet tab; with "Show my board on the LSC4 map" off, the settings page)
+  python -I fleet.py --portal [--open]  start only the portal, http://127.0.0.1:8787 (start.cmd does this, and prints
+                                        the links to this PC's pages and the map's Fleet tab: nothing opens a browser;
+                                        with --open it then stays, the program's window: a feed of what it does,
+                                        and Ctrl+C or closing it stops the whole program)
   python -I fleet.py --status           one look: processes, proxies, batches, what it is doing
   python -I fleet.py --selftest
 
@@ -401,6 +404,70 @@ def up():
     print('each starts its proxies that are down within 30 s (the first also the portal); python -I fleet.py --status to look')
 
 
+BANNER = """
+██╗     ███████╗ ██████╗██╗  ██╗    ███████╗██╗     ███████╗███████╗████████╗
+██║     ██╔════╝██╔════╝██║  ██║    ██╔════╝██║     ██╔════╝██╔════╝╚══██╔══╝
+██║     ███████╗██║     ███████║    █████╗  ██║     █████╗  █████╗     ██║
+██║     ╚════██║██║     ╚════██║    ██╔══╝  ██║     ██╔══╝  ██╔══╝     ██║
+███████╗███████║╚██████╗     ██║    ██║     ███████╗███████╗███████╗   ██║
+╚══════╝╚══════╝ ╚═════╝     ╚═╝    ╚═╝     ╚══════╝╚══════╝╚══════╝   ╚═╝
+"""
+
+
+def osc_links(env):
+    """True in a terminal whose links (OSC 8) can carry a page's name: Windows Terminal (on Windows 11 also when a
+    double-click hands start.cmd to it without WT_SESSION: billy's case), Apple's Terminal from macOS 13, iTerm2, VS Code,
+    WezTerm, Ghostty, kitty, Alacritty, foot, Konsole and GNOME's (VTE 0.50 on: GNOME Terminal, Tilix, Terminator, Xfce's).
+    ponytail: a list, as terminals go; one not on it just shows whole addresses."""
+    term, prog = env.get('TERM', ''), env.get('TERM_PROGRAM', '')
+    if os.name == 'nt':
+        return bool(env.get('WT_SESSION')) or prog == 'vscode' or sys.getwindowsversion().build >= 22000
+    if prog == 'Apple_Terminal':
+        import platform
+        return int((platform.mac_ver()[0] or '0').split('.')[0]) >= 13
+    return (prog in ('iTerm.app', 'vscode', 'WezTerm', 'ghostty') or bool(env.get('KONSOLE_VERSION'))
+            or term in ('xterm-kitty', 'xterm-ghostty', 'alacritty', 'foot', 'foot-extra')
+            or int(env.get('VTE_VERSION', '0') or 0) >= 5000)
+
+
+def show_links(url, t, s):
+    """start.cmd's window (billy 12-15): the banner in a border, then each page as a link. A terminal that has links (OSC 8)
+    shows a page's name as the link: osc_links(); any other gets the whole address to Ctrl+click (Cmd+double-click on a
+    Mac). Each of this PC's links carries the pass after '#' (never logged). Each row has a number: pressing it opens that
+    page too (watch()), since a terminal opens a link only on Ctrl+click (billy 12-15: a plain click did nothing). Returns
+    the links, in that order."""
+    if os.name == 'nt':
+        os.system('')   # the old Windows console: turn colour codes on
+    with contextlib.suppress(AttributeError, ValueError):
+        sys.stdout.reconfigure(errors='replace')
+    osc = osc_links(os.environ)
+    red, blue, dim, bold, off = '\x1b[38;2;224;72;62m', '\x1b[38;2;88;166;255m\x1b[4m', '\x1b[2m', '\x1b[1m', '\x1b[0m'
+    link = lambda href, text: '\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\' % (href, text) if osc else text
+    art = BANNER.strip('\n').splitlines()
+    w = max(len(l) for l in art)
+    print('\n' + dim + '\u256d' + '\u2500' * (w + 6) + '\u256e' + off)
+    for l, c in [('', '')] + [(l, red + bold) for l in art] + [('', ''), ('agent fleet  \u00b7  running on this PC'.center(w), dim), ('', '')]:
+        print(dim + '\u2502   ' + off + c + l.ljust(w) + off + dim + '   \u2502' + off)
+    print(dim + '\u2570' + '\u2500' * (w + 6) + '\u256f' + off)
+    host = url.split('//', 1)[-1]
+    groups = [('This PC', [(n, '%s/%s#%s' % (url, page, t), '%s/%s' % (host, page)) for n, page in
+                           (('Your dashboard', 'index.html'), ('Settings', 'settings.html'), ('Agents', 'agents.html'), ('Workers', 'workers.html'))])]
+    if s.get('map_url'):
+        groups.append(('Team', [('LSC4 map fleet', s['map_url'] + '#fleet', s['map_url'].split('//', 1)[-1] + '#fleet')]))
+    hrefs = []
+    for head, rows in groups:
+        print('\n  ' + bold + head + off)
+        for name, href, short in rows:
+            hrefs.append(href)
+            print('   %s%d%s  %s%s%s  %s' % (red + bold, len(hrefs), off, bold, name.ljust(16), off,   # (billy: the link is the blue part)
+                                       blue + (link(href, short) if osc else href) + off))
+    print('\n  ' + dim + "Press a page's number on your keyboard to open it, or %s its blue link." % (
+          'Cmd+click' if sys.platform == 'darwin' else 'Ctrl+click') +
+          '\n  Ctrl+C or closing this window stops the fleet program (every agent and these pages). What it does shows below.'
+          + off + '\n')
+    return hrefs
+
+
 def portal(open_page=False):
     url = 'http://127.0.0.1:%d' % PORTAL[1]
     if port_up(PORTAL[1]):
@@ -417,12 +484,99 @@ def portal(open_page=False):
         sys.exit("port %d on this PC doesn't answer as this app's own settings page: another program (maybe another account's) "
                  "has it, or the page didn't start (state/portal.log). Nothing was opened. Stop that program, or set another "
                  "portal_port in settings.json, then run start.cmd again." % PORTAL[1])
-    if open_page:   # this PC's own settings page, with this start's pass after '#' (the page keeps it; it's never logged),
-        import webbrowser   # and the map's Fleet tab, where you set it all up and drive it
-        s = config.load()
-        webbrowser.open(url + '/settings.html#' + config.portal_token(PORTAL[1]))
-        if s.get('report_to_map'):
-            webbrowser.open(s['map_url'] + '#fleet')
+    if open_page:   # billy 12-15: the links, in the window start.cmd leaves open, never a browser opened by itself
+        return show_links(url, config.portal_token(PORTAL[1]), config.load())
+
+
+def feed(seen):
+    """The whole lines added to state/*.log since seen (file -> bytes read, updated), as (name, line): fleet-ed.log is ed's
+    fleet, portal.log the page."""
+    out = []
+    for f in sorted(glob.glob(T + '/*.log')):
+        try:
+            with open(f, 'rb') as h:
+                end = h.seek(0, 2)
+                at = seen.get(f, 0) if seen.get(f, 0) <= end else 0   # (a log started over: from its top)
+                h.seek(at)
+                got = h.read(end - at)
+        except OSError:
+            continue
+        cut = got.rfind(b'\n') + 1   # a line still being written waits for its end
+        seen[f] = at + cut
+        name = os.path.basename(f)[:-4]
+        name = 'page' if name.startswith('portal') else name.removeprefix('fleet-')
+        out += [(name, l) for l in got[:cut].decode('utf-8', 'replace').splitlines() if l.strip()]
+    return out
+
+
+def quit_app(wait=True):
+    """The whole fleet program off: every fleet, then the portal. The portal does both (/api/quit), so closing start.cmd's
+    window can't cut it short; with no portal of this app's up, the fleets alone, from here."""
+    import report
+    try:
+        report.portal('/api/quit', {})
+    except (RuntimeError, OSError):
+        return stop()
+    while wait and port_up(PORTAL[1]):   # the page stops the fleets, then itself
+        time.sleep(0.25)
+    print('stopped every agent and the dashboard: start.cmd starts the fleet program again')
+
+
+def watch(links=()):
+    """start.cmd's window is the fleet program's (billy 12-15): it shows what each fleet and the page log, a number key
+    opens that row of links in the browser, and Ctrl+C or closing it stops the whole program (quit_app), as the
+    dashboard's KILL FLEET PROGRAM button and stop.bat do."""
+    import webbrowser
+    seen = {f: os.path.getsize(f) for f in glob.glob(T + '/*.log')}   # only what happens from now on
+    dim, off, cols = '\x1b[2m', '\x1b[0m', 120
+    with contextlib.suppress(OSError):
+        cols = os.get_terminal_size().columns
+    key, undo = (lambda: ''), (lambda: None)
+    if os.name == 'nt':
+        import ctypes, msvcrt
+        k32 = ctypes.windll.kernel32
+
+        @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
+        def closed(ev):   # the window's X (2): Windows ends this process a few seconds later, so the page does the stopping
+            if ev == 2:
+                quit_app(wait=False)
+            return int(ev == 2)
+        k32.SetConsoleCtrlHandler(closed, 1)
+        h, mode = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno())), ctypes.c_uint()
+        if k32.GetConsoleMode(h, ctypes.byref(mode)):   # Ctrl+C comes in as a key, not a signal: cmd.exe would ask
+            k32.SetConsoleMode(h, mode.value & ~1)      # "Terminate batch job (Y/N)?" after it
+            undo = lambda: k32.SetConsoleMode(h, mode.value)
+        key = lambda: msvcrt.getwch() if msvcrt.kbhit() else ''
+    else:
+        import select, signal, termios, tty
+        signal.signal(signal.SIGHUP, lambda *_: (quit_app(wait=False), os._exit(0)))   # the terminal window closed
+        if sys.stdin.isatty():   # keys one at a time, not after Enter (Ctrl+C stays a signal)
+            fd, old = sys.stdin.fileno(), termios.tcgetattr(sys.stdin.fileno())
+            tty.setcbreak(fd)
+            undo = lambda: termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            key = lambda: sys.stdin.read(1) if select.select([sys.stdin], [], [], 0)[0] else ''
+    down = 0
+    try:
+        while (k := key()) != '\x03':
+            if k.isdigit() and 0 < int(k) <= len(links):
+                webbrowser.open(links[int(k) - 1])
+            for name, line in feed(seen):
+                print(dim + name[:8].rjust(8) + ' │ ' + off + line[:max(cols - 12, 20)], flush=True)
+            if port_up(PORTAL[1]):
+                down = 0
+            elif not down:
+                down = time.time()
+            elif down > 0 and time.time() - down > 5:   # a fleet brings the page back up when it fell over
+                if not running():
+                    return print("\nThe fleet program stopped (the dashboard's KILL FLEET PROGRAM, or stop.bat): start.cmd starts it again.")
+                down = -1   # (asked once, till the page is back)
+            time.sleep(0.25)
+    except KeyboardInterrupt:   # Ctrl+C on macOS and Linux
+        pass
+    finally:
+        undo()
+    print('\nstopping every agent, then the dashboard ...', flush=True)
+    quit_app()
 
 
 def restart(name):
@@ -2472,23 +2626,41 @@ def main():
 
 
 def selftest_r8():
-    """The review's round-8 port case: start.cmd opens the settings page, with its pass, only on a portal that proves it is
-    this app's own; on anything else holding the port it stops and opens nothing."""
-    import webbrowser
-    keep, opened = (globals()['port_up'], config.ours, webbrowser.open, globals()['start_portal']), []
-    globals()['port_up'], webbrowser.open = (lambda p: True), (lambda u: opened.append(u))
+    """The review's round-8 port case: start.cmd prints the page links, with their pass, only for a portal that proves it is
+    this app's own; on anything else holding the port it stops and prints none."""
+    import contextlib, io
+    keep, out = (globals()['port_up'], config.ours, globals()['start_portal']), io.StringIO()
+    globals()['port_up'] = lambda p: True
     globals()['start_portal'] = lambda: (_ for _ in ()).throw(AssertionError('started over a held port'))
     try:
         config.ours = lambda p: False
         try:
-            portal(True); assert False
+            with contextlib.redirect_stdout(out):
+                portal(True)
+            assert False
         except SystemExit as e:
-            assert "doesn't answer as this app's own" in str(e) and not opened
+            assert "doesn't answer as this app's own" in str(e) and '.html#' not in out.getvalue()
         config.ours = lambda p: True
-        portal(True)
-        assert len(opened) >= 1 and '/settings.html#' in opened[0]
+        with contextlib.redirect_stdout(out):
+            portal(True)
+        assert '/index.html#' in out.getvalue() and '/settings.html#' in out.getvalue(), out.getvalue()
     finally:
-        globals()['port_up'], config.ours, webbrowser.open, globals()['start_portal'] = keep
+        globals()['port_up'], config.ours, globals()['start_portal'] = keep
+    global T   # the start window's feed: whole new lines only, each log by its name, a log started over from its top
+    kt, T = T, tempfile.mkdtemp()
+    try:
+        open(T + '/fleet-ed.log', 'wb').write(b'old\n')
+        seen = {f: 4 for f in glob.glob(T + '/*.log')}
+        open(T + '/fleet-ed.log', 'ab').write(b'one\ntw')
+        open(T + '/portal.log', 'wb').write(b'up\n\n')
+        assert feed(seen) == [('ed', 'one'), ('page', 'up')], seen
+        assert feed(seen) == []
+        open(T + '/fleet-ed.log', 'ab').write(b'o\n')
+        assert feed(seen) == [('ed', 'two')]
+        open(T + '/fleet-ed.log', 'wb').write(b'new\n')
+        assert feed(seen) == [('ed', 'new')]
+    finally:
+        T = kt
 
 
 def selftest_r7():
@@ -3107,7 +3279,7 @@ def main():
     ap.add_argument('--selftest', action='store_true'); ap.add_argument('--up', action='store_true')
     ap.add_argument('--status', action='store_true'); ap.add_argument('--portal', action='store_true'); ap.add_argument('--open', action='store_true')
     ap.add_argument('--keep-portal', action='store_true'); ap.add_argument('--restart')
-    ap.add_argument('--stop', nargs='?', const='', default=None)
+    ap.add_argument('--stop', nargs='?', const='', default=None); ap.add_argument('--quit', action='store_true')
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     os.makedirs(T, exist_ok=True)
@@ -3117,7 +3289,10 @@ def main():
     if a.up:
         return up()
     if a.portal:
-        return portal(a.open)
+        links = portal(a.open)
+        return a.open and watch(links)
+    if a.quit:
+        return quit_app()
     if a.status:
         return status()
     if a.restart:
