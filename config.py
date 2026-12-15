@@ -291,7 +291,7 @@ def workers(s=None):
                      runs=int(a.get('runs') or 0), early_stop=int(a.get('early_stop') or 0), local_tries=int(a.get('local_tries', 40)),
                      rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # fleet.advance
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
-                     share_near=a.get('share_near') is True,   # fleet.share
+                     share_near=a.get('share_near') is True, near_pct=int(a.get('near_pct') or 0),   # fleet.share; near_pct 0: fleet.NEAR (80)
                      overnight=a.get('overnight') is True,   # fleet.routed: a muse agent's overnight mode (overnight.py, the Agents page)
                      close=int(a.get('close') or 0), group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),   # helper.py
                      keep=int(a.get('keep', 20)), keep_week=int(a.get('keep_week', 10)),

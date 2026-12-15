@@ -1098,21 +1098,21 @@ def build(ag, parent, rows):
     return tip, kept
 
 
-NEAR, NEAR_FILES = 80, 50   # share(): a miss with at least this % of its instructions equal is kept, this many files a PR
+NEAR, NEAR_FILES = 80, 50   # share(): a miss with at least this % of its instructions equal is kept (the agent's `near_pct` replaces it), this many files a PR
 
 
 def near_misses(ag, tip):
-    """The agent's released misses worth keeping for others, closest first: [(words off, row)]: at least NEAR % equal, all
+    """The agent's released misses worth keeping for others, closest first: [(words off, row)]: at least near_pct (else NEAR) % equal, all
     its compiles used. None that is matched, that main already keeps as close, or that was shared before."""
     done = set(re.findall(r'^([0-9A-F]{8}),', git('show', 'origin/main:matches.csv') + git('show', tip + ':matches.csv'), re.M))
-    best, full = {}, full_tries(ag)
+    best, full, pct = {}, full_tries(ag), harness.BACKENDS.get(ag.keys[0], {}).get('near_pct') or NEAR
     for b in ag.batches:
         for a, r in list(b['results'].items()):
             eq, _, tot = (r.get('score') or '').partition('/')
             off = int(tot) - int(eq) if eq.isdigit() and tot.isdigit() else 0
             if r['exact']:
                 done.add(a)
-            elif (off > 0 and 100 * int(eq) >= NEAR * int(tot) and (r.get('early') or (r.get('runs') or 0) >= full) and r.get('src') and a in b['released']
+            elif (off > 0 and 100 * int(eq) >= pct * int(tot) and (r.get('early') or (r.get('runs') or 0) >= full) and r.get('src') and a in b['released']
                   and not r.get('shared') and (a not in best or off < best[a][0])):
                 best[a] = off, r
     here = lambda rev: set(re.findall(r'([0-9A-F]{8})\.cpp', git('ls-tree', '--name-only', rev, harness.NEAR_DIR + '/')))

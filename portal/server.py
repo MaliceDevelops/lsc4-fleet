@@ -956,7 +956,7 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'rolling', 'share_near', 'overnight', 'adaptive', 'stream', 'effort', 'usd_per_hour', *HELP) if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'rolling', 'share_near', 'near_pct', 'overnight', 'adaptive', 'stream', 'effort', 'usd_per_hour', *HELP) if k in a}
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
@@ -995,12 +995,18 @@ def save_settings(new):
                 raise ValueError('agent %s: biggest function takes a number of bytes up to 100000, or nothing' % name)
             if not 0 <= b.get('pr_rows', 0) <= 200:
                 raise ValueError('agent %s: matches per PR takes a number up to 200, or nothing' % name)
+            if str(b.get('near_pct', '')).strip():   # a whole percent, 1 to 100; empty: 80
+                if isinstance(b['near_pct'], bool) or not re.fullmatch(r'\d{1,3}', str(b['near_pct']).strip()) or not 1 <= int(b['near_pct']) <= 100:
+                    raise ValueError('agent %s: share near misses at or above takes a whole percent from 1 to 100, or nothing' % name)
+                b['near_pct'] = int(b['near_pct'])
+            else:
+                b.pop('near_pct', None)
             for k, (lo, hi, what) in HELP.items():
                 if not lo <= b.get(k, lo) <= hi:
                     raise ValueError('agent %s: %s takes a number from %d to %d, or nothing' % (name, what, lo, hi))
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
-            for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'local_tries', *HELP):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and the ones after it: keep them
-                if k in old.get(name, {}) and not (k in ('runs', 'early_stop', 'max_bytes', 'pr_rows', *HELP) and k in a):
+            for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'near_pct', 'local_tries', *HELP):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and the ones after it: keep them
+                if k in old.get(name, {}) and not (k in ('runs', 'early_stop', 'max_bytes', 'pr_rows', 'near_pct', *HELP) and k in a):
                     b[k] = old[name][k]
             agents.append(b)
         s['agents'] = agents
@@ -1553,6 +1559,15 @@ def selftest():
         for sent, want in (({'max_bytes': '20000'}, 20000), ({}, 20000), ({'max_bytes': ''}, None)):
             save_settings({'agents': [dict({'name': 'muse', 'connect': 'direct', 'jobs': 4}, **sent)]})
             assert config.load()['agents'][0].get('max_bytes') == want, sent
+        for sent, want in (({'near_pct': '50'}, 50), ({}, 50), ({'near_pct': 100}, 100), ({'near_pct': ''}, None)):   # share near misses at or above
+            save_settings({'agents': [dict({'name': 'muse', 'connect': 'direct', 'jobs': 4}, **sent)]})
+            assert config.load()['agents'][0].get('near_pct') == want, sent
+        for bad in ('0', '101', '55.5', 'x', True, 55.0, '-5'):   # a whole percent from 1 to 100, nothing else
+            try:
+                save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'near_pct': bad}]})
+                assert False, bad
+            except ValueError as e:
+                assert 'whole percent' in str(e), (bad, e)
         for sent, want in (({'pr_rows': '30'}, 30), ({}, 30), ({'pr_rows': ''}, None)):
             save_settings({'agents': [dict({'name': 'muse', 'connect': 'direct', 'jobs': 4}, **sent)]})
             assert config.load()['agents'][0].get('pr_rows') == want, sent

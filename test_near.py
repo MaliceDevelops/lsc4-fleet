@@ -62,6 +62,13 @@ class Near(unittest.TestCase):
         t.b.pop('near'); fleet.share(t.ag, t.b)   # and nothing twice
         t.assertEqual(t.b['tip'], tip)
 
+    def test_own_percent(t):   # the agent's near_pct (Share near misses at or above): a 55% miss is shared at 50, not at 80
+        t.miss(row('82000040', '22/40'))
+        harness.BACKENDS['muse']['near_pct'] = 80; fleet.share(t.ag, t.b)
+        t.assertEqual(t.b['tip'], t.main)
+        harness.BACKENDS['muse']['near_pct'] = 50; fleet.share(t.ag, t.b)
+        t.assertEqual(t.g('diff', '--name-only', t.main, t.b['tip']).split(), ['near-misses/82000040.cpp'])
+
     def test_off(t):
         harness.BACKENDS['muse']['share_near'] = False
         t.miss(row('82000040', '39/40')); fleet.share(t.ag, t.b)
