@@ -1,7 +1,6 @@
 @echo off
 rem One double-click: makes .venv (once), installs what it needs, signs gh in (once), starts the portal and prints the links
 rem to its pages and the map's Fleet tab; then this window is the fleet program's (Ctrl+C or closing it stops it all).
-title LSC4 Fleet
 cd /d "%~dp0"
 rem never run a program named without a folder from the working folder, and from here on take one only from Windows' own
 rem folders: a folder early on your PATH may be one another account on this PC can swap. Your PATH is kept apart, only for
@@ -10,6 +9,7 @@ set NoDefaultCurrentDirectoryInExePath=1
 if not defined LSC4_FIND_PATH set "LSC4_FIND_PATH=%PATH%"
 set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0"
 set "PYL=%SystemRoot%\py.exe"
+title LSC4 Fleet
 if not exist "%PYL%" set "PYL=%LOCALAPPDATA%\Programs\Python\Launcher\py.exe"
 if not exist .venv\Scripts\python.exe (
   echo Making .venv ...
