@@ -60,7 +60,7 @@ def settings_view():
     s = config.load()
     try:
         me = config.me()
-    except Exception as e:
+    except Exception:
         me = None
     try:   # where the fleet pushes batch branches (common.fork): '' the C++ repo, else your fork; None: gh didn't say
         push = '' if config.can_push(s['cpp_repo']) else '%s/%s' % (me, s['cpp_repo'].split('/')[-1])

@@ -240,7 +240,6 @@ def created_at(r):
 def agents():
     now = time.time()
     procs = processes()
-    cmdlines = [r.get('CommandLine') or '' for r in procs]
     cards, ws = [], config.workers()
     for w, (name, lane, port, model, logo) in harness_workers(ws).items():
         ev = EVENTS.setdefault(w, [])

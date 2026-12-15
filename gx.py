@@ -1,7 +1,9 @@
-# Look at one game function before matching it: create it in Ghidra (headless ghidra-mcp on :8089) and print its
-# decompile, then the game's words from image.bin (.pdata length) with call targets named from LSC4's functions.csv
-# and the C++ repo's matches.csv, and lis+lo pairs resolved to absolute addresses. Paths come from config.py.
-#   python -I gx.py <addr> [--no-ghidra]
+"""Look at one game function before matching it: create it in Ghidra (headless ghidra-mcp on :8089) and print its
+decompile, then the game's words from image.bin (.pdata length) with call targets named from LSC4's functions.csv
+and the C++ repo's matches.csv, and lis+lo pairs resolved to absolute addresses. Paths come from config.py.
+
+  python -I gx.py <addr> [--no-ghidra]
+"""
 import csv, json, os, struct, sys, urllib.request
 import capstone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
