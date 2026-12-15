@@ -1,7 +1,8 @@
 """The full check of main: `match.py --all` in a fresh checkout, which a branch's base must have passed
 before the fleet builds a PR on it."""
 import glob, json, os, re, threading, time
-from lsc4fleet import config, harness
+from lsc4fleet import harness
+from lsc4fleet import pinning, runner, tools_hold
 from lsc4fleet import common, holds
 
 
@@ -31,7 +32,7 @@ def full_secs(csv_path):
         rows = sum(1 for _ in open(csv_path)) - 1
     except OSError:
         rows = 0
-    return max(3600, config.COMPILE_SECS * (-(-rows // (os.cpu_count() or 4)) + 1))
+    return max(3600, runner.COMPILE_SECS * (-(-rows // (os.cpu_count() or 4)) + 1))
 
 
 CHECK_EVERY = 3600   # a full check keeps every core (and Defender) busy ~10 min: at most one an hour
@@ -60,7 +61,7 @@ def full_check(sha):
         shared_checks()
         if sha in common.CHECKED:
             return
-        if config.tools_tree(common.WT, sha) != (config.tools_seen().get('cpp') or {}).get('tree'):   # its tools/ isn't OK'd here
+        if tools_hold.tools_tree(common.WT, sha) != (tools_hold.tools_seen().get('cpp') or {}).get('tree'):   # its tools/ isn't OK'd here
             if sha not in HELD_SHAS:
                 HELD_SHAS.add(sha)
                 common.log("full check of main %s not run: the C++ repo's tools/, guide or matches.csv flags changed since you OK'd them; OK them on the settings page" % sha[:8])
@@ -69,12 +70,12 @@ def full_check(sha):
         if not fresh_checkout(sha):
             common.log('full check of main %s: the worktree would not match it (a file stayed open); trying at the next PR' % sha[:8])
             return
-        if why := config.flags_held(common.WT):   # what --all reads: each row's flags go on cl's command line
+        if why := tools_hold.flags_held(common.WT):   # what --all reads: each row's flags go on cl's command line
             HELD_SHAS.add(sha); common.log('full check of main %s not run: %s' % (sha[:8], why)); return
-        if why := config.compiler_changed():
+        if why := pinning.compiler_changed():
             HELD_SHAS.add(sha); common.log('full check of main %s not run: %s' % (sha[:8], why)); return
         try:   # each row's file is compiled in place, beside every file in src/ (an XDK header may include one): all checked
-            bad = harness.src_ok(common.WT, [r['address'].upper() + '.cpp' for r in config.csv_rows(open(common.WT + '/matches.csv', 'rb').read())])
+            bad = harness.src_ok(common.WT, [r['address'].upper() + '.cpp' for r in tools_hold.csv_rows(open(common.WT + '/matches.csv', 'rb').read())])
         except (OSError, ValueError) as e:
             bad = 'matches.csv (%s)' % e
         if bad:
@@ -85,7 +86,7 @@ def full_check(sha):
             if common.ACTIVITY.get(ag.name, [''])[0].startswith('batch'):
                 common.ACTIVITY[ag.name][0] += '; waiting for the full check of main %s (about 10 min)' % sha[:8]
         # (run from this app's folder, not the clone: see config's top; a row that never ends stops the whole check)
-        r = config.match(common.WT, ['--all'], full_secs(common.WT + '/matches.csv'))
+        r = runner.match(common.WT, ['--all'], full_secs(common.WT + '/matches.csv'))
         n, tot = check_counts(r.stdout)
         common.log('full check of main %s: %d of %d EXACT, exit %d' % (sha[:8], n, tot, r.returncode))
         if r.returncode == 0 and tot and n == tot:

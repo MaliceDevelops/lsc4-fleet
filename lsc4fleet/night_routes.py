@@ -2,6 +2,7 @@
 timed (overnight.py is the control plane they report to)."""
 import csv, hashlib, json, os, re, time, types
 from lsc4fleet import config, harness
+from lsc4fleet import tools_hold
 from lsc4fleet import overnight as night
 from lsc4fleet import claiming, common, holds, lifecycle
 
@@ -42,7 +43,7 @@ def prepare_routes(ag, b):
     rows = [r for r in b['rows'] if r[1] in active]
     if not rows:
         return
-    with config.batch_index(b['row_pin']) as f:
+    with tools_hold.batch_index(b['row_pin']) as f:
         index = {x['address'].upper():x for x in csv.DictReader(f) if x['address'].upper() in active}
     valid = []
     for row in rows:

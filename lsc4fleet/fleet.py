@@ -25,6 +25,7 @@ every batch and claim no more.
 """
 import argparse, hashlib, json, os, re, sys, threading, time, types
 from lsc4fleet import config, harness, helper, provider
+from lsc4fleet import tools_hold
 from lsc4fleet import overnight as night
 from lsc4fleet import checks, claiming, common, holds, lifecycle, night_routes, pull_requests, releases
 from lsc4fleet import rolling_claims
@@ -269,9 +270,9 @@ def main():
         for batch in ag.batches:
             if not batch['settled'] and batch['queue']:
                 if not batch.get('row_pin'):
-                    batch['row_pin']=config.pin_rows()
+                    batch['row_pin']=tools_hold.pin_rows()
                 for oid in batch['row_pin']:
-                    config.pinned_bytes(oid)
+                    tools_hold.pinned_bytes(oid)
         ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.WT + '/matches.csv').read().splitlines()[1:]}
         if common.routed(ag):
             night_routes.recover_claims(ag)

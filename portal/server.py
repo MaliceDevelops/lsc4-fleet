@@ -14,7 +14,8 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]   # config.py and harness.py live one folder up, workers.py here
-from lsc4fleet import config  # noqa: E402
+from lsc4fleet import config
+from lsc4fleet import acls, litellm_proxies, pinning, runner, tools_hold  # noqa: E402
 from lsc4fleet import report  # noqa: E402
 import workers  # noqa: E402
 
@@ -36,7 +37,7 @@ LOCK = threading.Lock()
 
 
 def run(cmd, timeout=60, env=None):
-    r = subprocess.run(config.argv(cmd), capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
+    r = subprocess.run(pinning.argv(cmd), capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
                        creationflags=NOWIN, env=env)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1][:300] if (r.stderr or r.stdout).strip()
@@ -147,8 +148,8 @@ def toast(title, text):  # the text goes through the environment, never into the
             subprocess.Popen(['/usr/bin/osascript', '-e', 'on run a', '-e', 'display notification (item 2 of a) with title (item 1 of a)',
                               '-e', 'end run', title, text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
-    subprocess.Popen([config.exe('powershell'), '-NoProfile', '-NonInteractive', '-Command', TOAST], creationflags=NOWIN,
-                     env=config.ps_env(PORTAL_T1=title, PORTAL_T2=text))
+    subprocess.Popen([pinning.exe('powershell'), '-NoProfile', '-NonInteractive', '-Command', TOAST], creationflags=NOWIN,
+                     env=pinning.ps_env(PORTAL_T1=title, PORTAL_T2=text))
 
 
 SEEN = {}
@@ -214,8 +215,8 @@ def processes():
         return rows
     q = ("Get-CimInstance Win32_Process -Filter \"Name='python.exe' or Name='codex.exe' or Name='ChatGPT.exe'\" | "
          "Select-Object Name,CommandLine,CreationDate | ConvertTo-Json -Compress")
-    out = run(['powershell', '-NoProfile', '-NonInteractive', '-Command', q], timeout=30, env=config.ps_env()).strip()   # (its
-    # modules from Windows' own folder only: config.ps_env)
+    out = run(['powershell', '-NoProfile', '-NonInteractive', '-Command', q], timeout=30, env=pinning.ps_env()).strip()   # (its
+    # modules from Windows' own folder only: pinning.ps_env)
     rows = json.loads(out) if out else []
     return [r for r in (rows if isinstance(rows, list) else [rows])]
 
@@ -633,13 +634,13 @@ def holders():
     """holders.py's answer, or None. It runs the Rust repo's nextbatch.py, so as Dry run: never while that repo's tools/ waits
     for your OK, never while a fleet claim checks the clone out, and with git and gh only where you OK'd them."""
     if time.time() - HELD['t'] >= 300:
-        if 'rust' in config.tools_held():   # no 15-minute wait: the next refresh after your OK runs it
+        if 'rust' in tools_hold.tools_held():   # no 15-minute wait: the next refresh after your OK runs it
             HELD['v'] = None
             return None
         HELD['t'] = time.time()
         from lsc4fleet import claiming, common
         try:
-            with common.RN_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE), config.rust_stage() as (root, env, _):
+            with common.RN_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE), tools_hold.rust_stage() as (root, env, _):
                 HELD['v'] = json.loads(run([config.PY, '-I', os.path.dirname(HERE) + '/holders.py', root], timeout=300, env=env))
             with LOCK:
                 S['err'].pop('holders', None)
@@ -678,7 +679,7 @@ def sizes():
 
 def codex_limits(home):
     """Live limits for the account signed in at home, from `codex app-server` (JSON-RPC account/rateLimits/read)."""
-    p = subprocess.Popen([config.exe('codex'), 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    p = subprocess.Popen([pinning.exe('codex'), 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          text=True, encoding='utf-8', env=dict(os.environ, CODEX_HOME=home), creationflags=NOWIN)
     timer = threading.Timer(30, p.kill)
     timer.start()
@@ -840,8 +841,8 @@ def acl_view(s):
     only while an enabled agent uses it. keys: each box's box_key; hidden: the ones you hid, as they say now (the folders
     box: while your OK covers what it lists, so a file this app makes in a folder you OK'd doesn't open it again)."""
     used = {a.get('connect', '')[:-4] for a in s['agents'] if a.get('enabled', True) and a.get('connect', '').endswith('-cli')}
-    v = {'open': (o := config.acl_open()), 'ok': config.acl_ok(o), 'home': os.path.expanduser('~'),
-         'policy': {n: w for n in config.SETTINGS if n in used and config.find(n) and (w := config.policy(n))}}
+    v = {'open': (o := acls.acl_open()), 'ok': acls.acl_ok(o), 'home': os.path.expanduser('~'),
+         'policy': {n: w for n in pinning.SETTINGS if n in used and pinning.find(n) and (w := acls.policy(n))}}
     v['keys'] = dict({n: box_key(w) for n, w in v['policy'].items()}, **({'acl': box_key(o)} if o else {}))
     h = hidden_now()
     v['hidden'] = sorted(b for b, k in v['keys'].items() if (h.get(b) == k if b != 'acl' else b in h and v['ok']))
@@ -859,7 +860,7 @@ def settings_view():
         push = '' if config.can_push(s['cpp_repo']) else '%s/%s' % (me, s['cpp_repo'].split('/')[-1])
     except Exception:
         push = None
-    try:   # git changed since you OK'd it (config.exe): the page still shows, with that OK at its top
+    try:   # git changed since you OK'd it (pinning.exe): the page still shows, with that OK at its top
         tools = report.tools_change(s)
     except RuntimeError:
         tools = {}
@@ -1056,9 +1057,9 @@ def test_agent(name, say):
         raise RuntimeError('%s is not enabled or has no key yet' % name)
     i = harness.BACKENDS[w]
     if i['port'] and not port_open(i['port']):
-        argv, d, env = config.proxy_argv(w, i)
+        argv, d, env = litellm_proxies.proxy_argv(w, i)
         say('starting its LiteLLM proxy on :%d (the first start downloads LiteLLM, up to a few minutes)' % i['port'])
-        config.launch(argv, d, d + '/proxy.log', env)
+        runner.launch(argv, d, d + '/proxy.log', env)
         for _ in range(120):
             if port_open(i['port']):
                 break
@@ -1083,14 +1084,14 @@ def dry_run(name, say):
     with common.RN_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE):
         say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (about a minute)')
         config.git('fetch', '-q', 'origin', 'main', cwd=config.RN)
-        if held := config.tools_held():   # the team changed tools/: none of it runs until you OK it on this page
+        if held := tools_hold.tools_held():   # the team changed tools/: none of it runs until you OK it on this page
             say("not run: the %s tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them. OK them at the top of this page first." % ' and '.join(
                 {'cpp': "C++ repo's", 'rust': "Rust repo's"}[w] for w in held))
             return False
         config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)
         r = subprocess.run([config.PY, '-I', config.RN + '/tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model=' + i['model'],
                             '--dry-run'], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                           timeout=1200, creationflags=NOWIN, env=config.tool_env())   # (gh and git by name: see claiming.claim_rows)
+                           timeout=1200, creationflags=NOWIN, env=pinning.tool_env())   # (gh and git by name: see claiming.claim_rows)
     for l in (r.stdout + r.stderr).strip().splitlines()[-40:]:
         say(l)
     return r.returncode == 0
@@ -1099,7 +1100,7 @@ def dry_run(name, say):
 def acl_held(what):
     """Raises when others on this PC can change this app's folder, code, keys or state and this page hasn't OK'd that:
     every job (Check setup's test compile runs the clone's tools/match.py), Start and restart, from here or the map."""
-    if (o := config.acl_open()) and not config.acl_ok(o):
+    if (o := acls.acl_open()) and not acls.acl_ok(o):
         raise ValueError("%s: other accounts on this PC can change this app's folder, code, keys or state. "
                          "Fix that (the top of this PC's settings page says how), or press OK there once." % what)
 
@@ -1211,7 +1212,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 from lsc4fleet import overnight
                 try:
                     return self.send_json({'plan': overnight.confirm_account()})
-                except RuntimeError as e:   # (config.exe: claude isn't among the programs OK'd, or changed since)
+                except RuntimeError as e:   # (pinning.exe: claude isn't among the programs OK'd, or changed since)
                     error = str(e)
                 except overnight.sqlite3.Error:
                     error = 'Control database busy. Press it again in a moment.'
@@ -1252,7 +1253,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     os.remove(STOP)
                     out = 'took away state/fleet.stop\n'
                 if act == 'up':   # each repo's tools/ as first started with; a later change waits for an OK on this page
-                    config.tools_record()   # (a repo's first tools/ only: Start never OKs a change)
+                    tools_hold.tools_record()   # (a repo's first tools/ only: Start never OKs a change)
                 out += fleet_cmd('--' + act, *([agent] if agent else []))
                 return self.send_json(dict(settings_view(), output=out))
             if path == '/api/map-wait':   # this page's OK (or No) for what the map asked for; the map can't send this
@@ -1260,10 +1261,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json(settings_view())
             if path == '/api/acl-ok':   # this page's OK, once, to start from a folder others can change; the map can't send this
                 seen = body.get('seen')   # the list as the page showed it: one that changed since is refused, not OK'd
-                if json.loads(json.dumps(config.acl_open())) != seen:
+                if json.loads(json.dumps(acls.acl_open())) != seen:
                     raise ValueError('the list changed since this page showed it: look at it again')
-                config.pin_ok(seen)   # (each program it listed as the page showed it, hashes and all: config.pin_ok)
-                config.write(config.ACL_OK, {'at': int(time.time()), 'open': seen})
+                pinning.pin_ok(seen)   # (each program it listed as the page showed it, hashes and all: pinning.pin_ok)
+                config.write(acls.ACL_OK, {'at': int(time.time()), 'open': seen})
                 hide('acl', box_key(seen), True)   # (OK'd: the box folds to one line, until the list changes)
                 return self.send_json(settings_view())
             if path == '/api/hide':   # hide a warning box (or show it again), as the page showed it; blocks nothing less
@@ -1275,7 +1276,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 hide(box, body['key'], body.get('hide') is True)
                 return self.send_json(settings_view())
             if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this
-                config.tools_record({k: str(v) for k, v in (body.get('trees') or {}).items() if k in ('cpp', 'rust')})
+                tools_hold.tools_record({k: str(v) for k, v in (body.get('trees') or {}).items() if k in ('cpp', 'rust')})
                 return self.send_json(settings_view())
             if path == '/api/map-pc':   # "Sign this PC out", or "Pair" with the code the map's board showed, on this page
                 if body.get('action') == 'out':
@@ -1303,25 +1304,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 def selftest():
-    config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
-    kx = config.exe   # the review's case: git, gh and powershell run only by their checked full path
-    config.exe = lambda n: (_ for _ in ()).throw(RuntimeError('%s changed' % n))
+    pinning.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
+    kx = pinning.exe   # the review's case: git, gh and powershell run only by their checked full path
+    pinning.exe = lambda n: (_ for _ in ()).throw(RuntimeError('%s changed' % n))
     try:
         run(['gh', 'api', 'user']); assert False
     except RuntimeError as e:
         assert str(e) == 'gh changed'
     finally:
-        config.exe = kx
+        pinning.exe = kx
     # the review's PowerShell case: the process list and the toast load modules from Windows' own folder only
-    envs, kr, kp, kx, km = [], globals()['run'], subprocess.Popen, config.exe, os.environ['PSModulePath']
+    envs, kr, kp, kx, km = [], globals()['run'], subprocess.Popen, pinning.exe, os.environ['PSModulePath']
     globals()['run'] = lambda cmd, timeout=60, env=None: envs.append(env) or ''
-    subprocess.Popen, config.exe = (lambda *a, **k: envs.append(k['env'])), (lambda n: n)
+    subprocess.Popen, pinning.exe = (lambda *a, **k: envs.append(k['env'])), (lambda n: n)
     os.environ['PSModulePath'] = 'F:\\User Folders\\Documents\\WindowsPowerShell\\Modules'   # (whatever this process has)
     try:
         processes(); toast('t', 'x')
     finally:
-        globals()['run'], subprocess.Popen, config.exe, os.environ['PSModulePath'] = kr, kp, kx, km
-    assert [e['PSModulePath'] for e in envs] == [config.PS_MODULES] * 2 and envs[1]['PORTAL_T1'] == 't', envs
+        globals()['run'], subprocess.Popen, pinning.exe, os.environ['PSModulePath'] = kr, kp, kx, km
+    assert [e['PSModulePath'] for e in envs] == [pinning.PS_MODULES] * 2 and envs[1]['PORTAL_T1'] == 't', envs
     import tempfile
     # rows by size: totals and matches over the whole list, and Muse's record per size (latest try of each row)
     idx = ('address,size,status\n82000000,16,checked\n82000004,30,not started\n82000008,100,noted\n'
@@ -1426,10 +1427,10 @@ def selftest():
         # the review's folder case: others can change this app's folder, so Start (the page's or the map's) is refused
         # until it's fixed or this page OKs it once; the check itself only reads the permissions
         g, ran = globals(), []
-        ka = config.acl_open, config.ACL_OK, g['fleet_cmd'], g['settings_view'], config.tools_record
-        config.acl_open, config.ACL_OK = (lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users'])]), td + '/acl_ok.json'
+        ka = acls.acl_open, acls.ACL_OK, g['fleet_cmd'], g['settings_view'], tools_hold.tools_record
+        acls.acl_open, acls.ACL_OK = (lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users'])]), td + '/acl_ok.json'
         kh, g['HIDDEN'] = HIDDEN, td + '/hidden.json'
-        g['fleet_cmd'], g['settings_view'], config.tools_record = (lambda *a: ran.append(a) or 'started'), (lambda: {}), (lambda trees=None: None)
+        g['fleet_cmd'], g['settings_view'], tools_hold.tools_record = (lambda *a: ran.append(a) or 'started'), (lambda: {}), (lambda trees=None: None)
         try:
             ok = dict(post, **{'X-Portal-Token': TOKEN[0]})
             for act in ('up', 'restart'):
@@ -1440,20 +1441,20 @@ def selftest():
             for kind in ('check', 'setup', 'test', 'dryrun'):
                 assert call('/api/job', ok, json.dumps({'kind': kind, 'agent': 'muse'}).encode()) == 400 and not jobs, kind
             assert call('/api/fleet', ok, b'{"action": "stop"}') == 200 and ran == [('--stop',)]   # stopping is never held
-            assert call('/api/acl-ok', post, b'{}') == 403 and not config.acl_ok()   # the pass, as every /api/*
-            pins, kp = [], config.pin_ok
-            config.pin_ok = lambda seen: (_ for _ in ()).throw(ValueError('uv changed since this page showed it: look at it again'))
+            assert call('/api/acl-ok', post, b'{}') == 403 and not acls.acl_ok()   # the pass, as every /api/*
+            pins, kp = [], pinning.pin_ok
+            pinning.pin_ok = lambda seen: (_ for _ in ()).throw(ValueError('uv changed since this page showed it: look at it again'))
             try:   # a program changed after the page showed it: nothing OK'd
-                assert call('/api/acl-ok', ok, json.dumps({'seen': [['C:/x/lsc4-fleet', ['Authenticated Users']]]}).encode()) == 400 and not config.acl_ok()
+                assert call('/api/acl-ok', ok, json.dumps({'seen': [['C:/x/lsc4-fleet', ['Authenticated Users']]]}).encode()) == 400 and not acls.acl_ok()
             finally:
-                config.pin_ok = kp
-            config.pin_ok = lambda seen: pins.append(seen)
+                pinning.pin_ok = kp
+            pinning.pin_ok = lambda seen: pins.append(seen)
             try:   # the OK also takes each program and compiler file as it is now (their hashes are checked before each run)
-                assert call('/api/acl-ok', ok, b'{}') == 400 and not config.acl_ok() and not pins   # the review's case: an OK is
+                assert call('/api/acl-ok', ok, b'{}') == 400 and not acls.acl_ok() and not pins   # the review's case: an OK is
                 shown = [['C:/x/lsc4-fleet', ['Authenticated Users']], ['C:/x/lsc4-fleet/state', ['INTERACTIVE']]]   # for what the page
-                assert call('/api/acl-ok', ok, json.dumps({'seen': shown}).encode()) == 400 and not config.acl_ok() and not pins   # showed
-                assert call('/api/acl-ok', ok, json.dumps({'seen': shown[:1]}).encode()) == 200 and config.acl_ok() and pins == [shown[:1]]
-                assert json.load(open(config.ACL_OK))['open'] == shown[:1]   # (the OK takes the programs the page listed: config.pin_ok)
+                assert call('/api/acl-ok', ok, json.dumps({'seen': shown}).encode()) == 400 and not acls.acl_ok() and not pins   # showed
+                assert call('/api/acl-ok', ok, json.dumps({'seen': shown[:1]}).encode()) == 200 and acls.acl_ok() and pins == [shown[:1]]
+                assert json.load(open(acls.ACL_OK))['open'] == shown[:1]   # (the OK takes the programs the page listed: pinning.pin_ok)
                 v = acl_view(config.load())   # billy's ask: OK'd, the box folds to one line, kept on this PC (state/), not the browser
                 assert v['hidden'] == ['acl'] and json.load(open(HIDDEN)) == {'acl': v['keys']['acl']}
                 assert call('/api/hide', ok, json.dumps({'box': 'acl', 'key': v['keys']['acl']}).encode()) == 200 and acl_view(config.load())['hidden'] == []
@@ -1462,26 +1463,26 @@ def selftest():
                 assert call('/api/hide', post, json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()) == 403   # (the pass)
                 assert call('/api/hide', ok, json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()) == 200
                 assert acl_view(config.load())['hidden'] == ['acl']
-                os.rename(config.ACL_OK, config.ACL_OK + '.x')   # not OK'd any more, the same list: in full again
+                os.rename(acls.ACL_OK, acls.ACL_OK + '.x')   # not OK'd any more, the same list: in full again
                 assert acl_view(config.load())['hidden'] == []
-                os.rename(config.ACL_OK + '.x', config.ACL_OK)
-                config.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state/map_wait.json', ['Authenticated Users'])]
-                assert config.acl_ok() and acl_view(config.load())['hidden'] == ['acl']   # alice's case: a file the app made in
-                config.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users'])]   # the folder OK'd: still OK'd, folded
+                os.rename(acls.ACL_OK + '.x', acls.ACL_OK)
+                acls.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state/map_wait.json', ['Authenticated Users'])]
+                assert acls.acl_ok() and acl_view(config.load())['hidden'] == ['acl']   # alice's case: a file the app made in
+                acls.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users'])]   # the folder OK'd: still OK'd, folded
             finally:
-                config.pin_ok = kp
+                pinning.pin_ok = kp
             assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and ran[-1] == ('--up',)
             assert call('/api/job', ok, b'{"kind": "check"}') == 200 and jobs == ['check']
-            config.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state', ['INTERACTIVE'])]
+            acls.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state', ['INTERACTIVE'])]
             assert call('/api/job', ok, b'{"kind": "check"}') == 400 and jobs == ['check']   # newly open since the OK: held again
             v = acl_view(config.load())   # and the box shows again, in full; it can't be hidden until it's OK'd again
             assert v['hidden'] == [] and not v['ok'] and call('/api/hide', ok, json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()) == 400
-            os.remove(config.ACL_OK); config.acl_open = lambda paths=None: []   # fixed: no OK needed
+            os.remove(acls.ACL_OK); acls.acl_open = lambda paths=None: []   # fixed: no OK needed
             assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and len(ran) == 3
             assert call('/api/job', ok, b'{"kind": "check"}') == 200 and jobs == ['check', 'check']
             g['run_job'] = kj
         finally:
-            config.acl_open, config.ACL_OK, g['fleet_cmd'], g['settings_view'], config.tools_record = ka
+            acls.acl_open, acls.ACL_OK, g['fleet_cmd'], g['settings_view'], tools_hold.tools_record = ka
             g['HIDDEN'] = kh
         srv.shutdown()
     finally:
@@ -1740,9 +1741,9 @@ def selftest():
         finally:
             report.WAIT = keep_w
         import types
-        kw = config.tools_held, config.git, config.workers, subprocess.run   # Dry-run runs the Rust repo's nextbatch: not while its tools/ is held
+        kw = tools_hold.tools_held, config.git, config.workers, subprocess.run   # Dry-run runs the Rust repo's nextbatch: not while its tools/ is held
         said, gits = [], []
-        config.tools_held, config.git, config.workers = lambda: ['rust'], lambda *a, **k: gits.append(a) or '', lambda: {'muse': {'agent': 'muse', 'model': 'm'}}
+        tools_hold.tools_held, config.git, config.workers = lambda: ['rust'], lambda *a, **k: gits.append(a) or '', lambda: {'muse': {'agent': 'muse', 'model': 'm'}}
         subprocess.run = lambda *a, **k: gits.append(a + (k.get('cwd'),) + ((k['env']['PATH'],) if k.get('env') else ())) or types.SimpleNamespace(stdout='', stderr='', returncode=0)
         try:
             assert dry_run('muse', said.append) is False and gits == [('fetch', '-q', 'origin', 'main')] and "OK them at the top" in said[-1], said
@@ -1754,23 +1755,23 @@ def selftest():
                 assert gits == [] and "waiting for the fleet's claim" in said[0], (gits, said)
             th.join(30)
             assert gits[0] == ('fetch', '-q', 'origin', 'main') and not os.path.exists(common.T + '/fleet-rn.lock')
-            config.tools_held, gits[:] = (lambda: []), []   # the review's case: nextbatch runs from this app's folder, not the clone
+            tools_hold.tools_held, gits[:] = (lambda: []), []   # the review's case: nextbatch runs from this app's folder, not the clone
             dry_run('muse', said.append)
             nb = [x for x in gits if isinstance(x[0], list)]
             assert len(nb) == 1 and nb[0][0][2] == config.RN + '/tools/nextbatch.py' and nb[0][1] == config.HERE, nb
-            assert nb[0][2] == config.safe_path() and config.SYS_PATH[0] in nb[0][2]   # gh and git by name: only where you OK'd them
+            assert nb[0][2] == pinning.safe_path() and config.SYS_PATH[0] in nb[0][2]   # gh and git by name: only where you OK'd them
         finally:
-            config.tools_held, config.git, config.workers, subprocess.run = kw
+            tools_hold.tools_held, config.git, config.workers, subprocess.run = kw
         kr, ran = globals()['run'], []   # By size's holders.py runs nextbatch.py too: the same hold, lock and PATH
         globals()['run'] = lambda cmd, timeout=60, env=None: ran.append((cmd, env and env['PATH'])) or '{"82000000": "open"}'
-        ks, staged = config.rust_stage, []   # it runs from the verified snapshot of the OK'd commit, as a claim does
-        config.rust_stage = lambda: staged.append(1) or contextlib.nullcontext(('SNAP', config.tool_env(), None))
+        ks, staged = tools_hold.rust_stage, []   # it runs from the verified snapshot of the OK'd commit, as a claim does
+        tools_hold.rust_stage = lambda: staged.append(1) or contextlib.nullcontext(('SNAP', pinning.tool_env(), None))
         try:
-            config.tools_held, HELD['t'] = (lambda: ['rust']), 0
+            tools_hold.tools_held, HELD['t'] = (lambda: ['rust']), 0
             assert holders() is None and ran == [] and staged == []
-            config.tools_held = lambda: []   # once you OK the tools, the next refresh runs it: no 15-minute wait for the hold
+            tools_hold.tools_held = lambda: []   # once you OK the tools, the next refresh runs it: no 15-minute wait for the hold
             assert holders() == {'82000000': 'open'} and ran[0][0][-2].endswith('/holders.py') and ran[0][0][-1] == 'SNAP'
-            assert ran[0][1] == config.safe_path() and staged == [1]
+            assert ran[0][1] == pinning.safe_path() and staged == [1]
             with common.flock('fleet-rn', 60):
                 HELD['t'], th = 0, threading.Thread(target=holders)
                 th.start(); time.sleep(1)
@@ -1783,7 +1784,7 @@ def selftest():
             globals()['run'], HELD['t'] = (lambda *a, **k: '{}'), 0
             assert holders() == {} and 'holders' not in S['err']
         finally:
-            config.tools_held, globals()['run'], config.rust_stage = kw[0], kr, ks
+            tools_hold.tools_held, globals()['run'], tools_hold.rust_stage = kw[0], kr, ks
             HELD.update(t=0, v=None)
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
                     {'agents': [{'name': 'x', 'connect': 'direct'}, {'name': 'x', 'connect': 'direct'}]}):
@@ -1813,12 +1814,12 @@ def selftest():
             assert False, 'a config with no account should read as not signed in'
         except FileNotFoundError:
             pass
-    kf, kp, kl, kh = config.find, config.policy, config.load, HIDDEN   # review 11's case: the page shows what Codex and OpenCode
+    kf, kp, kl, kh = pinning.find, acls.policy, config.load, HIDDEN   # review 11's case: the page shows what Codex and OpenCode
     d = tempfile.mkdtemp().replace('\\', '/')   # each wait for (an admin's step or your OK), with each installed (here: an empty file)
     for x in ('codex', 'opencode'):
         open('%s/%s.exe' % (d, x), 'w').close()
     why = {'codex': 'why codex', 'opencode': 'why opencode'}
-    config.find, config.policy = (lambda n: '%s/%s.exe' % (d, n) if n in ('codex', 'opencode') else kf(n)), (lambda n: why.get(n, ''))
+    pinning.find, acls.policy = (lambda n: '%s/%s.exe' % (d, n) if n in ('codex', 'opencode') else kf(n)), (lambda n: why.get(n, ''))
     agents = [{'name': 'cx', 'connect': 'codex-cli', 'enabled': False}, {'name': 'oc', 'connect': 'opencode-cli'}, {'name': 'm', 'connect': 'direct'}]
     config.load = lambda *a, **k: dict(kl(), agents=[dict(x, keys=[]) for x in agents])
     g = globals()
@@ -1833,7 +1834,7 @@ def selftest():
         agents[0]['enabled'] = True
         assert settings_view()['acl']['policy'] == why
     finally:
-        config.find, config.policy, config.load, g['HIDDEN'] = kf, kp, kl, kh
+        pinning.find, acls.policy, config.load, g['HIDDEN'] = kf, kp, kl, kh
     print('selftest ok')
 
 

@@ -3,6 +3,7 @@ import sys, os, subprocess, types, unittest, time, tempfile, json
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet import config
+from lsc4fleet import pinning, tools_hold
 from lsc4fleet import overnight as o
 from lsc4fleet import fleet as f
 from lsc4fleet import claiming, common, holds, night_routes, pull_requests, releases
@@ -210,7 +211,7 @@ def post():
 
     def test_rust_hold_follows_the_code_the_fleet_runs(self):
         d=tempfile.mkdtemp()
-        git=lambda *a: subprocess.run([config.exe('git'),'-C',d,'-c','user.name=t','-c','user.email=t@example.com',*a],
+        git=lambda *a: subprocess.run([pinning.exe('git'),'-C',d,'-c','user.name=t','-c','user.email=t@example.com',*a],
                                       capture_output=True,text=True,check=True).stdout.strip()
         def commit(files):
             for p,text in files.items():
@@ -222,7 +223,7 @@ def post():
         ok=commit({'tools/nextbatch.py':'import os, sys\nsys.path.insert(0, "tools")\nimport attempts\n',
                    'tools/attempts.py':'import json\n','tools/xbox360-re/vmx128dis.py':'import sys\n',
                    'tools/xbox360-re/checks/specs.py':'SPEC = 1\n','tools/tmb/a.py':'X = 1\n'})
-        same=lambda rev: config.rust_code(d,rev)==config.rust_code(d,ok)
+        same=lambda rev: tools_hold.rust_code(d,rev)==tools_hold.rust_code(d,ok)
         self.assertTrue(same(commit({'tools/xbox360-re/checks/specs.py':'SPEC = 2\n'})))   # a check's specs: nothing imports them
         self.assertTrue(same(commit({'tools/xbox360-re/checks/new.py':'Y = 1\n','tools/tmb/a.py':'X = 2\n'})))
         # 12-14: issuesync's git call and closed_fns' --system flag read as loaders, so every tools/ commit held the fleet
@@ -242,16 +243,16 @@ def post():
         # tools_held: the Rust clone is held only when that code differs from the commit you OK'd
         git('update-ref','refs/remotes/origin/main','HEAD')
         seen={'rust':{'tree':'an older tree','commit':git('rev-parse','HEAD~1')}}
-        with patch.object(config,'RN',d),patch.object(config,'WT',tempfile.mkdtemp()),patch.object(config,'tools_seen',lambda:seen):
-            self.assertEqual(config.tools_held(),['rust'])
+        with patch.object(config,'RN',d),patch.object(config,'WT',tempfile.mkdtemp()),patch.object(tools_hold,'tools_seen',lambda:seen):
+            self.assertEqual(tools_hold.tools_held(),['rust'])
             ok=commit({'tools/nextbatch.py':'import attempts\n'})
             seen['rust']['commit']=ok
             commit({'tools/xbox360-re/checks/specs.py':'SPEC = 4\n'})
             git('update-ref','refs/remotes/origin/main','HEAD')
-            self.assertEqual(config.tools_held(),[])
+            self.assertEqual(tools_hold.tools_held(),[])
             commit({'tools/attempts.py':'import csv\n'})
             git('update-ref','refs/remotes/origin/main','HEAD')
-            self.assertEqual(config.tools_held(),['rust'])
+            self.assertEqual(tools_hold.tools_held(),['rust'])
 
     def test_a_claims_rows_starting_together_wait_for_the_database(self):
         # 12-14 04:17: 192 rows started at once and 9 failed with "database is locked" after waiting 10 s
@@ -397,7 +398,7 @@ def post():
         index='address,size,system,status\n82000004,128,network,ported\n82000008,128,math,ported\n82000010,128,kernel imports,noted\n'
         a=['82000004','82000008','8200000C','82000010']   # 12-14: 217 import thunks, made by the linker (0 of 246 ever matched), ran 40 builds each
         b=dict(queue=a.copy(),running={},rows=[['-',x,128,''] for x in a],results={},row_pin=['-','-'])
-        with patch.object(config,'batch_index',lambda pin: io.StringIO(index)),patch.object(o,'classify_batch',return_value={a[1]:(3,'math')}):
+        with patch.object(tools_hold,'batch_index',lambda pin: io.StringIO(index)),patch.object(o,'classify_batch',return_value={a[1]:(3,'math')}):
             night_routes.prepare_routes(types.SimpleNamespace(keys=['muse']),b)
         self.assertEqual(b['queue'],[a[1]])
         self.assertTrue(b['results'][a[2]]['untried'])

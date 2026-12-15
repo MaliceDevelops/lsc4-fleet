@@ -18,6 +18,7 @@ matches.csv line inserted in address order, and the row committed alone with the
 """
 import argparse, concurrent.futures as cf, contextlib, datetime, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, types, urllib.error, urllib.request
 from lsc4fleet import config
+from lsc4fleet import litellm_proxies, pinning, runner, tools_hold
 from lsc4fleet import harness_feedback as hf
 from lsc4fleet import provider
 from functools import lru_cache
@@ -151,7 +152,7 @@ def agy_env(home):
 def cli_cmd(b, work, home):
     """(argv, stdin prefix, env) for one CLI run in the empty folder `work`, with its config in the throwaway folder `home`."""
     if b['connect'] == 'agy-cli':
-        return ([config.exe('agy'), '--disable-slash-commands', '--sandbox', '--settings', AGY_SETTINGS, '--output-format', 'json',
+        return ([pinning.exe('agy'), '--disable-slash-commands', '--sandbox', '--settings', AGY_SETTINGS, '--output-format', 'json',
                  *(['--model=' + b['api_model']] if b['api_model'] else [])],
                 'Answer in text only. Do not use any tools or subagents, search the web, run commands, or read or write files.\n\n', agy_env(home))
     if b['connect'] == 'opencode-cli':
@@ -159,16 +160,16 @@ def cli_cmd(b, work, home):
         # (each model goes as --model=VALUE: one that starts with '-' is a value, never a switch such as --share). Its home,
         # data, cache, state and temp folders are throwaway ones too: it reads ~/.opencode as config, opencode.json merged
         # in and plugin/*.js run as code, and other accounts may write there. --pure: no plugin, so none is installed
-        return ([config.exe('opencode'), 'run', '--pure', '--format', 'json', '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')],
+        return ([pinning.exe('opencode'), 'run', '--pure', '--format', 'json', '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')],
                 'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n',
                 dict(os.environ, OPENCODE_PERMISSION=opencode_permission(work), OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_CLAUDE_CODE='1',
-                     OPENCODE_DISABLE_AUTOUPDATE='1',   # (it runs from its copy: config.copy_in, which an update would change)
+                     OPENCODE_DISABLE_AUTOUPDATE='1',   # (it runs from its copy: pinning.copy_in, which an update would change)
                      XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode', **own_home(home)))
     if b['connect'] == 'claude-cli':   # --safe-mode: no CLAUDE.md, skills, plugins, hooks, MCP servers or custom agents
-        return ([config.exe('claude'), '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
+        return ([pinning.exe('claude'), '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
                  '--no-session-persistence', '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
                  *(['--model=' + b['api_model']] if b['api_model'] else [])], '', dict(os.environ, DISABLE_AUTOUPDATER='1'))
-    return ([config.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--strict-config', '--ignore-rules',
+    return ([pinning.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--strict-config', '--ignore-rules',
              '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', work,
              *(['-c', 'model_reasoning_effort="%s"' % {'max': 'xhigh'}.get(b['effort'], b['effort'])] if b.get('effort') else []),
              '--json', '-o', work + '/reply.txt', *(['--model=' + b['api_model']] if b['api_model'] else []), '-'], '', dict(os.environ, CODEX_HOME=home))
@@ -177,7 +178,7 @@ def cli_cmd(b, work, home):
 def codex_check(env):
     """Codex starts only if its code-mode host is off with these flags (`codex features list`)."""
     if not CODEX_FEATURES:
-        r = subprocess.run([config.exe('codex'), *[x for f in CODEX_OFF for x in ('--disable', f)], 'features', 'list'],
+        r = subprocess.run([pinning.exe('codex'), *[x for f in CODEX_OFF for x in ('--disable', f)], 'features', 'list'],
                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120, creationflags=config.NOWIN, env=env)
         CODEX_FEATURES.update({l.split()[0]: l.split()[-1] for l in r.stdout.splitlines() if len(l.split()) >= 3})
     if CODEX_FEATURES.get('code_mode_host') != 'false':
@@ -277,7 +278,7 @@ def parse_reply(text):
     text = re.sub(r'```(?:variant|json)[ \t]*\n.*?```', '', text, flags=re.S)   # search.py's edits of the block
     blocks = re.findall(r'```(?:cpp|c\+\+|c)?[ \t]*\n(.*?)```', text, re.S)
     sym = re.search(r'symbol:\s*`?(%s)`?' % SYMBOL, text)
-    fl = re.search(r'flags:\s*`?(%s)`?' % config.FLAGS.pattern, text)
+    fl = re.search(r'flags:\s*`?(%s)`?' % tools_hold.FLAGS.pattern, text)
     return (blocks[-1] if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2')
 
 
@@ -369,7 +370,7 @@ def ask(worker, messages, usage, effort=None, deadline=None):   # deadline (time
         body['reasoning_effort'] = effort or b['effort']
     if b.get('stream'):
         body.update(stream=True, stream_options={'include_usage': True})
-    key = b['key'] if b['connect'] == 'direct' else config.proxy_key(worker)   # a LiteLLM proxy holds the real key itself
+    key = b['key'] if b['connect'] == 'direct' else litellm_proxies.proxy_key(worker)   # a LiteLLM proxy holds the real key itself
     pace = provider.pace(b)   # None: the agent has a fixed number of rows
     for attempt in range(4):
         if deadline and time.time() >= deadline:
@@ -471,7 +472,7 @@ def quota(b):
     if b['connect'] == 'agy-cli':
         home = tempfile.mkdtemp(prefix='lsc4-cfg-')
         try:
-            r = subprocess.run([config.exe('agy'), 'usage'], stdin=subprocess.DEVNULL, cwd=home, capture_output=True, text=True, encoding='utf-8',
+            r = subprocess.run([pinning.exe('agy'), 'usage'], stdin=subprocess.DEVNULL, cwd=home, capture_output=True, text=True, encoding='utf-8',
                                errors='replace', timeout=120, creationflags=config.NOWIN, env=agy_env(home))
         finally:
             shutil.rmtree(home, ignore_errors=True)
@@ -502,7 +503,7 @@ def agy_quota(out, model):
 
 def codex_quota(home):
     """quota() from `codex app-server` (JSON-RPC account/rateLimits/read)."""
-    p = subprocess.Popen([config.exe('codex'), 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    p = subprocess.Popen([pinning.exe('codex'), 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                          encoding='utf-8', cwd=home, env=dict(os.environ, CODEX_HOME=home), creationflags=config.NOWIN)
     timer = threading.Timer(60, p.kill)
     timer.start()
@@ -693,9 +694,9 @@ def compile_bytes(wt, name, raw, sym, flags):
     bad = repo_reach(wt, text, files=files)
     if bad:   # not compiled: its errors could quote a file from outside the repo
         return 'error: %s %s: not compiled\n' % (bad, REPO_BAD)
-    if why := config.flags_held(wt):   # match.py compiles a listed address with its matches.csv row's flags
+    if why := tools_hold.flags_held(wt):   # match.py compiles a listed address with its matches.csv row's flags
         return 'error: not compiled: %s\n' % why
-    if why := config.compiler_changed():
+    if why := pinning.compiler_changed():
         return 'error: not compiled: %s\n' % why
     d = tempfile.mkdtemp(prefix='lsc4-try-')
     try:
@@ -704,10 +705,10 @@ def compile_bytes(wt, name, raw, sym, flags):
                 os.makedirs(os.path.dirname(os.path.join(d, n)), exist_ok=True)
                 open(os.path.join(d, n), 'wb').write(b)
         open(os.path.join(d, name), 'wb').write(raw)
-        r = config.match(wt, [os.path.join(d, name), sym, *flags.split()], config.COMPILE_SECS, cwd=d)
+        r = runner.match(wt, [os.path.join(d, name), sym, *flags.split()], runner.COMPILE_SECS, cwd=d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    out = Run(unroot(unroot(unroot(r.stdout + r.stderr, d, ''), config.pins()['cl'], 'XDK/'), config.xdk(), 'XDK/'))   # (feedback
+    out = Run(unroot(unroot(unroot(r.stdout + r.stderr, d, ''), pinning.pins()['cl'], 'XDK/'), runner.xdk(), 'XDK/'))   # (feedback
     # blanks any other path)
     out.verdict = verdict(os.path.splitext(name)[0], r.returncode, r.stdout)
     return out
@@ -841,7 +842,7 @@ def vmx(word):
     if pin not in VMX:
         try:
             mod = types.ModuleType('vmx128dis')
-            exec(compile(config.pinned_bytes(pin), 'vmx128dis.py', 'exec'), mod.__dict__)
+            exec(compile(tools_hold.pinned_bytes(pin), 'vmx128dis.py', 'exec'), mod.__dict__)
             VMX[pin] = mod.decode
         except Exception:
             VMX[pin] = None
@@ -905,7 +906,7 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None):
     if not words:   # without the game's code the model can only guess
         raise RuntimeError('gx.py printed no listing for %s: check the game image and state/rust' % addr)
     try:
-        image = open(config.compile_env()['GTA4_IMAGE'], 'rb')
+        image = open(runner.compile_env()['GTA4_IMAGE'], 'rb')
     except (KeyError, OSError):
         image = None
     try:
@@ -1084,7 +1085,7 @@ def near_shared(wt, addr):
     ('', '', '', []) when there is none. It is other people's text: compiled as any model's source is, after its checks."""
     if not wt or not re.fullmatch(r'[0-9A-F]{8}', addr):
         return '', '', '', []
-    r = subprocess.run([config.exe('git'), '-C', wt, 'show', 'origin/main:%s/%s.cpp' % (NEAR_DIR, addr)], capture_output=True,
+    r = subprocess.run([pinning.exe('git'), '-C', wt, 'show', 'origin/main:%s/%s.cpp' % (NEAR_DIR, addr)], capture_output=True,
                        creationflags=config.NOWIN)
     text = plain(r.stdout) if r.returncode == 0 else None
     if not text:
@@ -1288,7 +1289,7 @@ def image_ok():
 
 def commit(args, results):
     wt, agent = args.wt, config.line(args.worker, BACKENDS[args.worker])
-    git = lambda *a: subprocess.run([config.exe('git'), '-C', wt, *a], capture_output=True, text=True)
+    git = lambda *a: subprocess.run([pinning.exe('git'), '-C', wt, *a], capture_output=True, text=True)
     assert 'noreply.github.com' in git('config', 'user.email').stdout, 'set your GitHub noreply address first (Set up repos does it)'
     assert not git('status', '--porcelain').stdout.strip(), 'worktree is not clean'
     for r in sorted((r for r in results if r['exact']), key=lambda r: int(r['addr'], 16)):
@@ -1316,8 +1317,8 @@ def commit(args, results):
 
 
 def selftest():
-    config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
-    config.RUN = __import__('tempfile').mkdtemp().replace('\\', '/') + '/run'   # nor its copies: pin() removes every other copy there (12-14: this took the live XDK copy)
+    pinning.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
+    pinning.RUN = __import__('tempfile').mkdtemp().replace('\\', '/') + '/run'   # nor its copies: pin() removes every other copy there (12-14: this took the live XDK copy)
     body = '{"error":{"message":"Rate limit exceeded: free-models-per-day","code":429,"metadata":{"headers":{' \
            '"X-RateLimit-Limit":"50","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"1797120000000"}}}}'
     assert http_error(429, ' ' * 300 + body).endswith(' [reset 1797120000000]')   # found past the 300 characters kept
@@ -1395,14 +1396,14 @@ def selftest():
         put('common.h', bad)
         assert repo_reach(wt, me) == 'src/common.h', bad
     put('common.h', 'int g;\n')
-    kx, x = config.xdk, tempfile.mkdtemp().replace('\\', '/')   # a repo header named like an XDK one: from src/, cl reads the repo's
+    kx, x = runner.xdk, tempfile.mkdtemp().replace('\\', '/')   # a repo header named like an XDK one: from src/, cl reads the repo's
     os.makedirs(x + '/include/xbox'); open(x + '/include/xbox/common.h', 'w').close()
-    config.xdk = lambda s=None: x
+    runner.xdk = lambda s=None: x
     try:
         put('common.h', '#pragma include_alias("a", "C:/k")\n')
         assert repo_reach(wt, me) == 'src/common.h'
     finally:
-        config.xdk = kx; shutil.rmtree(x); put('common.h', 'int g;\n')
+        runner.xdk = kx; shutil.rmtree(x); put('common.h', 'int g;\n')
     # the review's link case: a repo header that leads out of the clone (a symlink git made, or src/ itself a junction) is
     # never read or compiled, nor is a compiled file that's a link
     ki = os.path.islink
@@ -1500,13 +1501,13 @@ def selftest():
         g.update(keep)
     # the review's flags case: a matches.csv row's flags go on cl's command line, so odd ones wait for this PC's OK
     open(wt + '/matches.csv', 'w').write('address,symbol,flags\n8221CA08,Sub_8221CA08,/O2 /FA /Fa..\\..\\start.cmd\n')
-    ran, kr, kt, R = [], config.run_tree, config.tools_seen, type('R', (), {'stdout': 'x', 'stderr': '', 'returncode': 0})
-    config.run_tree, config.tools_seen = (lambda *a, **k: ran.append(a) or R), lambda: {}
-    kp, kx, config.PINS = config.PINS, config.xdk, tempfile.mkdtemp() + '/pins.json'
-    x = tempfile.mkdtemp().replace('\\', '/')   # an XDK: its compiler and headers run from their copy (config.copy_xdk)
+    ran, kr, kt, R = [], runner.run_tree, tools_hold.tools_seen, type('R', (), {'stdout': 'x', 'stderr': '', 'returncode': 0})
+    runner.run_tree, tools_hold.tools_seen = (lambda *a, **k: ran.append(a) or R), lambda: {}
+    kp, kx, pinning.PINS = pinning.PINS, runner.xdk, tempfile.mkdtemp() + '/pins.json'
+    x = tempfile.mkdtemp().replace('\\', '/')   # an XDK: its compiler and headers run from their copy (pinning.copy_in('cl'))
     os.makedirs(x + '/include/xbox'); open(x + '/include/xbox/xbcrash.h', 'w').write('#include <xboxdbg.h>\n')
     os.makedirs(x + '/bin/win32'); open(x + '/bin/win32/cl.exe', 'w').write('cl'); open(x + '/bin/win32/c2.dll', 'w').write('c2')
-    config.xdk = lambda s=None: x
+    runner.xdk = lambda s=None: x
     try:
         assert compile_check(wt, wt + '/src/8221CA08.cpp', 'Sub_8221CA08', '/O2').startswith('error: not compiled: matches.csv has 1 row') and not ran
         open(wt + '/matches.csv', 'w').write('address,symbol,flags\n8221CA08,Sub_8221CA08,/O2\n')
@@ -1518,7 +1519,7 @@ def selftest():
         R.stdout, R.returncode = 'x', 0
         # the review's try case: each try compiles alone in a fresh folder, deleted afterwards (cl looks there first)
         seen, copy = [], lambda d, n: open(os.path.join(d, n), 'rb').read() if os.path.exists(os.path.join(d, n)) else None
-        config.run_tree = lambda a, secs, **k: seen.append((a[2], sorted(os.listdir(os.path.dirname(a[2]))), k, secs,
+        runner.run_tree = lambda a, secs, **k: seen.append((a[2], sorted(os.listdir(os.path.dirname(a[2]))), k, secs,
                                                             copy(os.path.dirname(a[2]), '8221CA08.cpp'))) or R
         compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2'); compile_text(wt, 'int g();', '82000020', 'Sub_82000020', '/O1')
         assert [s[1] for s in seen] == [['82000010.cpp'], ['82000020.cpp']] and len({os.path.dirname(s[0]) for s in seen}) == 2
@@ -1531,49 +1532,49 @@ def selftest():
         compile_text(wt, '#include <xbcrash.h>\nint f();', '82000010', 'Sub_82000010', '/O2')
         compile_text(wt, '#include "8221CA08.cpp"\nint f();', '82000010', 'Sub_82000010', '/O2')
         assert [s[1] for s in seen] == [['82000010.cpp'], ['82000010.cpp', '8221CA08.cpp', 'common.h']], [s[1] for s in seen]
-        c = config.pins()['cl']
-        assert c.startswith(config.RUN + '/xdk-') and all(s[2]['env']['INCLUDE'] == c + '/include/xbox' and s[2]['env'].get('LSC4_CL', s[2]['env']['XBOX_CL']) == c + '/bin/win32/cl.exe'
-                                                       and s[2]['cwd'] == os.path.dirname(s[0]) and s[3] == config.COMPILE_SECS for s in seen)
+        c = pinning.pins()['cl']
+        assert c.startswith(pinning.RUN + '/xdk-') and all(s[2]['env']['INCLUDE'] == c + '/include/xbox' and s[2]['env'].get('LSC4_CL', s[2]['env']['XBOX_CL']) == c + '/bin/win32/cl.exe'
+                                                       and s[2]['cwd'] == os.path.dirname(s[0]) and s[3] == runner.COMPILE_SECS for s in seen)
         assert seen[1][4] == open(wt + '/src/8221CA08.cpp', 'rb').read()   # the bytes the check read, as they are
         # shared structs (STRUCTS.md): the folder holds them as src/ does, so "../../common.h" in a header reads src/'s
         os.makedirs(wt + '/src/structs/rage')
         put('structs/rage/phCollider.h', '#pragma once\n#include "../../common.h"\nnamespace rage { struct phCollider { int a; }; }\n')
         put('structs/rage/phArticulatedCollider.h', '#pragma once\n#include "phCollider.h"\n')
-        tree, k2 = [], config.run_tree
-        config.run_tree = lambda a, secs, **k: tree.append(sorted(os.path.relpath(os.path.join(r, n), os.path.dirname(a[2])).replace('\\', '/')
+        tree, k2 = [], runner.run_tree
+        runner.run_tree = lambda a, secs, **k: tree.append(sorted(os.path.relpath(os.path.join(r, n), os.path.dirname(a[2])).replace('\\', '/')
                                                                   for r, _, fs in os.walk(os.path.dirname(a[2])) for n in fs)) or R
         try:
             compile_text(wt, '#include "structs/rage/phArticulatedCollider.h"\nint f();', '82000010', 'Sub_82000010', '/O2')
         finally:
-            config.run_tree = k2
+            runner.run_tree = k2
         assert tree == [['82000010.cpp', 'common.h', 'structs/rage/phArticulatedCollider.h', 'structs/rage/phCollider.h']], tree
         shutil.rmtree(wt + '/src/structs')
         # the copy is hashed when made and checked before every compile: a change in it stops it; one in the XDK doesn't
         # reach it (a DLL swapped in there, or the XDK swapped for another, between the check and cl's start)
         open(x + '/bin/win32/c2.dll', 'w').write('c2, swapped'); open(x + '/bin/win32/VERSION.dll', 'w').write('MZ')
-        assert compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2') == 'x' and len(seen) == 3 and config.pins()['cl'] == c
+        assert compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2') == 'x' and len(seen) == 3 and pinning.pins()['cl'] == c
         open(c + '/bin/win32/c2.dll', 'w').write('c2, changed')
         assert "bin/win32/c2.dll" in compile_text(wt, 'int f();', '82000010', 'Sub_82000010', '/O2') and len(seen) == 3
         shutil.rmtree(x)
     finally:
-        config.run_tree, config.tools_seen, config.xdk = kr, kt, kx
-        shutil.rmtree(os.path.dirname(config.PINS)); config.PINS = kp
+        runner.run_tree, tools_hold.tools_seen, runner.xdk = kr, kt, kx
+        shutil.rmtree(os.path.dirname(pinning.PINS)); pinning.PINS = kp
     # what the model is told of a compile has this PC's paths and anything shaped like a key blanked
     o = Run('82000010.cpp\nC:\\Users\\jane\\AppData\\Local\\Temp\\lsc4-try-1\\82000010.cpp(1) : error C2065: \'xC:\\Users\\jane\\a\' : '
             'undeclared identifier\nC:/Users/jane/keys.json(1) : error C2143: sk-proj-abcdefghijklmnopqrstuvwxyz\n')
     f = feedback(o)
     assert 'jane' not in f and 'sk-proj' not in f and f.count('[path]') == 3, f
     # cl names files by their full path: the try folder goes, the XDK's becomes XDK/, so the model still sees each error
-    x, kx, kr, kp = tempfile.mkdtemp().replace('\\', '/'), config.xdk, config.run_tree, config.PINS
-    config.xdk, config.PINS = (lambda s=None: x), x + '/pins.json'
+    x, kx, kr, kp = tempfile.mkdtemp().replace('\\', '/'), runner.xdk, runner.run_tree, pinning.PINS
+    runner.xdk, pinning.PINS = (lambda s=None: x), x + '/pins.json'
     os.makedirs(x + '/bin/win32'); os.makedirs(x + '/include/xbox'); open(x + '/bin/win32/cl.exe', 'w').write('cl')
-    config.run_tree = lambda a, secs, **k: type('R', (), {'returncode': 2, 'stdout': '82000010.cpp\n%s(1) : error C2065: \'q\' : undeclared identifier\n'
+    runner.run_tree = lambda a, secs, **k: type('R', (), {'returncode': 2, 'stdout': '82000010.cpp\n%s(1) : error C2065: \'q\' : undeclared identifier\n'
                                                           '%s/include\\xbox/xtl.h(9) : error C2143: syntax error : missing \';\'\n' % (
                                                               a[2], k['env'].get('LSC4_CL', k['env']['XBOX_CL'])[:-len('/bin/win32/cl.exe')].upper()), 'stderr': ''})   # (its copy's)
     try:
         f = feedback(compile_text(tempfile.gettempdir(), 'int f();', '82000010', 'Sub_82000010', '/O2'))
     finally:
-        config.xdk, config.run_tree, config.PINS = kx, kr, kp; shutil.rmtree(x)
+        runner.xdk, runner.run_tree, pinning.PINS = kx, kr, kp; shutil.rmtree(x)
     assert f == ("It did not compile:\n82000010.cpp\n82000010.cpp(1) : error C2065: 'q' : undeclared identifier\n"
                  "XDK/include\\xbox/xtl.h(9) : error C2143: syntax error : missing ';'"), f
     o = Run('** 82000010  li r3, C:\\Users\\jane | x\n82000010 x /O2: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT'); o.verdict = (3, 8, False)
@@ -1800,8 +1801,8 @@ def selftest_r11():
     wt = tempfile.mkdtemp().replace('\\', '/')
     os.makedirs(wt + '/src')
     open(wt + '/matches.csv', 'w').write('address,symbol,flags\n')
-    ran, kr = [], config.run_tree
-    config.run_tree = lambda *a, **k: ran.append(a) or (_ for _ in ()).throw(AssertionError('compiled'))
+    ran, kr = [], runner.run_tree
+    runner.run_tree = lambda *a, **k: ran.append(a) or (_ for _ in ()).throw(AssertionError('compiled'))
     try:   # a model's source, a file of the repo's, and one a source includes: each refused before cl sees it
         assert 'not plain UTF-8' in compile_text(wt, s, '82000010', 'Sub_82000010', '/O2')
         open(wt + '/src/82000020.cpp', 'wb').write(b'\xff\xfe' + '#include "../../keys.json"\nint f();\n'.encode('utf-16-le'))
@@ -1814,7 +1815,7 @@ def selftest_r11():
         open(wt + '/src/82000030.h', 'wb').write(b'int f(); // \x85 not UTF-8, no NUL\n')   # cl reads it as another code page
         assert repo_reach(wt, '#include "82000030.h"\nint f();\n') == 'src/82000030.h' and not ran
     finally:
-        config.run_tree = kr
+        runner.run_tree = kr
     # the model's reply: refused as it's read (banned), so never compiled; nor committed (git would take it for binary)
     g, calls = globals(), []
     keep = {k: g[k] for k in ('ask', 'log_event', 'compile_text', 'TOOLS')}
@@ -1846,8 +1847,8 @@ def selftest_lockdown():
             cfg.append(open(h + '/config.toml', encoding='utf-8').read())
             open(h + '/new', 'wb').write(b'new sign-in'); os.replace(h + '/new', h + '/auth.json')
         return types.SimpleNamespace(stdout='{"type":"text","part":{"text":"reply"},"result":"reply","status":"SUCCESS","response":"reply"}', stderr='', returncode=0)
-    subprocess.run, os.environ['CODEX_HOME'], ke = fake, cx_real, config.exe
-    config.exe = lambda n: 'C:/run/%s-1/%s.exe' % (n, n)   # each from its checked copy (config.exe; its own test is config's)
+    subprocess.run, os.environ['CODEX_HOME'], ke = fake, cx_real, pinning.exe
+    pinning.exe = lambda n: 'C:/run/%s-1/%s.exe' % (n, n)   # each from its checked copy (pinning.exe; its own test is config's)
     try:
         assert ask_cli({'connect': 'agy-cli', 'api_model': 'gemini-x'}, [{'role': 'user', 'content': 'x'}], [0, 0]) == 'reply'
         (ag, ag_env), got[:] = got[0], []
@@ -1859,11 +1860,11 @@ def selftest_lockdown():
         except RuntimeError as e:
             assert 'code-mode host' in str(e) and len(got) == n + 1   # the features list ran, codex itself never did
     finally:
-        subprocess.run, config.exe = keep, ke; del os.environ['CODEX_HOME']; CODEX_FEATURES.clear()
+        subprocess.run, pinning.exe = keep, ke; del os.environ['CODEX_HOME']; CODEX_FEATURES.clear()
     (oc, oc_env), (cl, cl_env), (ft, ft_env), (cx, cx_env) = got[:4]
     assert [c[0] for c in (oc, cl, ft, cx)] == ['C:/run/%s-1/%s.exe' % (n, n) for n in ('opencode', 'claude', 'codex', 'codex')]
     assert oc_env['OPENCODE_DISABLE_AUTOUPDATE'] == '1' and cl_env['DISABLE_AUTOUPDATER'] == '1'   # an update would change the copy
-    config.exe = lambda n: 'C:/run/%s-1/%s.exe' % (n, n)
+    pinning.exe = lambda n: 'C:/run/%s-1/%s.exe' % (n, n)
     # the Antigravity CLI: every kind of action denied by name, a home of its own (gone afterwards), no update of its copy
     deny = json.loads(ag[ag.index('--settings') + 1])
     assert set(deny['permissions']['deny']) == {x + '(*)' for x in ('command', 'read_file', 'write_file', 'read_url', 'execute_url', 'mcp')} and \
@@ -1893,7 +1894,7 @@ def selftest_lockdown():
     for c in ('opencode-cli', 'claude-cli', 'codex-cli', 'agy-cli'):   # the review's case: a model that starts with '-' stays a value
         argv = cli_cmd({'connect': c, 'api_model': '--share'}, 'W', tempfile.mkdtemp())[0]
         assert '--model=--share' in argv and '--share' not in argv and '-m' not in argv, argv
-    config.exe = ke
+    pinning.exe = ke
     deny = json.loads(oc_env['OPENCODE_PERMISSION'])
     assert all(deny[k] == 'deny' for k in ('bash', 'edit', 'glob', 'grep', 'list', 'webfetch', 'external_directory', 'task')), deny
     assert deny['read']['*'] == 'deny' and len(deny['read']) == 2 and '--archived' not in oc, deny
@@ -1925,7 +1926,7 @@ def selftest_lockdown():
     # the review's committed-text case: a path in the first comment (the README row's text) is blanked; a place on this
     # PC in what's left (code: a string) means the row isn't committed, as blanking it would change the code
     wt = tempfile.mkdtemp().replace('\\', '/')
-    g = lambda *a: subprocess.run([config.exe('git'), '-C', wt, *a], capture_output=True, text=True, check=True).stdout
+    g = lambda *a: subprocess.run([pinning.exe('git'), '-C', wt, *a], capture_output=True, text=True, check=True).stdout
     g('init', '-q'); g('config', 'user.email', 'x@users.noreply.github.com'); g('config', 'user.name', 'x')
     os.makedirs(wt + '/src'); open(wt + '/matches.csv', 'w', newline='').write('address,symbol,flags\n')
     open(wt + '/README.md', 'w', newline='').write('| Address | Function | Flags |\n|---|---|---|\n| 82000000 | a | /O2 |\n')

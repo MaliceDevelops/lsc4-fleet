@@ -3,6 +3,7 @@ import json, os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet import harness
+from lsc4fleet import pinning
 from lsc4fleet import commits, common, pull_requests
 
 HEAD = {'matches.csv': 'address,symbol,flags\n', 'README.md': '# Matches\n\n| Address | What | Flags |\n|---|---|---|\n'}
@@ -29,7 +30,7 @@ class Merge(unittest.TestCase):
         shutil.rmtree(t.d, ignore_errors=True)
 
     def g(t, *a, at=None):
-        return subprocess.run([harness.config.exe('git'), '-C', at or t.wt, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', *a],
+        return subprocess.run([pinning.exe('git'), '-C', at or t.wt, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', *a],
                               capture_output=True, text=True, encoding='utf-8', check=True).stdout
 
     def commit(t, parent, rows, files, foot=''):

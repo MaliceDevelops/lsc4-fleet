@@ -3,6 +3,7 @@ import contextlib, os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet import fleet
+from lsc4fleet import pinning
 from lsc4fleet import checks, commits, common, pr_text, pull_requests
 
 BRANCH = 'work-100-rolling-batch-3-tester-muse'
@@ -63,7 +64,7 @@ class LatePush(unittest.TestCase):
     def setUp(t):
         t.d = tempfile.mkdtemp(); t.addCleanup(shutil.rmtree, t.d, True)
         t.wt, t.fork = t.d + '/wt', t.d + '/fork.git'
-        t.g = lambda *a: subprocess.run([fleet.config.exe('git'), '-C', t.wt, '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
+        t.g = lambda *a: subprocess.run([pinning.exe('git'), '-C', t.wt, '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
                                         capture_output=True, text=True, check=True).stdout.strip()
         os.makedirs(t.wt); t.g('init', '-q'); t.g('init', '-q', '--bare', t.fork)
         t.g('config', 'user.name', 't'); t.g('config', 'user.email', 't@t')   # (the fleet's own git calls: its identity)
@@ -71,7 +72,7 @@ class LatePush(unittest.TestCase):
 
     def commit(t, parent, rows, wt=None, who='t@t'):   # as build(): one commit with these rows in matches.csv
         wt = wt or t.wt
-        g = lambda *a: subprocess.run([fleet.config.exe('git'), '-C', wt, '-c', 'user.name=t', '-c', 'user.email=' + who, *a],
+        g = lambda *a: subprocess.run([pinning.exe('git'), '-C', wt, '-c', 'user.name=t', '-c', 'user.email=' + who, *a],
                                       capture_output=True, text=True, check=True).stdout.strip()
         text = (g('show', parent + ':matches.csv') + '\n' if rows else 'address,symbol,flags\n') + ''.join('%s,Sub,/O2\n' % r['addr'] for r in rows)
         if rows:
@@ -84,9 +85,9 @@ class LatePush(unittest.TestCase):
     def elsewhere(t, rows, who='t@t'):   # a commit pushed to the fork from another clone: this one hasn't fetched it
         o = t.d + '/other'
         t.g('push', '-q', t.fork, t.t0 + ':refs/heads/work')
-        subprocess.run([fleet.config.exe('git'), 'clone', '-q', '-b', 'work', t.fork, o], capture_output=True, check=True)
+        subprocess.run([pinning.exe('git'), 'clone', '-q', '-b', 'work', t.fork, o], capture_output=True, check=True)
         tip = t.commit(t.t0, rows, wt=o, who=who)[0]
-        subprocess.run([fleet.config.exe('git'), '-C', o, 'push', '-q', 'origin', tip + ':refs/heads/work'], capture_output=True, check=True)
+        subprocess.run([pinning.exe('git'), '-C', o, 'push', '-q', 'origin', tip + ':refs/heads/work'], capture_output=True, check=True)
         return tip
 
     def run_late(t, b, state='OPEN', head='', build=None, git=None):

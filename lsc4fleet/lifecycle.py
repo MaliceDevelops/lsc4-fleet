@@ -2,6 +2,7 @@
 (fleet.py --up, --stop, --restart, --status, --portal)."""
 import collections, glob, json, os, re, socket, subprocess, sys, time
 from lsc4fleet import config, harness, helper
+from lsc4fleet import litellm_proxies, pinning, runner
 from lsc4fleet import common
 
 
@@ -33,7 +34,7 @@ KEEP_PORTAL = False
 PORTAL = (config.HERE + '/portal', int(common.SETTINGS['portal_port']))
 
 
-launch = config.launch
+launch = runner.launch
 
 
 def start_portal():
@@ -47,7 +48,7 @@ def revive_portal():
 
 
 def start_proxy(k):
-    argv, d, env = config.proxy_argv(k, harness.BACKENDS[k])
+    argv, d, env = litellm_proxies.proxy_argv(k, harness.BACKENDS[k])
     return launch(argv, d, d + '/proxy.log', env)
 
 
@@ -92,10 +93,10 @@ def running(name=None):
         out = [l.strip() for l in ps if '%s/fleet.py' % config.HERE in l and re.search(r'--fleet\b', l)]
         return [int(l.split()[0]) for l in out if l and int(l.split()[0]) != os.getpid()
                 and (not name or re.search(r'--fleet\s+"?%s=' % re.escape(name), l))]
-    out = subprocess.run([config.exe('powershell'), '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+    out = subprocess.run([pinning.exe('powershell'), '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
                           "? { $_.CommandLine -like '*%s/fleet.py*' -and $_.CommandLine -match '--fleet' } | "
                           "ForEach-Object { '' + $_.ProcessId + ' ' + $_.CommandLine }" % config.HERE.replace("'", "''")],
-                         capture_output=True, text=True, creationflags=config.NOWIN, env=config.ps_env()).stdout.splitlines()
+                         capture_output=True, text=True, creationflags=config.NOWIN, env=pinning.ps_env()).stdout.splitlines()
     return [int(l.split()[0]) for l in out if l.strip() and (not name or re.search(r'--fleet\s+"?%s=' % name, l))]
 
 
@@ -104,7 +105,7 @@ def up():
         print('no agent is set up: add one on the settings page'); return
     if any(i.get('connect') == 'litellm' for i in harness.BACKENDS.values()):   # here, once, before the fleets start their proxies
         try:
-            config.litellm_exe(install=True)
+            litellm_proxies.litellm_exe(install=True)
             print('LiteLLM is installed as litellm-requirements.txt pins it (every package checked by its hash)')
         except (OSError, subprocess.SubprocessError) as e:
             print('LiteLLM could not be installed, so its agents will not start: %s' % e)
@@ -172,7 +173,7 @@ def stop(name=None):
     for pid in pids:
         if os.name != 'nt':
             continue
-        subprocess.run([config.exe('taskkill'), '/PID', str(pid), '/T', '/F'], capture_output=True)
+        subprocess.run([pinning.exe('taskkill'), '/PID', str(pid), '/T', '/F'], capture_output=True)
     for f in glob.glob(common.T + '/*.lock'):
         try:
             if int((open(f).read().split() or ['0'])[0]) in pids:

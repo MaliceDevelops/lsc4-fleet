@@ -57,7 +57,12 @@ The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (
 | `harness.py`, `harness_feedback.py` | Matching one row: the model writes C++, `tools/match.py` compiles it, the verdict goes back |
 | `search.py` | The other way to match a row (an agent's `loop: search`): several compiles out of each reply |
 | `helper.py` | Close-miss helpers: a strong model takes the rows another agent came close on |
-| `config.py`, `provider.py` | Settings and setup checks; what some model providers need beyond one plain request |
+| `config.py`, `provider.py` | Settings, keys, workers, GitHub sign-in and the fleet's clones, the setup check; what some model providers need beyond one plain request |
+| `pinning.py` | Which programs the fleet runs: found once, recorded by path and hash, checked before every use |
+| `acls.py` | Who besides you may change the folders the fleet runs from or keeps secrets in |
+| `tools_hold.py` | The team's `tools/` on main, run only once this PC has OK'd that exact tree |
+| `runner.py` | Running programs with a time limit on the whole process tree; `match.py`'s compiles |
+| `litellm_proxies.py` | The LiteLLM proxies some workers need, in a venv of their own |
 | `overnight.py` | The overnight control plane Muse's routes report to |
 | `report.py` | The board on the LSC4 map (off unless `report_to_map` is on) |
 | `holders.py` | Who holds each unmatched function: you, a claim, an open PR |

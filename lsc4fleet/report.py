@@ -37,7 +37,8 @@ XDK folder or game image, and an AI app on this PC (a *-cli connection). Paths m
 and restart only say what they would do. LSC4_SIGNIN in the environment points it at another mailbox (a preview Worker).
 """
 import base64, hashlib, hmac, json, os, re, secrets, subprocess, sys, threading, time, urllib.error, urllib.request
-from lsc4fleet import config  # noqa: E402
+from lsc4fleet import config
+from lsc4fleet import pinning, tools_hold  # noqa: E402
 
 URL = os.environ.get('LSC4_SIGNIN') or 'https://lsc4-signin.billy-60b.workers.dev'
 KEEP = ('me', 'at', 'err', 'now', 'agents', 'fleet', 'usage', 'prs', 'alerts', 'near', 'mycpp', 'sizes', 'setup')   # sizes: the By size table
@@ -237,7 +238,7 @@ def unseal(k, ct):
 
 CONNECTS = ('direct', 'litellm', 'claude-cli', 'codex-cli', 'opencode-cli', 'agy-cli')
 FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'max_tokens', 'jobs', 'batch', 'enabled', 'helps')
-route = lambda a: str(a.get('litellm_model') or a.get('api_model') or '') if a.get('connect') == 'litellm' else ''   # as config.litellm_config
+route = lambda a: str(a.get('litellm_model') or a.get('api_model') or '') if a.get('connect') == 'litellm' else ''   # as litellm_proxies.litellm_config
 model = lambda a: route(a) or str(a.get('api_model') or '')   # the model a key is used with
 dest = lambda a: ' '.join(str(x or '') for x in (a.get('connect'), a.get('base_url'), route(a) or a.get('litellm_model')))   # where its keys go
 
@@ -279,29 +280,29 @@ TOOLS = {}   # (repo, its tools/ id, the OK'd commit) -> tools/ commits since, w
 
 
 def git_out(*a, d=None):
-    r = subprocess.run([config.exe('git'), '-C', d or config.WT, *a], capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=config.NOWIN)
+    r = subprocess.run([pinning.exe('git'), '-C', d or config.WT, *a], capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=config.NOWIN)
     if r.returncode:
         raise RuntimeError(r.stderr.strip()[-200:])
     return r.stdout.strip()
 
 
 def tools_change(s):
-    """Each repo whose tools/ on main isn't the one this PC OK'd (config.tools_held): {'cpp'|'rust': {repo, tree, since,
+    """Each repo whose tools/ on main isn't the one this PC OK'd (tools_hold.tools_held): {'cpp'|'rust': {repo, tree, since,
     commits}}, commits newest first (up to 5; none when this clone lacks the history). Until this PC's own settings page
     OKs it, the fleet claims and compiles nothing and runs none of that repo's tools; the board shows why."""
-    seen, out = config.tools_seen(), {}
+    seen, out = tools_hold.tools_seen(), {}
     for w, d, k in (('cpp', config.WT, 'cpp_repo'), ('rust', config.RN, 'rust_repo')):
-        t, was = config.tools_tree(d), seen.get(w) or {}
-        if not config.tool_hold(w,d,t,was):
+        t, was = tools_hold.tools_tree(d), seen.get(w) or {}
+        if not tools_hold.tool_hold(w,d,t,was):
             continue
         key = (w, t, was.get('commit'))
         if key not in TOOLS:
             try:
-                new = git_out('log', '-5', '--format=%h%x09%cs%x09%s', '%s..origin/main' % was['commit'], '--', *config.STEER, d=d).splitlines()
+                new = git_out('log', '-5', '--format=%h%x09%cs%x09%s', '%s..origin/main' % was['commit'], '--', *tools_hold.STEER, d=d).splitlines()
             except (KeyError, OSError, RuntimeError):
                 new = []
             TOOLS[key] = [l.split('\t', 2) for l in new if l.count('\t') == 2]
-        rows, oid = config.ODD_AT.get((d, 'origin/main')) or {'odd': [], 'never': []}, [x for x in t.split() if x.startswith('odd-')]
+        rows, oid = tools_hold.ODD_AT.get((d, 'origin/main')) or {'odd': [], 'never': []}, [x for x in t.split() if x.startswith('odd-')]
         out[w] = {'repo': s.get(k), 'tree': t, 'since': was.get('at', 0), 'commits': TOOLS[key],
                   # matches.csv rows with other flags, all of them as they are (the OK is for exactly these), unless OK'd
                   # already; and rows no OK can pass
@@ -803,8 +804,8 @@ def answer(cid, fn):
 
 
 def selftest():
-    config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
-    config.RUN = __import__('tempfile').mkdtemp().replace('\\', '/') + '/run'   # nor its copies: pin() removes every other copy there (12-14: this took the live XDK copy)
+    pinning.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
+    pinning.RUN = __import__('tempfile').mkdtemp().replace('\\', '/') + '/run'   # nor its copies: pin() removes every other copy there (12-14: this took the live XDK copy)
     got = clean({'cwd': 'C:\\x', 'a': ['ran F:/Users/billy/x.py ok', 'https://github.com/a/b/pull/1', '/c/Users/b/y',
                                        'C:\\Users\\b\\z', 'at \\\\pc\\share\\q', '12:30 / 3:00', 'http://127.0.0.1:11434/v1']})
     assert clean('cl at C:/Users/Jane Doe/xdk/cl.exe') == 'cl at [path]' and clean('image D:\\My Games\\GTA IV\\a.bin') == 'image [path]'
@@ -931,78 +932,78 @@ def selftest_found():
 
 def selftest_tools():
     """The tools/ hold: Set up or Start records each repo's tools/ once; a later change on main holds the fleet
-    (config.tools_held) and shows its commits, newest first, until this PC's page OKs that very tools/. Start again
+    (tools_hold.tools_held) and shows its commits, newest first, until this PC's page OKs that very tools/. Start again
     (which the map can press) OKs nothing."""
     import shutil, tempfile
-    d, r, old = tempfile.mkdtemp(), tempfile.mkdtemp(), (config.WT, config.RN, config.TOOLS_SEEN)
+    d, r, old = tempfile.mkdtemp(), tempfile.mkdtemp(), (config.WT, config.RN, tools_hold.TOOLS_SEEN)
     def commit(repo, path, text, msg):
         os.makedirs(os.path.dirname(repo + '/' + path), exist_ok=True)
         open(repo + '/' + path, 'w').write(text)
         for a in (['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', msg], ['update-ref', 'refs/remotes/origin/main', 'HEAD']):
             subprocess.run(['git', '-C', repo, *a], capture_output=True, check=True)
     try:
-        config.WT, config.RN, config.TOOLS_SEEN = d, r, d + '/seen.json'
+        config.WT, config.RN, tools_hold.TOOLS_SEEN = d, r, d + '/seen.json'
         for x in (d, r):
             subprocess.run(['git', 'init', '-q', x], capture_output=True, check=True)
             commit(x, 'tools/match.py', 'a', 'first')
         TOOLS.clear()
-        assert sorted(config.tools_held()) == ['cpp', 'rust'] and tools_change({})['rust']['since'] == 0   # never recorded: held
-        config.tools_record()   # Set up repos / Start fleet
-        assert config.tools_held() == [] and tools_change({}) == {}
+        assert sorted(tools_hold.tools_held()) == ['cpp', 'rust'] and tools_change({})['rust']['since'] == 0   # never recorded: held
+        tools_hold.tools_record()   # Set up repos / Start fleet
+        assert tools_hold.tools_held() == [] and tools_change({}) == {}
         commit(d, 'src/x.cpp', 'b', 'not tools')
-        assert config.tools_held() == [] and tools_change({}) == {}
+        assert tools_hold.tools_held() == [] and tools_change({}) == {}
         commit(d, 'tools/match.py', 'c', 'match.py: runs more')
         commit(d, 'tools/sub/y.py', 'd', 'y.py added')
         commit(r, 'tools/nextbatch.py', 'e', 'nextbatch: new')
-        assert config.tools_held() == ['cpp', 'rust']
+        assert tools_hold.tools_held() == ['cpp', 'rust']
         t = tools_change({'cpp_repo': 'a/b'})
         assert [c[2] for c in t['cpp']['commits']] == ['y.py added', 'match.py: runs more'] and t['cpp']['repo'] == 'a/b' and t['cpp']['since'] > 0, t
         assert not t['cpp']['flags_only'] and not t['rust']['flags_only']
-        config.tools_record()   # Start fleet again (the map can press it): OKs nothing
-        assert config.tools_held() == ['cpp', 'rust']
+        tools_hold.tools_record()   # Start fleet again (the map can press it): OKs nothing
+        assert tools_hold.tools_held() == ['cpp', 'rust']
         try:
-            config.tools_record({'cpp': t['cpp']['tree'], 'rust': '0' * 40}); assert False   # not what main has now
+            tools_hold.tools_record({'cpp': t['cpp']['tree'], 'rust': '0' * 40}); assert False   # not what main has now
         except ValueError as e:
             assert 'changed again' in str(e)
-        config.tools_record({'cpp': t['cpp']['tree']})   # OK on this PC's page, for what it showed
-        assert config.tools_held() == ['rust'] and list(tools_change({})) == ['rust']
-        config.tools_record({'rust': t['rust']['tree']})
-        assert config.tools_held() == [] and tools_change({}) == {}
+        tools_hold.tools_record({'cpp': t['cpp']['tree']})   # OK on this PC's page, for what it showed
+        assert tools_hold.tools_held() == ['rust'] and list(tools_change({})) == ['rust']
+        tools_hold.tools_record({'rust': t['rust']['tree']})
+        assert tools_hold.tools_held() == [] and tools_change({}) == {}
         commit(d, 'HOW-TO-MATCH.md', 'match like this', 'guide: new rule')   # the guide the AI is told: held the same way
-        assert config.tools_held() == ['cpp'] and [c[2] for c in tools_change({})['cpp']['commits']] == ['guide: new rule']
-        config.tools_record({'cpp': tools_change({})['cpp']['tree']})
+        assert tools_hold.tools_held() == ['cpp'] and [c[2] for c in tools_change({})['cpp']['commits']] == ['guide: new rule']
+        tools_hold.tools_record({'cpp': tools_change({})['cpp']['tree']})
         commit(d, 'HOW-TO-MATCH.md', 'match like that', 'guide: changed')
-        assert config.tools_held() == ['cpp']
-        config.tools_record({'cpp': tools_change({})['cpp']['tree']})
-        assert config.tools_held() == []
+        assert tools_hold.tools_held() == ['cpp']
+        tools_hold.tools_record({'cpp': tools_change({})['cpp']['tree']})
+        assert tools_hold.tools_held() == []
         # the review's flags case: matches.csv rows with other flags wait for the same OK (match.py puts them on cl's line)
         commit(d, 'matches.csv', 'address,symbol,flags\n82000000,a,/O2\n82000010,b,/O2 /GR\n', 'rows')
-        assert config.tools_held() == [] and config.flags_held(d) == '' and tools_change({}) == {}
+        assert tools_hold.tools_held() == [] and tools_hold.flags_held(d) == '' and tools_change({}) == {}
         commit(d, 'matches.csv', 'address,symbol,flags\r\n82000000,a,/O2\r\n82000010,b,/O2 /FA /Fa..\\..\\start.cmd\r\n', 'odd row')
         t = tools_change({})
-        assert config.tools_held() == ['cpp'] and t['cpp']['odd'] == [] and t['cpp']['never'][0][:2] == ['82000010', '/O2 /FA /Fa..\\..\\start.cmd'], t
+        assert tools_hold.tools_held() == ['cpp'] and t['cpp']['odd'] == [] and t['cpp']['never'][0][:2] == ['82000010', '/O2 /FA /Fa..\\..\\start.cmd'], t
         try:
-            config.tools_record({'cpp': t['cpp']['tree']}); assert False   # no OK passes a row that names files
+            tools_hold.tools_record({'cpp': t['cpp']['tree']}); assert False   # no OK passes a row that names files
         except ValueError as e:
             assert 'no OK can pass' in str(e)
-        assert 'no OK can pass' in config.flags_held(d)
+        assert 'no OK can pass' in tools_hold.flags_held(d)
         commit(d, 'matches.csv', 'address,symbol,flags\r\n82000000,a,/O2\r\n82000010,b,/O2 /Od /Oy-\r\n', 'odd row')
         t = tools_change({})
-        assert config.tools_held() == ['cpp'] and t['cpp']['odd'] == [['82000010', '/O2 /Od /Oy-']] and t['cpp']['never'] == [], t
+        assert tools_hold.tools_held() == ['cpp'] and t['cpp']['odd'] == [['82000010', '/O2 /Od /Oy-']] and t['cpp']['never'] == [], t
         assert t['cpp']['flags_only']   # the page and board say matches.csv, not tools/
-        assert "aren't /O1" in config.flags_held(d)   # the clone's own file, as match.py reads it
-        os.remove(config.TOOLS_SEEN); config.tools_record()   # a first Set up or Start never OKs them
-        assert config.tools_held() == ['cpp'] and config.flags_held(d)
-        config.tools_record({'cpp': t['cpp']['tree']})   # this PC's page OKs what it showed
-        assert config.tools_held() == [] and config.flags_held(d) == '' and tools_change({}) == {}
+        assert "aren't /O1" in tools_hold.flags_held(d)   # the clone's own file, as match.py reads it
+        os.remove(tools_hold.TOOLS_SEEN); tools_hold.tools_record()   # a first Set up or Start never OKs them
+        assert tools_hold.tools_held() == ['cpp'] and tools_hold.flags_held(d)
+        tools_hold.tools_record({'cpp': t['cpp']['tree']})   # this PC's page OKs what it showed
+        assert tools_hold.tools_held() == [] and tools_hold.flags_held(d) == '' and tools_change({}) == {}
         open(d + '/matches.csv', 'a').write('82000020,c,/O1 /FIx.h\n')   # one more in the clone's file: held again
-        assert config.flags_held(d)
+        assert tools_hold.flags_held(d)
         long = '/O2' + ' /Oy' * 30   # the review's page case: every odd row, whole, as the file has it
         commit(d, 'matches.csv', 'address,symbol,flags\n' + ''.join('820000%02X,s,%s\n' % (i * 16, long) for i in range(12)), 'many odd rows')
         t = tools_change({})
         assert len(t['cpp']['odd']) == 12 and t['cpp']['odd'][11] == ['820000B0', long] and t['cpp']['never'] == [], t
     finally:
-        config.WT, config.RN, config.TOOLS_SEEN = old
+        config.WT, config.RN, tools_hold.TOOLS_SEEN = old
         TOOLS.clear()
         shutil.rmtree(d, ignore_errors=True); shutil.rmtree(r, ignore_errors=True)
 
@@ -1142,7 +1143,7 @@ def selftest_wait():
         assert waits()['lm_b'] == {'litellm_model': 'openai/x', 'route': '', 'at': waits()['lm_b']['at']}
         run('set', {'agent': 'b', 'litellm_model': ''})   # a newer ask, for what it has now: the old ask goes
         assert 'lm_b' not in waits()
-        # the review's route case: config.litellm_config routes by api_model when litellm_model is empty. A switch to
+        # the review's route case: litellm_proxies.litellm_config routes by api_model when litellm_model is empty. A switch to
         # LiteLLM waits with its route, and so does a new api_model once it's on LiteLLM; elsewhere api_model is a model name
         out = run('set', {'agent': 'b', 'connect': 'litellm', 'api_model': 'vertex_ai/gemini-pro', 'jobs': 5})
         assert 'LiteLLM route vertex_ai/gemini-pro waits for OK' in out and saved[-1]['agents'][0]['connect'] == 'direct', out

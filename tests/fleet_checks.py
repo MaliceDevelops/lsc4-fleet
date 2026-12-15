@@ -3,6 +3,7 @@ own, so they run in a process of their own: tests/test_selftests.py starts this 
 import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, hashlib, io, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet import config, harness, helper, provider
+from lsc4fleet import pinning, runner, tools_hold
 from lsc4fleet import overnight as night
 from lsc4fleet import fleet as F
 from lsc4fleet import (checks, claiming, commits, common, holds, lifecycle, pr_text, pull_requests, releases,
@@ -35,25 +36,25 @@ def main():
     def nextbatch(argv, **k):   # what nextbatch sees while it reads the claims and posts its own
         seen.append((common.RN_LOCK.locked(), os.path.exists(common.T + '/fleet-rn.lock'), k.get('timeout')))
         where.append((argv[2], k.get('cwd')))   # the review's case: run from this app's folder, never the clone (its git.exe)
-        assert k['env']['PATH'] == config.safe_path() and 'OpenSSH' not in k['env']['PATH']   # and git and gh only where you OK'd them
+        assert k['env']['PATH'] == pinning.safe_path() and 'OpenSSH' not in k['env']['PATH']   # and git and gh only where you OK'd them
         return types.SimpleNamespace(stdout='nothing to claim', stderr='')
     subprocess.run = nextbatch
-    kh, kr, kt, said = config.tools_held, config.tools_record, config.tools_tree, []
-    stage,pin=config.rust_stage,config.pin_rows
-    config.rust_stage=lambda:contextlib.nullcontext((common.RN,config.tool_env(),None))
-    config.pin_rows=lambda revs:None
+    kh, kr, kt, said = tools_hold.tools_held, tools_hold.tools_record, tools_hold.tools_tree, []
+    stage,pin=tools_hold.rust_stage,tools_hold.pin_rows
+    tools_hold.rust_stage=lambda:contextlib.nullcontext((common.RN,pinning.tool_env(),None))
+    tools_hold.pin_rows=lambda revs:None
     try:
-        config.tools_held = lambda: []
+        tools_hold.tools_held = lambda: []
         claiming.claim_rows(types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0, keys=['muse'], jobs=1))
-        config.tools_held, common.doing = lambda: ['rust'], lambda ag, text: said.append(text)   # nextbatch changed on main: not run
-        config.tools_tree, config.tools_record = lambda d, rev='origin/main': 't', lambda trees: (_ for _ in ()).throw(ValueError('changed again'))   # ...unless OK'd (AUTO_OK)
+        tools_hold.tools_held, common.doing = lambda: ['rust'], lambda ag, text: said.append(text)   # nextbatch changed on main: not run
+        tools_hold.tools_tree, tools_hold.tools_record = lambda d, rev='origin/main': 't', lambda trees: (_ for _ in ()).throw(ValueError('changed again'))   # ...unless OK'd (AUTO_OK)
         ag = types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0, keys=['muse'], jobs=1)
         claiming.claim_rows(ag)
         assert len(seen) == 1 and ag.wait_until > time.time() and "the Rust repo's tools/ changed" in said[-1], said
     finally:
         common.T, common.RN, common.sh, common.doing, subprocess.run = keep
-        config.rust_stage,config.pin_rows=stage,pin
-        config.tools_held, config.tools_record, config.tools_tree = kh, kr, kt; holds.HELD[0] = 0
+        tools_hold.rust_stage,tools_hold.pin_rows=stage,pin
+        tools_hold.tools_held, tools_hold.tools_record, tools_hold.tools_tree = kh, kr, kt; holds.HELD[0] = 0
     assert seen == [(True, True, claiming.CLAIM_SECS)], seen   # held through the whole nextbatch run, in this process and the other
     assert [w[1] for w in where] == [config.HERE] and where[0][0].endswith('/tools/.nextbatch-fleet.py') and os.path.isabs(where[0][0]), where
     assert not common.RN_LOCK.locked() and claiming.CLAIM_STALE > 2400 > claiming.CLAIM_SECS
@@ -82,7 +83,7 @@ def selftest_r8():
 def selftest_r7():
     """The review's round-7 cases: model text in the PR body stays inert; a committed source has no model comments and
     each row compiles alone; a full check never runs match.py --all past matches.csv flags that wait for an OK."""
-    keep = common.T, common.WT, common.git, harness.compile_text, config.flags_held, config.tools_tree, config.tools_seen, subprocess.run, config.run_tree, config.compiler_changed
+    keep = common.T, common.WT, common.git, harness.compile_text, tools_hold.flags_held, tools_hold.tools_tree, tools_hold.tools_seen, subprocess.run, runner.run_tree, pinning.compiler_changed
     common.T, common.WT = tempfile.mkdtemp(), tempfile.mkdtemp().replace('\\', '/')
     try:
         os.makedirs(common.T + '/muse/harness')
@@ -105,20 +106,20 @@ def selftest_r7():
                           [dict(addr='82000010', sym='Sub_82000010', flags='/O2', src=src, issue='105')])
         assert len(kept) == 1 and gw('show', tip + ':src/82000010.cpp') == harness.strip_comments(src) and 'NOTE' not in got[-1]
         ran = []   # the full check: its tools/ are OK'd, but the checked-out matches.csv has rows that wait
-        config.tools_tree, config.tools_seen = lambda d, rev='origin/main': 'same', lambda: {'cpp': {'tree': 'same'}}
-        config.flags_held, common.git = (lambda wt: "matches.csv has 1 row(s) whose compiler flags aren't /O1"), (lambda *a: ran.append(a) or '')
-        config.compiler_changed = lambda s=None: ''   # (the compiler's copy is fine: the flags alone hold it)
-        subprocess.run = config.run_tree = lambda *a, **k: (_ for _ in ()).throw(AssertionError('ran match.py --all'))
+        tools_hold.tools_tree, tools_hold.tools_seen = lambda d, rev='origin/main': 'same', lambda: {'cpp': {'tree': 'same'}}
+        tools_hold.flags_held, common.git = (lambda wt: "matches.csv has 1 row(s) whose compiler flags aren't /O1"), (lambda *a: ran.append(a) or '')
+        pinning.compiler_changed = lambda s=None: ''   # (the compiler's copy is fine: the flags alone hold it)
+        subprocess.run = runner.run_tree = lambda *a, **k: (_ for _ in ()).throw(AssertionError('ran match.py --all'))
         if os.path.exists(common.T + '/fleet-check.last'):
             os.remove(common.T + '/fleet-check.last')
         checks.full_check('e' * 40)   # (a held check isn't one: it leaves no fleet-check.last, so the next PR tries again)
         assert ran == [('checkout', '-q', '-f', '--detach', 'e' * 40), ('status', '--porcelain', '--untracked-files=no')]
         assert 'e' * 40 in checks.HELD_SHAS and 'e' * 40 not in common.CHECKED and not os.path.exists(common.T + '/fleet-check.last')
-        config.flags_held, config.compiler_changed = (lambda wt: ''), (lambda s=None: "the XDK compiler's c2.dll changed")
+        tools_hold.flags_held, pinning.compiler_changed = (lambda wt: ''), (lambda s=None: "the XDK compiler's c2.dll changed")
         checks.full_check('f' * 40)   # the review's case: a compiler file changed since it was OK'd: no compile at all
         assert 'f' * 40 in checks.HELD_SHAS and 'f' * 40 not in common.CHECKED
-        config.compiler_changed, runs = (lambda s=None: ''), []
-        config.run_tree = lambda argv, secs, **k: runs.append((argv[1], secs, k['cwd'])) or types.SimpleNamespace(stdout='', returncode=1)
+        pinning.compiler_changed, runs = (lambda s=None: ''), []
+        runner.run_tree = lambda argv, secs, **k: runs.append((argv[1], secs, k['cwd'])) or types.SimpleNamespace(stdout='', returncode=1)
         checks.full_check('d' * 40)   # and it has a limit (match.py times no row), run from this app's folder
         assert runs == [(common.WT + '/tools/match.py', checks.full_secs(common.WT + '/matches.csv'), config.HERE)], runs
         assert os.path.exists(common.T + '/fleet-check.last')   # a check that ran: the next waits an hour (CHECK_EVERY)
@@ -145,7 +146,7 @@ def selftest_r7():
         open(d + '/m.csv', 'w').write('address,symbol,flags\n' + '82000000,x,/O2\n' * 1000)
         os.cpu_count = lambda: 4
         try:
-            assert checks.full_secs(d + '/m.csv') == config.COMPILE_SECS * 251 and checks.full_secs(d + '/none.csv') == 3600
+            assert checks.full_secs(d + '/m.csv') == runner.COMPILE_SECS * 251 and checks.full_secs(d + '/none.csv') == 3600
         finally:
             os.cpu_count = kc; [os.remove(d + "/m.csv"), os.rmdir(d)]
         # the review's committed-text case: the PR's commits get the same rule as harness --commit
@@ -167,31 +168,31 @@ def selftest_r7():
                             [dict(addr='82000050', sym='Sub_82000050', flags='/O2', src='const char *s = "ghp_%s";\nint Sub_82000050();\n' % ('a' * 36), issue='105')])
         assert kept4 == [] and tip4 == tip2, kept4
     finally:
-        common.T, common.WT, common.git, harness.compile_text, config.flags_held, config.tools_tree, config.tools_seen, subprocess.run, config.run_tree, config.compiler_changed = keep
+        common.T, common.WT, common.git, harness.compile_text, tools_hold.flags_held, tools_hold.tools_tree, tools_hold.tools_seen, subprocess.run, runner.run_tree, pinning.compiler_changed = keep
         checks.HELD_SHAS.difference_update({'e' * 40, 'f' * 40, 'c' * 40})
     # the review's PowerShell case: the list of running processes loads modules from Windows' own folder only
-    got, kr, kx, km = [], subprocess.run, config.exe, os.environ['PSModulePath']
-    subprocess.run, config.exe = (lambda *a, **k: got.append(k['env']) or types.SimpleNamespace(stdout='', returncode=0)), (lambda n: n)
+    got, kr, kx, km = [], subprocess.run, pinning.exe, os.environ['PSModulePath']
+    subprocess.run, pinning.exe = (lambda *a, **k: got.append(k['env']) or types.SimpleNamespace(stdout='', returncode=0)), (lambda n: n)
     os.environ['PSModulePath'] = 'F:\\User Folders\\Documents\\WindowsPowerShell\\Modules'   # (whatever this process has)
     try:
         lifecycle.running()
     finally:
-        subprocess.run, config.exe, os.environ['PSModulePath'] = kr, kx, km
-    assert got[0]['PSModulePath'] == config.PS_MODULES == os.environ['PSModulePath'], got
+        subprocess.run, pinning.exe, os.environ['PSModulePath'] = kr, kx, km
+    assert got[0]['PSModulePath'] == pinning.PS_MODULES == os.environ['PSModulePath'], got
 
 
 def selftest():
-    config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
-    config.TOOLS_SEEN = __import__('tempfile').mkdtemp() + '/tools_seen.json'   # nor its OKs: AUTO_OK records there (12-14: a test reached auto_ok)
-    config.RUN = __import__('tempfile').mkdtemp().replace('\\', '/') + '/run'   # nor its copies: pin() removes every other copy there (12-14: this took the live XDK copy)
-    kx = config.exe   # the review's case: git and gh run only by their checked full path; a changed one isn't run
-    config.exe = lambda n: (_ for _ in ()).throw(RuntimeError('%s changed' % n))
+    pinning.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
+    tools_hold.TOOLS_SEEN = __import__('tempfile').mkdtemp() + '/tools_seen.json'   # nor its OKs: AUTO_OK records there (12-14: a test reached auto_ok)
+    pinning.RUN = __import__('tempfile').mkdtemp().replace('\\', '/') + '/run'   # nor its copies: pin() removes every other copy there (12-14: this took the live XDK copy)
+    kx = pinning.exe   # the review's case: git and gh run only by their checked full path; a changed one isn't run
+    pinning.exe = lambda n: (_ for _ in ()).throw(RuntimeError('%s changed' % n))
     try:
         common.sh(['git', '--version']); assert False
     except RuntimeError as e:
         assert str(e) == 'git changed'
     finally:
-        config.exe = kx
+        pinning.exe = kx
     assert pr_text.hist([1, 1, 3, 16, 40]) == '1: 2 · 2-3: 1 · 4-8: 0 · 9-15: 0 · 16-30: 1 · 31+: 1'
     assert releases.words(['** 8221cac0  lis r10, 0        | li r11, 0xdac']) == '`lis r10, 0` | `li r11, 0xdac`'
     # the review's path case: a line from cl's messages names the try's folder under your Windows user; nor does gh_body post one
@@ -222,7 +223,7 @@ def selftest():
         common.T = keep_T
     # a full check's checkout leaves no tracked file stale (12-13: matches.csv stayed old while compiles held it open)
     keep_WT, r = common.WT, tempfile.mkdtemp()
-    g2 = lambda *a: subprocess.run([config.exe('git'), '-C', r, *a], capture_output=True, check=True, text=True).stdout   # (the git you OK'd: PATH is safe_path)
+    g2 = lambda *a: subprocess.run([pinning.exe('git'), '-C', r, *a], capture_output=True, check=True, text=True).stdout   # (the git you OK'd: PATH is safe_path)
     g2('init', '-q'); g2('config', 'user.email', 't@t'); g2('config', 'user.name', 't')
     open(r + '/matches.csv', 'w').write('a\n'); g2('add', '.'); g2('commit', '-qm', 'a'); one = g2('rev-parse', 'HEAD').strip()
     open(r + '/matches.csv', 'w').write('a\nb\n'); g2('commit', '-qam', 'b'); two = g2('rev-parse', 'HEAD').strip()
@@ -303,12 +304,12 @@ def selftest():
             F.worker(ag, 'muse'); assert False
         except Stop as e:
             assert e.args[0] == 30 and ag.batches[0]['queue'] == ['A', 'B'], e.args
-        ran, kt = [], (config.tools_tree, config.tools_seen, common.git)   # nor the full check: main isn't even checked out
-        config.tools_tree, config.tools_seen, common.git = lambda d, rev='origin/main': 'new', lambda: {'cpp': {'tree': 'old'}}, lambda *a: ran.append(a) or ''
+        ran, kt = [], (tools_hold.tools_tree, tools_hold.tools_seen, common.git)   # nor the full check: main isn't even checked out
+        tools_hold.tools_tree, tools_hold.tools_seen, common.git = lambda d, rev='origin/main': 'new', lambda: {'cpp': {'tree': 'old'}}, lambda *a: ran.append(a) or ''
         try:
             checks.full_check('f' * 40)
         finally:
-            config.tools_tree, config.tools_seen, common.git = kt
+            tools_hold.tools_tree, tools_hold.tools_seen, common.git = kt
         assert not ran and 'f' * 40 in checks.HELD_SHAS and 'f' * 40 not in common.CHECKED
         holds.HELD[:] = [time.time() + 3600, []]
         for want in (60, 300):
@@ -642,30 +643,30 @@ def selftest():
 def selftest_auto_ok():
     """You (12-14): the team's changed tools/ on main is OK'd by the fleet itself, as the settings page would, and
     logged; an OK the record refuses (rows no OK can pass, a tools/ that moved again) keeps the hold."""
-    keep = config.tools_held, config.tools_record, config.tools_tree, config.tools_seen, config._git_bytes, holds.HELD[:]
+    keep = tools_hold.tools_held, tools_hold.tools_record, tools_hold.tools_tree, tools_hold.tools_seen, tools_hold._git_bytes, holds.HELD[:]
     rec, held, out = [], [['rust']], io.StringIO()
     try:
-        config.tools_held = lambda: held[0]
-        config.tools_tree = lambda d, rev='origin/main': 'tree-of-' + d
-        config.tools_seen = lambda: {'rust': {'commit': 'a' * 40}}
-        config._git_bytes = lambda d, *a, data=None: b'a01ba0b PVCPC Idle claims (#5921)\n'
+        tools_hold.tools_held = lambda: held[0]
+        tools_hold.tools_tree = lambda d, rev='origin/main': 'tree-of-' + d
+        tools_hold.tools_seen = lambda: {'rust': {'commit': 'a' * 40}}
+        tools_hold._git_bytes = lambda d, *a, data=None: b'a01ba0b PVCPC Idle claims (#5921)\n'
 
         def ok(trees):
             rec.append(trees)
             held[0] = []
-        config.tools_record = ok
+        tools_hold.tools_record = ok
         with contextlib.redirect_stdout(out):
             assert holds.on_hold(now=True) == [] and rec == [{'rust': 'tree-of-' + common.RN}], rec
         assert "OK'd the Rust repo's tools/" in out.getvalue() and '#5921' in out.getvalue(), out.getvalue()
 
         def refuse(trees):
             raise ValueError("the C++ repo's matches.csv has rows no OK can pass: the team has to fix them first")
-        config.tools_record, held[0] = refuse, ['cpp']
+        tools_hold.tools_record, held[0] = refuse, ['cpp']
         with contextlib.redirect_stdout(out):
             assert holds.on_hold(now=True) == ['cpp']
         assert 'no OK can pass' in out.getvalue(), out.getvalue()
     finally:
-        config.tools_held, config.tools_record, config.tools_tree, config.tools_seen, config._git_bytes, holds.HELD[:] = keep
+        tools_hold.tools_held, tools_hold.tools_record, tools_hold.tools_tree, tools_hold.tools_seen, tools_hold._git_bytes, holds.HELD[:] = keep
 
 
 def selftest_release_saves():

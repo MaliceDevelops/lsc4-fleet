@@ -235,11 +235,12 @@ lsc4-fleet/
     fleet.py                      command line, workers, the loop (tick)                           split: done
     common.py lifecycle.py claiming.py rolling_claims.py checks.py commits.py pull_requests.py
     pr_text.py releases.py near_share.py holds.py night_routes.py                                  from fleet.py
-    config.py                     next: settings, presets, setup checks, program pinning and ACLs, tools-OK hold
+    config.py                     settings, keys, workers, gh sign-in and clones, setup check   split: done
+    pinning.py acls.py tools_hold.py runner.py litellm_proxies.py                                   from config.py
     harness.py, report.py         then: one row's prompt/compile/feedback; the map board's pairing, payload, commands
     search.py helper.py provider.py overnight.py holders.py sandbox.py harness_feedback.py   already one job each
   portal/
-    server.py                     next after config.py: handler and auth, one file per area of routes, collectors
+    server.py                     next: handler and auth, one file per area of routes, collectors
     *.html *.js *.css             agents.js splits so Settings loads only what it uses (tiers)
   tests/                          every test, one command: python -m unittest discover -s tests
   docs/
@@ -281,8 +282,9 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
   files in phase 3, module by module.
 - Phase 4 started: `CONTRIBUTING.md`.
 - Phase 3 under way, without a freeze (decision 5): `fleet.py`'s self-checks moved to `tests/fleet_checks.py`, then
-  `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Next: `config.py`, `portal/server.py`,
-  `harness.py`, `report.py`. The open PRs that change these files get ported onto the new layout when they land.
+  `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Then `config.py`'s self-checks moved
+  to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Next:
+  `portal/server.py`, `harness.py`, `report.py`. The open PRs that change these files get ported onto the new layout when they land.
 
 The live Muse fleet keeps running `main` as it is until its free period ends (12-16, 01:59 local) or a quiet gap,
 and is restarted onto new code only after its tests pass.

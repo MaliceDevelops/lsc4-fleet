@@ -1,5 +1,5 @@
 """Compiles inside a Docker container instead of on this PC (settings: `sandbox`, the image's name; docs/DOCKER.md).
-config.match() comes here when one is set, after every check of the source has passed (harness.compile_bytes): the sandbox
+runner.match() comes here when one is set, after every check of the source has passed (harness.compile_bytes): the sandbox
 is one more wall, never instead of one. No network, and the clone, the XDK and the game image are read-only.
 
 `sandbox_warm` (how many, 0 = off) keeps that many containers open and gives them one compile after another: about
@@ -11,6 +11,7 @@ its answer is the one returned. Whatever goes wrong with an open container, a ne
   python -I sandbox.py --compare <ADDR> [<ADDR> ..]   matched rows of the C++ clone: both ways must print the same"""
 import ctypes, itertools, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
 from lsc4fleet import config
+from lsc4fleet import pinning, runner, tools_hold
 
 ON = False   # fleet.py turns it on in the fleet's own process; the portal and the checks keep to new containers
 IDLE, START_GB, LOW_GB = 600, 10, 7   # an open container closes after 10 idle minutes, or when memory runs low
@@ -64,7 +65,7 @@ class Worker:
 
     def start(w):
         w.proc = subprocess.Popen(
-            [config.exe('docker'), 'run', '--pull=never', '--rm', '--init', '-i', *LIMITS, '--read-only', '--log-driver', 'none',
+            [pinning.exe('docker'), 'run', '--pull=never', '--rm', '--init', '-i', *LIMITS, '--read-only', '--log-driver', 'none',
              '--memory', '4g', '--memory-swap', '4g', '--pids-limit', '512', '--label', 'lsc4-fleet.warm=1',
              '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777',
              '--tmpfs', '/wine:rw,exec,nosuid,nodev,size=2176m,mode=1777',
@@ -196,7 +197,7 @@ def warm(s, wt, path, rest):
     return r and subprocess.CompletedProcess(['match.py', path, *rest], r['rc'], said(r['out']), said(r['err']))
 
 
-def fresh(s, wt, args, secs=config.COMPILE_SECS):
+def fresh(s, wt, args, secs=runner.COMPILE_SECS):
     """tools/match.py in a new container, which goes when it ends. Past secs it is stopped from inside: ending docker's
     client alone would leave the container running."""
     args, pairs = list(args), [(wt, '/repo'), (s['image'], '/game/image.bin'), (config.HERE + '/sandbox.sh', '/fleet/sandbox.sh')]
@@ -207,7 +208,7 @@ def fresh(s, wt, args, secs=config.COMPILE_SECS):
         else:
             pairs.append((os.path.dirname(p), '/in'))
             args[0] = '/in/' + os.path.basename(p)
-    r = config.run_tree([config.exe('docker'), 'run', '--pull=never', '--rm', *LIMITS, '--memory', '8g', '--pids-limit', '4096',
+    r = runner.run_tree([pinning.exe('docker'), 'run', '--pull=never', '--rm', *LIMITS, '--memory', '8g', '--pids-limit', '4096',
                          '-e', 'SECS=%d' % secs, *mounts(s, pairs), '--entrypoint', 'bash', s['sandbox'], '/fleet/sandbox.sh', *args], secs + 120)
     if r.returncode in (124, 137):   # `timeout` ended it: the source's fault, so an answer, not a container that failed
         return subprocess.CompletedProcess(r.args, 1, 'error: stopped after %d s: it ran too long\n' % secs, '')
@@ -217,14 +218,14 @@ def fresh(s, wt, args, secs=config.COMPILE_SECS):
 def missing(s):
     """Why compiles can't run in the sandbox, or '' when its image and volume are there and hold the compiler."""
     try:
-        r = config.run_tree([config.exe('docker'), 'run', '--pull=never', '--rm', *LIMITS, *mounts(s, ()), '--entrypoint', 'test',
+        r = runner.run_tree([pinning.exe('docker'), 'run', '--pull=never', '--rm', *LIMITS, *mounts(s, ()), '--entrypoint', 'test',
                              s['sandbox'], '-f', '/work/stage1/XDK/bin/win32/cl.exe'], 120)
     except (OSError, RuntimeError) as e:
         return str(e)
     return '' if r.returncode == 0 else r.stderr.strip()[-200:] or 'the volume %s has no XDK' % s['sandbox_volume']
 
 
-def match(s, wt, args, secs=config.COMPILE_SECS, only_fresh=False):
+def match(s, wt, args, secs=runner.COMPILE_SECS, only_fresh=False):
     """match.py with args (a .cpp's path may be anywhere) in the sandbox. Raises when a source could not be compiled at
     all (Docker is down, the XDK is missing): that says nothing about the source, so it must not reach the model."""
     wt = os.path.abspath(wt)
@@ -328,9 +329,9 @@ def selftest():
         finally:
             time.sleep = keep_sleep
         assert match(s, d, ['--all']).returncode == 125   # the full check reads the exit code itself
-        ended, kr, ke = [], config.run_tree, config.exe
-        g['fresh'], config.exe = keep['fresh'], lambda n: 'C:/d/%s.exe' % n
-        config.run_tree = lambda a, secs, **k: ended.append((a, secs)) or subprocess.CompletedProcess(a, 124, 'noise', '')
+        ended, kr, ke = [], runner.run_tree, pinning.exe
+        g['fresh'], pinning.exe = keep['fresh'], lambda n: 'C:/d/%s.exe' % n
+        runner.run_tree = lambda a, secs, **k: ended.append((a, secs)) or subprocess.CompletedProcess(a, 124, 'noise', '')
         try:
             r = match(s, d, args, 120, only_fresh=True)   # too slow: the model is told so, and nothing is tried again
             assert r.returncode == 1 and 'ran too long' in r.stdout and len(ended) == 1 and ended[0][1] > 120
@@ -338,11 +339,11 @@ def selftest():
             assert a[0] == 'C:/d/docker.exe' and 'SECS=120' in a and 'none' == a[a.index('--network') + 1] and '/in/82000000.cpp' in a
             assert all(v.endswith(':ro') for k, v in zip(a, a[1:]) if k == '-v'), a
         finally:
-            config.run_tree, config.exe = kr, ke
+            runner.run_tree, pinning.exe = kr, ke
         # the harness's checks come first, in the sandbox as on this PC; what passes is compiled here, beside only what it includes
         from lsc4fleet import harness
-        went, load, km, kh, kb = [], config.load, g['match'], config.flags_held, config.NOBOX[:]
-        config.load, config.flags_held, config.NOBOX[:] = (lambda: dict(config.DEFAULTS, **s)), (lambda wt: ''), []
+        went, load, km, kh, kb = [], config.load, g['match'], tools_hold.flags_held, runner.NOBOX[:]
+        config.load, tools_hold.flags_held, runner.NOBOX[:] = (lambda: dict(config.DEFAULTS, **s)), (lambda wt: ''), []
         g['match'] = sys.modules[__name__].match = lambda s, wt, args, secs, **k: went.append(sorted(os.listdir(os.path.dirname(args[0])))) or done(
             0, '82000000 f /O2: 1/1 equal, mine 1, theirs 1, same order 100% -> EXACT')
         try:
@@ -354,11 +355,11 @@ def selftest():
                 assert 'not compiled' in out and not went and harness.score(out) == (0, 0, False), bad
             assert harness.score(harness.compile_text(d, '#include "common.h"\nint x;', '82000000', 'f', '/O2'))[2]
             assert went == [['82000000.cpp', 'common.h']], went
-            assert 'docker' in config.exes() and config.compiler_changed() == ''   # docker is asked about, the XDK copy isn't used
-            config.NOBOX.append(1)
-            assert 'docker' not in config.exes() and not config.boxed()
+            assert 'docker' in pinning.exes() and pinning.compiler_changed() == ''   # docker is asked about, the XDK copy isn't used
+            runner.NOBOX.append(1)
+            assert 'docker' not in pinning.exes() and not runner.boxed()
         finally:
-            config.load, config.flags_held, config.NOBOX[:] = load, kh, kb
+            config.load, tools_hold.flags_held, runner.NOBOX[:] = load, kh, kb
             g['match'] = sys.modules[__name__].match = km
     finally:
         g.update(keep)

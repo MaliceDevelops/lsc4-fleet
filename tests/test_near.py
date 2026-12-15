@@ -3,6 +3,7 @@ import os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet import harness
+from lsc4fleet import pinning
 from lsc4fleet import commits, common, near_share
 
 
@@ -15,7 +16,7 @@ class Near(unittest.TestCase):
     def setUp(t):
         t.d = tempfile.mkdtemp()
         t.wt = t.d + '/wt'
-        t.g = lambda *a, at=None: subprocess.run([harness.config.exe('git'), '-C', at or t.wt, '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
+        t.g = lambda *a, at=None: subprocess.run([pinning.exe('git'), '-C', at or t.wt, '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
                                                  capture_output=True, text=True, encoding='utf-8', check=True).stdout
         os.makedirs(t.wt + '/near-misses'); os.makedirs(t.d + '/o.git')
         t.g('init', '-q', '--bare', at=t.d + '/o.git'); t.g('init', '-q'); t.g('remote', 'add', 'origin', t.d + '/o.git')

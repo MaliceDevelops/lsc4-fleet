@@ -2,10 +2,11 @@
 tools/ by itself), and which guide and fleet version a batch runs with."""
 import threading, time
 from lsc4fleet import config
+from lsc4fleet import tools_hold
 from lsc4fleet import common
 
 
-HELD = [0, []]   # (when, config.tools_held()): read at most once a minute, as every worker asks before each row
+HELD = [0, []]   # (when, tools_hold.tools_held()): read at most once a minute, as every worker asks before each row
 HELD_LOCK = threading.Lock()
 HOLD = {'cpp': "the C++ repo's", 'rust': "the Rust repo's"}
 AUTO_OK = True   # you (12-14): "automated without me": the team's tools/ changes on main are OK'd by the fleet itself
@@ -14,23 +15,23 @@ REFUSED = ['']   # auto_ok's last refusal, logged once (HELD_LOCK: one OK at a t
 
 def on_hold(now=False):
     """The repos whose tools/ changed since this PC OK'd it: the fleet claims and compiles nothing until they are OK'd
-    (config.tools_held). With AUTO_OK the fleet OKs them itself first (auto_ok). now: read again, not from the last
+    (tools_hold.tools_held). With AUTO_OK the fleet OKs them itself first (auto_ok). now: read again, not from the last
     minute's answer."""
     if now or time.time() - HELD[0] > 60:
         with HELD_LOCK:   # one thread reads it (~1.4 s): 400 workers at once took ~10 min before any row started
             if now or time.time() - HELD[0] > 60:
-                h = config.tools_held()
+                h = tools_hold.tools_held()
                 HELD[:] = [time.time(), auto_ok(h) if h and AUTO_OK else h]
     return HELD[1]
 
 
 def auto_ok(held):
-    """OKs the held repos' tools/ on main as this PC's settings page does (config.tools_record) and logs the commits it
+    """OKs the held repos' tools/ on main as this PC's settings page does (tools_hold.tools_record) and logs the commits it
     OK'd. Returns what still holds: what the record refuses (matches.csv rows no OK can pass, a tools/ that moved again
     or could not be read) waits as before."""
-    seen, repos = config.tools_seen(), {'cpp': config.WT, 'rust': config.RN}
+    seen, repos = tools_hold.tools_seen(), {'cpp': config.WT, 'rust': config.RN}
     try:
-        config.tools_record({w: config.tools_tree(repos[w]) for w in held})
+        tools_hold.tools_record({w: tools_hold.tools_tree(repos[w]) for w in held})
     except (OSError, ValueError, RuntimeError) as e:
         if str(e) != REFUSED[0]:
             common.log("tools/ not OK'd by the fleet: %s" % e)
@@ -40,12 +41,12 @@ def auto_ok(held):
     for w in held:
         was = (seen.get(w) or {}).get('commit')
         try:
-            new = config._git_bytes(repos[w], 'log', '-5', '--format=%h %an: %s', was + '..origin/main', '--',
-                                    *config.STEER).decode('utf-8', 'replace').splitlines() if was else []
+            new = tools_hold._git_bytes(repos[w], 'log', '-5', '--format=%h %an: %s', was + '..origin/main', '--',
+                                    *tools_hold.STEER).decode('utf-8', 'replace').splitlines() if was else []
         except RuntimeError:
             new = []
         common.log("OK'd %s tools/ on main by itself (AUTO_OK): %s" % (HOLD[w], '; '.join(new) or 'its first or flags-only change'))
-    return config.tools_held()
+    return tools_hold.tools_held()
 
 
 GUIDE = {}   # origin/main commit -> HOW-TO-MATCH.md at it

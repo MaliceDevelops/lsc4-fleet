@@ -2,6 +2,7 @@
 filters for this fleet), and the batch a claim becomes."""
 import csv, glob, json, os, re, subprocess, time
 from lsc4fleet import config, harness
+from lsc4fleet import runner, tools_hold
 from lsc4fleet import overnight as night
 from lsc4fleet import common, holds, night_routes, rolling_claims
 
@@ -156,8 +157,8 @@ def claim_rows(ag):
             ag.wait_until = time.time() + 60
             return common.doing(ag, "waiting: %s tools/ changed since you OK'd it. OK it on this PC's settings page; until then the fleet "
                              "claims and compiles nothing" % ' and '.join(holds.HOLD[w] for w in h))
-        with config.rust_stage() as (root, env, revs):   # the OK'd commit's tools/, never the clone's checkout
-            row_pin = config.pin_rows(revs)
+        with tools_hold.rust_stage() as (root, env, revs):   # the OK'd commit's tools/, never the clone's checkout
+            row_pin = tools_hold.pin_rows(revs)
             wish = common.T + '/%s-first.txt' % ag.name   # rows the user wants in the next claim, first; one claim, then it is removed
             first = open(wish, encoding='utf-8').read().split() if os.path.exists(wish) else []
             src, capped = picker_source(open(root + '/tools/nextbatch.py', encoding='utf-8').read(), retry_rank(glob.glob(common.T + '/fleet-state-*.json'), full_tries(ag)),
@@ -169,7 +170,7 @@ def claim_rows(ag):
                 if not policy['tiers'] or policy['mode']!='run' or not policy['muse']:
                     return
                 src=guard_picker(src,held_here)
-                src=tier_picker(src, policy, config.compile_env()['GTA4_IMAGE'], night.database(), common.STOP)
+                src=tier_picker(src, policy, runner.compile_env()['GTA4_IMAGE'], night.database(), common.STOP)
             tool = 'tools/.nextbatch-fleet.py'
             open(root + '/' + tool, 'x', encoding='utf-8', newline='\n').write(src)
             if not capped:
@@ -241,7 +242,7 @@ def adopt(ag, issue, first, row_pin=None):
 
 def new_batch(ag, issue, addrs, url, row_pin=None):
     # the batch's pinned function index (the claim's), else the Rust clone's
-    with config.batch_index(row_pin) if row_pin else open(common.RN + '/rust/docs/function-index/functions.csv', encoding='utf-8', newline='') as index:
+    with tools_hold.batch_index(row_pin) if row_pin else open(common.RN + '/rust/docs/function-index/functions.csv', encoding='utf-8', newline='') as index:
         fn = {r['address'].upper(): int(r['size'] or 0) for r in csv.DictReader(index)}
     for a in addrs:
         if not fn.get(a):

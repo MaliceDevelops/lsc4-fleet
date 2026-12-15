@@ -3,6 +3,7 @@ guards them, the log, the state file, and running git and gh. It imports no othe
 import it."""
 import collections, contextlib, hashlib, json, os, subprocess, tempfile, threading, time
 from lsc4fleet import config, harness, provider
+from lsc4fleet import pinning
 from lsc4fleet import overnight as night
 
 
@@ -26,7 +27,7 @@ def log(*a):
 
 
 def sh(cmd, cwd=None, inp=None, env=None, ok=(0,)):
-    r = subprocess.run(config.argv(cmd), cwd=cwd, input=inp, capture_output=True, env=env, timeout=600)   # a stalled git or gh raises
+    r = subprocess.run(pinning.argv(cmd), cwd=cwd, input=inp, capture_output=True, env=env, timeout=600)   # a stalled git or gh raises
     out = r.stdout.decode('utf-8', 'replace')
     if r.returncode not in ok:
         raise RuntimeError('%s failed: %s' % (' '.join(cmd[:5]), (r.stderr.decode('utf-8', 'replace') or out)[-500:]))
