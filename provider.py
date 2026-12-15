@@ -254,7 +254,7 @@ class Pace:
         m.since, m.peak, m.events, m.saved = now, m.active, [], float('-inf')
 
     def save(m, every=5):
-        """For the Workers page and the next start."""
+        """For the Agents page's live view and the next start."""
         with m.cv:
             if m.clock() - m.saved < every:
                 return

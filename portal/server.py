@@ -21,7 +21,6 @@ import workers  # noqa: E402
 HOME = os.path.expanduser('~').replace('\\', '/')
 TOOLS = config.STATE   # every worker's harness logs and the fleet's state files
 REPOS = {'cpp': config.load()['cpp_repo'], 'rust': config.load()['rust_repo']}
-FEED = 'https://api.github.com/repos/PVCPC-ORG/lsc4-lb-5280d8db0d/contents/feed.json?ref=live'
 # One Codex home per ChatGPT account. The desktop app and the CLI share ~/.codex; a second account signs in with
 CODEX_HOMES = {'Codex': HOME + '/.codex'}
 CLAUDE_HOMES = {'Claude': (HOME + '/.claude', HOME + '/.claude.json')}
@@ -29,8 +28,6 @@ CLAUDE_HOMES = {'Claude': (HOME + '/.claude', HOME + '/.claude.json')}
 CLAUDE_PROJECT = '/projects/' + re.sub(r'[^A-Za-z0-9]', '-', config.HERE)
 MUSE_FREE_UNTIL = datetime(2026, 12, 16, 7, 59, tzinfo=timezone.utc).timestamp()  # muse-ember-1.1 free until 2026-12-15 23:59 PT
 MUSE_PRICE = (0.07, 0.35)  # $ per 1M tokens in / out after that (dev.meta.ai pricing, muse-ember-1.1)
-GROUPS = ['Proven', 'Flat, proof owed', 'Tested, not proven', 'Written, no test yet', 'Mentioned, not written',
-          'Still to decompile']  # feed.json charts.days columns 1-6 (counts) and 7-12 (bytes), as the live page names them
 LIVE = 120  # seconds: an agent whose log moved this recently is working
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
@@ -45,12 +42,6 @@ def run(cmd, timeout=60, env=None):
         raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1][:300] if (r.stderr or r.stdout).strip()
                            else 'exit %d' % r.returncode)
     return r.stdout
-
-
-def get_json(url, headers=None):
-    req = urllib.request.Request(url, headers={'User-Agent': 'lsc4-portal', **(headers or {})})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
 
 
 def jsonl(lines):
@@ -85,48 +76,6 @@ class Follow:
 
 def midnight():
     return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-
-
-# ---- the live page's numbers -----------------------------------------------------------------------------------
-
-def parse_feed(f, ME=None):
-    """Team and personal numbers from feed.json, read the way the live page reads them."""
-    ME = ME or config.me()
-    ch = f.get('charts') or {}
-    days = ch.get('days') or []
-    if not days:
-        return None
-    d = days[-1]
-    g, b = d[1:7], d[7:13]
-    n, B = sum(g) or 1, sum(b) or 1
-    pct = lambda x, t: round(100.0 * x / t, 2) if t else 0
-    cpp_n, cpp_b = (d[13], d[14]) if len(d) > 14 else (0, 0)
-    team = {'day': d[0], 'functions': sum(g), 'bytes': sum(b),
-            'groups': [[GROUPS[i], g[i], b[i]] for i in range(len(g))],
-            'rust': [sum(g[:4]), pct(sum(g[:4]), n), pct(sum(b[:4]), B)],
-            'proven': [g[0], pct(g[0], n), pct(b[0], B)],
-            'cpp': [cpp_n, pct(cpp_n, n), pct(cpp_b, B), cpp_b]}
-    lb = ((ch.get('lb') or [[None, {}]])[-1][1]) or {}
-    cpp = ((ch.get('cpp') or [[None, {}]])[-1][1]) or {}
-    rust = [0, 0]
-    for who, v in lb.items():  # the leaderboard may spell a name two ways
-        if who.lower() == ME.lower():
-            rust = [rust[0] + v[0], rust[1] + v[1]]
-    mine = cpp.get(ME, 0)
-    me = {'rust_bytes': rust[0], 'proven_bytes': rust[1], 'cpp_fns': mine, 'cpp_share': pct(mine, cpp_n),
-          'cpp_rank': 1 + sum(v > mine for v in cpp.values()) if mine else None, 'cpp_people': len(cpp),
-          'prs14': (ch.get('pp') or {}).get(ME, [])}
-    events = f.get('events') or []
-    gates = {}
-    for e in reversed(events):  # newest first in the feed, so the newest gate line per PR wins
-        if e.get('k') == 'gate':
-            gates[str(e.get('n'))] = [e.get('t'), e.get('x')]
-    return {'generated_at': f.get('generated_at'), 'sum': f.get('sum'), 'team': team, 'me': me,
-            'mine': [e for e in events if e.get('who', '').lower() == ME.lower()][:40], 'gates': gates}
-
-
-def feed():
-    return parse_feed(get_json(FEED, {'Accept': 'application/vnd.github.raw+json'}))
 
 
 def my_cpp_code():
@@ -535,6 +484,54 @@ def fleet_timeline(path=None, setup=None):
                     'ended': max((t for t, w in ts if w == 'done'), default=None) if b['final'] else None, 'batch': b['num'], 'issue': b.get('issue'), 'pr': b.get('pr'), 'final': b['final'],
                     'cells': cells, 'tips': tips, 'activity': act[0] if act else None, 'bytes': sum(r[2] for r in b['rows']),
                     'exact_bytes': sum(r[2] for r in b['rows'] if res.get(r[1], {}).get('exact'))})
+    return out
+
+
+def score_ratio(score):
+    """'8/10' (equal words / target words) -> 0.8; None for '-', '' or anything else."""
+    eq, _, total = str(score or '').partition('/')
+    return int(eq) / int(total) if eq.isdigit() and total.isdigit() and int(total) else None
+
+
+def batch_history(path=None, keep=10, near=10):
+    """The Agents page's two history cards, per agent: `done`, its last `keep` settled batches (newest first) with their
+    PR and numbers, and `near`, the current batch's misses that got closer than any earlier try of the same row
+    (closest first, at most `near`). Reads the state file once; the collector runs it once a minute."""
+    try:
+        whole = fleet_state(path)
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for agent, batches in whole.items():
+        if agent.startswith('_') or not batches:
+            continue
+        done = []
+        for b in [b for b in batches if b.get('settled')][-keep:][::-1]:
+            res = b['results']
+            done.append(dict(num=b['num'], pr=b.get('pr'), rows=len(b['rows']),
+                             exact=sum(1 for r in res.values() if r.get('exact')),
+                             bytes=sum(r[2] for r in b['rows']),
+                             exact_bytes=sum(r[2] for r in b['rows'] if res.get(r[1], {}).get('exact')),
+                             released=len(b.get('released') or []), started=b.get('started')))
+        current = next((b for b in reversed(batches) if not b.get('settled')), None)
+        misses = []
+        if current:
+            before = {}   # each row's best score from the batches before this one
+            for b in batches:
+                if b is current:
+                    break
+                for a, r in b['results'].items():
+                    ratio = score_ratio(r.get('score'))
+                    if ratio is not None and (a not in before or ratio > score_ratio(before[a])):
+                        before[a] = r['score']
+            size = {r[1]: r[2] for r in current['rows']}
+            for a, r in current['results'].items():
+                now, was = score_ratio(r.get('score')), score_ratio(before.get(a))
+                if r.get('exact') or not now or (was is not None and now <= was):
+                    continue   # a match, no score yet, or no closer than an earlier try
+                misses.append(dict(addr=a, bytes=size.get(a, 0), score=r['score'], before=before.get(a)))
+            misses.sort(key=lambda m: (-score_ratio(m['score']), m['addr']))
+        out[agent] = dict(repo=REPOS['cpp'], done=done, near=misses[:near])
     return out
 
 
@@ -1144,6 +1141,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not self.local():
             return self.send_error(403)  # only this PC's own browser, never a page that rebinds a name to us
         path = self.path.split('?')[0]
+        if path in ('/', '/index.html', '/workers.html'):   # the Agents page is home; old bookmarks of the removed pages land there
+            self.send_response(302)
+            self.send_header('Location', '/agents.html')   # (a browser keeps the #pass of the old address across the redirect)
+            self.send_header('Content-Length', '0')
+            return self.end_headers()
         if path == '/api/hello':   # proves to start.cmd that this is the app's own portal, with no pass sent (config.ours)
             n = self.path.partition('?n=')[2]
             return self.send_json({'proof': config.hello(TOKEN[0], n)} if TOKEN[0] and re.fullmatch(r'[0-9a-f]{32}', n) else {'error': 'no'}, 200 if TOKEN[0] else 403)
@@ -1356,16 +1358,6 @@ def selftest():
         assert my_cpp_code() == {'fns': 2, 'bytes': 16, 'unsized': 1}, my_cpp_code()
     finally:
         config.WT, config.RN, config.me = kw, kr, km
-    f = {'generated_at': 'x', 'charts': {'days': [['2026-12-11', 10, 0, 0, 10, 0, 80, 100, 0, 0, 100, 0, 800, 20, 300]],
-                                         'lb': [['d', {'Tester': [5, 1], 'tester': [2, 0]}]],
-                                         'cpp': [['d', {'Tester': 6, 'a': 9, 'b': 2}]]},
-         'events': [{'k': 'gate', 'n': 7, 't': 2, 'x': 'new'}, {'k': 'gate', 'n': 7, 't': 1, 'x': 'old'},
-                    {'k': 'pr', 'who': 'Tester', 'n': 7}]}
-    v = parse_feed(f, 'Tester')
-    assert v['team']['functions'] == 100 and v['team']['rust'] == [20, 20.0, 20.0] and v['team']['proven'] == [10, 10.0, 10.0]
-    assert v['team']['cpp'][:3] == [20, 20.0, 30.0] and v['me']['rust_bytes'] == 7 and v['me']['cpp_rank'] == 2
-    assert v['gates']['7'][1] == 'new' and len(v['mine']) == 1
-    assert parse_feed({}, 'x') is None and parse_feed({'charts': {'days': [['d', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]}}, 'x')
     assert pr_issues('105, 68: match rows', '') == [68, 105] and pr_issues('x', 'Closes #2780\nfixes SuperSloppers/a#9') == [9, 2780]
     assert pr_issues('no issue here', None) == []
     seen = {}
@@ -1859,7 +1851,7 @@ def main():
     TOKEN[0] = config.new_token(args.port)   # never printed: fleet.py --open reads it from there
     if args.test_alert is not None:
         threading.Timer(args.test_alert, alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
-    for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('feed', 60, feed), ('prs', 60, prs), ('usage', 60, usage),
+    for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('batches', 60, batch_history), ('prs', 60, prs), ('usage', 60, usage),
                            ('mycpp', 300, my_cpp_code), ('near', 600, near_misses),
                            ('sizes', 300, sizes), ('report', 3, report.tick)):
         every(name, secs, fn)

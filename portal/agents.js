@@ -264,7 +264,8 @@ function renderJobs(){
     const score=fraction<0?'—':'<span class="score">'+esc(r.score)+'</span><span class="track"><i style="width:'+Math.min(fraction*100,100)+'%"></i></span>';
     return '<tr><td><button data-row="'+esc(id(r))+'">'+esc(r.addr)+'</button><small>'+(r.tier?'T'+r.tier+' · ':'')+fmt(r.size)+' B · #'+fmt(r.batch)+'</small></td>'+
       '<td>'+esc(cap(r.model))+'</td><td>'+clockCell(r)+'</td><td title="Equal words / target words">'+score+'</td>'+
-      '<td>'+fmt(r.runs)+'<small>'+fmt(r.turns)+' turns</small></td><td><span class="status s'+esc(r.status)+'">'+esc(r.status==='Released'?'Returned':r.status)+'</span></td></tr>';
+      '<td>'+fmt(r.runs)+'<small>'+fmt(r.turns)+' turns'+(window.agentsNow?.rowTokens(r)?' · '+window.agentsNow.rowTokens(r):'')+'</small></td>'+
+      '<td>'+(r.status==='Active'&&window.agentsNow?.status(r)||'<span class="status s'+esc(r.status)+'">'+esc(r.status==='Released'?'Returned':r.status)+'</span>')+'</td></tr>';
   }).join('');
   if($('jobs').innerHTML!==html){
     $('jobs').innerHTML=html;
@@ -281,6 +282,7 @@ function details(){
     attempts.map(([, ,m,t,n,x])=>'<h4>'+esc(cap(m))+' · '+t+' replies · '+n+' builds</h4><pre>'+esc((x.ledger||[]).join('\n')||'Awaiting feedback')+'</pre>'+
       (x.diff?.length?'<p>Candidate | Target</p><pre>'+esc(x.diff.join('\n'))+'</pre>':'')).join('')+
     (!attempts.length&&r.diff.length?'<pre>'+esc(r.diff.join('\n'))+'</pre>':'')+
+    (window.agentsNow?.details(r)||[]).map(line=>'<p>'+esc(line)+'</p>').join('')+
     '<div id="saved"></div>';
   drawSaved();
 }
@@ -303,7 +305,7 @@ function render(){
   showTiers(data.policy);
   if(!$('jobs'))return;
   const d=data, p=d.policy, live=d.delayed||(d.heartbeat&&d.now-d.heartbeat<25);
-  const never=!d.heartbeat;   // no agent has run in Overnight mode on this PC: nothing writes the heartbeat (as on the Portal page)
+  const never=!d.heartbeat;   // no agent has run in Overnight mode on this PC: nothing writes the heartbeat
   const rustOnly=d.hold?.length===1&&d.hold[0]==='rust';
   const order=['Active','Handoff','Queued','Exact','Miss','Excluded','Released'];
   rows=(d.rows||[]).sort((a,b)=>order.indexOf(a.status)-order.indexOf(b.status)||b.batch-a.batch);
@@ -458,7 +460,7 @@ function renderStanding(S){
   }).join('');
 }
 async function pollStanding(){
-  if(!frozen&&!document.hidden)try{renderStanding(await api(null,'/api/state'));}catch(e){}
+  if(!frozen&&!document.hidden)try{const S=await api(null,'/api/state');renderStanding(S);window.agentsHistory?.(S);}catch(e){}
   setTimeout(pollStanding,60000);
 }
 pollStanding();

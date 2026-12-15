@@ -328,7 +328,7 @@ CALLER = threading.local()   # .addr: the row this thread works on, for log_call
 
 
 def log_call(worker, what, **more):
-    """One line in state/<worker>/harness/calls.jsonl for the portal's Workers page. what: ask (a model call goes out),
+    """One line in state/<worker>/harness/calls.jsonl for the Agents page's live view (/api/workers). what: ask (a model call goes out),
     reply, failed (it is tried again, or the row is given up), hold (waiting for the spending limit), line (waiting for a
     call of the same key to end, provider.Pace)."""
     if getattr(CALLER, 'addr', None):

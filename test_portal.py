@@ -1,0 +1,87 @@
+"""The portal's Agents page data and its page routes.   python -I test_portal.py"""
+import http.client, http.server, json, os, sys, tempfile, threading, unittest
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'portal'))
+import server
+
+
+def result(addr, score, exact=False):
+    return dict(addr=addr, score=score, exact=exact)
+
+
+def batch(num, rows, results, settled=True, pr=None, released=(), started=None):
+    """A fleet batch as fleet.py saves it: rows are [n, address, bytes, symbol]."""
+    return dict(num=num, rows=[['-', a, n, ''] for a, n in rows], results={r['addr']: r for r in results},
+                settled=settled, final=settled, pr=pr, released=list(released), started=started, running={}, queue=[])
+
+
+class BatchHistory(unittest.TestCase):
+    def history(self, batches):
+        with tempfile.TemporaryDirectory() as d:
+            path = d + '/fleet-state-muse.json'
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump({'muse': batches}, f)
+            return server.batch_history(path)
+
+    def test_completed_batches_newest_first_with_their_pr_and_stats(self):
+        got = self.history([
+            batch(1, [('82000010', 40), ('82000020', 60)], [result('82000010', '10/10', True), result('82000020', '3/9')],
+                  pr=11, released=['82000020'], started=100.0),
+            batch(2, [('82000030', 8)], [result('82000030', '2/2', True)], pr=12, started=200.0),
+            batch(3, [('82000040', 16)], [], settled=False),
+        ])['muse']['done']
+        self.assertEqual([b['num'] for b in got], [2, 1])
+        self.assertEqual(got[1], dict(num=1, pr=11, rows=2, exact=1, bytes=100, exact_bytes=40, released=1, started=100.0))
+
+    def test_closest_misses_are_this_batchs_misses_that_beat_their_earlier_best(self):
+        got = self.history([
+            batch(1, [('82000010', 40), ('82000020', 40)], [result('82000010', '5/10'), result('82000020', '9/10')]),
+            batch(2, [('82000010', 40), ('82000020', 40), ('82000030', 20), ('82000040', 8), ('82000050', 8)],
+                  [result('82000010', '8/10'),         # up from 5/10: shown, with what it was
+                   result('82000020', '7/10'),         # below its 9/10 from batch 1: no progress, left out
+                   result('82000030', '6/12'),         # first try: shown, nothing before
+                   result('82000040', '4/4', True),    # exact: not a miss
+                   result('82000050', '-')],           # no score: left out
+                  settled=False),
+        ])['muse']['near']
+        self.assertEqual(got, [dict(addr='82000010', bytes=40, score='8/10', before='5/10'),
+                               dict(addr='82000030', bytes=20, score='6/12', before=None)])
+
+    def test_no_batch_running_means_no_closest_misses(self):
+        got = self.history([batch(1, [('82000010', 40)], [result('82000010', '5/10')], pr=3)])['muse']
+        self.assertEqual(got['near'], [])
+        self.assertEqual(len(got['done']), 1)
+
+    def test_a_missing_state_file_is_no_history(self):
+        self.assertEqual(server.batch_history(tempfile.gettempdir() + '/no-such-fleet-state-*.json'), {})
+
+
+class Pages(unittest.TestCase):
+    """The Agents page is the portal's home; the old Overview and Workers addresses lead there."""
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def get(self, path):
+        c = http.client.HTTPConnection('127.0.0.1', self.srv.server_port, timeout=10)
+        c.request('GET', path, headers={'Host': '127.0.0.1:%d' % self.srv.server_port})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status, r.getheader('Location')
+
+    def test_old_pages_and_the_root_lead_to_the_agents_page(self):
+        for path in ('/', '/index.html', '/workers.html', '/index.html?x=1'):
+            self.assertEqual(self.get(path), (302, '/agents.html'), path)
+
+    def test_the_agents_page_itself_is_served(self):
+        self.assertEqual(self.get('/agents.html')[0], 200)
+
+
+if __name__ == '__main__':
+    unittest.main()

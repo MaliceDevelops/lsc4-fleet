@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agents · LSC4 Fleet</title><link rel="stylesheet" href="agents.css">
 </head><body>
-<header><nav><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 6h22L17 16h10L17 26H5l10-10H5Z" fill="currentColor"/></svg>LSC4 <span>Fleet</span></a><a href="index.html">Overview</a><a href="workers.html">Workers</a><a aria-current="page" href="agents.html">Agents</a><a href="settings.html">Settings</a><span id="signal">Connecting…</span></nav></header>
+<header><nav><a class="brand" href="agents.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 6h22L17 16h10L17 26H5l10-10H5Z" fill="currentColor"/></svg>LSC4 <span>Fleet</span></a><a aria-current="page" href="agents.html">Agents</a><a href="settings.html">Settings</a><span id="signal">Connecting…</span></nav></header>
 <main>
 <div class="hero">
   <div><h1>Agents <span id="mode"></span></h1><div id="headline"></div></div>
@@ -30,7 +30,7 @@
       <div class="stTiles" id="stTiles"></div>
       <div class="sizeHead"><h3>By function size</h3><div class="sizeLegend" id="sizeLegend"></div></div>
       <div id="sizeRows"></div>
-      <div class="foot">Muse's rate counts its latest try on each row. The same numbers as a table: <a class="link" href="index.html#sizes-sec">Overview</a></div>
+      <div class="foot">Muse's rate counts its latest try on each row.</div>
     </section>
     <section class="jobs" id="functions">
       <div class="queueTitle"><h2>Functions</h2><span id="shown"></span>
@@ -53,10 +53,22 @@
 <thead><tr><th>Function</th><th>Agent</th><th>Work time</th><th title="Equal instruction words / total instruction words">Best match</th><th>Builds</th><th>Status</th></tr></thead>
 <tbody id="jobs"></tbody></table><p id="empty" hidden>No functions in this view.</p></div>
     </section>
+    <section class="history" id="history" aria-labelledby="historyTitle" hidden>
+      <h2 id="historyTitle">Completed batches <small>newest first</small></h2>
+      <ol class="hist" id="historyList"></ol>
+    </section>
     <section class="summary"><h2>Last 12 hours</h2><div id="recap"></div></section>
   </div>
   <aside>
     <section class="solvers"><h2>Agent activity <small id="slotCount"></small></h2><div id="models"></div><div class="foot" id="routing"></div></section>
+    <section class="now" id="now" aria-labelledby="nowTitle" hidden>
+      <h2 id="nowTitle">Models now <small id="nowMachine"></small></h2>
+      <div class="nowKpis" id="nowKpis"></div><div id="nowAgents"></div><div class="foot" id="nowFoot"></div>
+    </section>
+    <section class="nearCard" id="near" aria-labelledby="nearTitle" hidden>
+      <h2 id="nearTitle">Closest misses <small>this batch, closer than before</small></h2>
+      <ol class="nearList" id="nearList"></ol>
+    </section>
     <section class="quota"><h2>Claude usage <small id="plan"></small></h2><div id="bars"></div><div class="foot" id="quotaFoot"></div></section>
     <section class="log"><h2>Recent activity <small>Local time</small></h2><ol id="events"></ol></section>
   </aside>
@@ -64,4 +76,6 @@
 <footer>LSC4 Fleet · Local session <span>Closing this page keeps workers running.</span></footer>
 </main>
 <dialog><div class="drawer"><button id="close" aria-label="Close details">Close ×</button><div id="detail"></div></div></dialog>
-<script src="agents.js"></script></body></html>
+<script src="agents.js"></script>
+<script src="agents-now.js"></script>
+<script src="agents-history.js"></script></body></html>

@@ -387,7 +387,7 @@ void f(int* p) {
         self.assertEqual([x['reasoning_effort'] for x in got if isinstance(x, dict)], ['max', 'high'])
         self.assertTrue(got[-1]['stream'] and got[-1]['max_tokens'] == 9)
         self.assertEqual(usage, [7, 2])
-        self.assertEqual([c['what'] for c in calls], ['ask', 'failed', 'ask', 'reply'])   # what the Workers page shows
+        self.assertEqual([c['what'] for c in calls], ['ask', 'failed', 'ask', 'reply'])   # what the Agents page's live view shows
         self.assertEqual((calls[1]['code'], calls[3]['tok'], calls[0]['addr']), (400, [7, 2], '82000000'))
         self.assertIn('unknown effort', calls[1]['why'])
         self.assertNotRegex(json.dumps(calls), 'abcdefghijklmnop|a-saved-key')

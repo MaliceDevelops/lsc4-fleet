@@ -15,7 +15,7 @@ settings page shows except keys and paths: each agent's fields and its key names
 your GitHub account, the repos, port and PR limit, the Setup check and agents' Test and Dry-run logs, which agents run,
 whether state/fleet.stop is there, and the XDK folder and game image only as found or not found. Your other Codex and
 Claude sessions stay on this PC's own page. Local file paths are blanked everywhere and it all goes through config.scrub.
-And the Workers page (/api/workers) as numbers and states: each row of the agents' current batches, how each agent's
+And the Agents page's live view (/api/workers) as numbers and states: each row of the agents' current batches, how each agent's
 model answers, the last hour's spending and this PC's CPU and free memory; never a failed call's message (only its
 code). Past MAX, its rows go first, the ones least worth seeing first (workers_part).
 
@@ -56,7 +56,7 @@ def clean(v):
     return PATH.sub('[path]', v) if isinstance(v, str) else v
 
 
-# The Workers page's rows as short lists in this order (the board reads the order from 'cols'). Never 'why': a failed
+# /api/workers's rows as short lists in this order (the board reads the order from 'cols'). Never 'why': a failed
 # call's message stays on this PC. A row's batch and issue are its agent's.
 W_COLS = ('addr', 'bytes', 'agent', 'worker', 'state', 'phase', 'since', 'start', 'last', 'best', 'compiles', 'replies', 'failed', 'tok',
           'secs', 'restarts', 'listings', 'local', 'empty')
@@ -88,7 +88,7 @@ def workers_part(v):
 
 
 def read_workers():
-    """This portal's Workers page data; None when it can't say (the board then says so)."""
+    """This portal's /api/workers data; None when it can't say (the board then says so)."""
     try:
         return portal('/api/workers')
     except (RuntimeError, OSError, ValueError):

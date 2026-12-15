@@ -322,7 +322,7 @@ def talk(w, wt, picked, guide, matched, won):
             if not open_ or stall >= STALL or time.time() - t0 > TALK:
                 break
             F.helper_note(w, 'reply %d of %d on %s' % (turn, i['turns'], ' '.join(x.a for x in open_)))
-            h.CALLER.addr = open_[0].a   # (log_call: the portal's Workers page)
+            h.CALLER.addr = open_[0].a   # (log_call: the Agents page's live view)
             try:
                 reply = ask(w, msgs, usage)
             except Exception as e:

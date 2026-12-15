@@ -7,7 +7,8 @@ const CONNECT = { direct: 'API key, direct', litellm: 'API key or cloud login, t
 let V = null;   // the last /api/settings answer
 let dirty = false;
 
-// the portal's wallpaper, the same one it shows (app.js keeps the choice in localStorage); resolves once it has loaded
+// the portal's wallpaper (the choice made on the removed Overview page stays in localStorage, else the first);
+// resolves once it has loaded
 const wallReady = fetch('walls/walls.json').then(r => r.ok ? r.json() : []).then(w => new Promise(done => {
   if (!w.length) return done();
   const url = `walls/${encodeURI(w[(+(localStorage.getItem('portal-wall') || 0)) % w.length])}`, img = new Image();

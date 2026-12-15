@@ -77,6 +77,11 @@ Import cycles: `config ↔ harness`, `config ↔ sandbox`, `harness ↔ search`,
 | **Settings** `settings.html` | `settings.js` (416) **and `agents.js`** | `/api/settings`, `/api/key`, `/api/job`, `/api/fleet`, `/api/acl-ok`, `/api/hide`, `/api/tools-ok`, `/api/map-pc`, `/api/map-wait` | setup check, fleet, you and your files, agents |
 | **Workers** `workers.html` | `workers.js` (147), `portal/workers.py` | `/api/workers` | every row of each agent's current batch, live |
 
+**Phase 1 (12-15) removed the Overview and Workers pages.** `/`, `/index.html` and `/workers.html` now redirect to
+`/agents.html`. The Agents page gained three cards: *Models now* (what each worker is doing, from `/api/workers`),
+*Closest misses* (this batch's misses that got closer than any earlier try) and *Completed batches* (the last 10, with
+PR link and numbers). `/api/workers` and `portal/workers.py` stay: the Agents page and the map board read them.
+
 All 20 server routes are used by some page or by `report.py`. The background wallpapers (`portal/walls/`, 3.5 MB of
 JPGs) are used by Overview, Settings and Workers.
 
@@ -175,6 +180,12 @@ Things that are dead or will be:
 9. **Cryptic globals**: `T` (state folder), `RN` (Rust clone), `WT` (C++ worktree), `S` (portal state), `night`
    (alias for `overnight`), `h`/`hf` (module aliases).
 10. **`--status` says "0 running" while rows run**, because the state file saves only when a row ends.
+11. **The portal re-reads the whole state file every 3 seconds.** The `fleet` collector (`fleet_timeline`) runs
+    `fleet_state()`, a `json.load` of the 74 MB file, every 3 s, for the map board's batch strip. Phase 5's state
+    store fixes this; until then, a slower collector (30 s) would cut the load.
+12. **The portal serves its own folder as plain files.** `Handler` is a `SimpleHTTPRequestHandler`, so every file
+    in `portal/` (including `server.py`) and folder listings such as `/walls/` load without the pass. Nothing secret
+    lives there today; keys, settings and state are outside `portal/`. Keep it that way, or serve a fixed file list.
 
 ## 4. What breaks if we just start moving files
 
@@ -280,14 +291,25 @@ and is restarted onto new code only after its tests pass.
 - Unused functions *inside* the JS files and inside long Python functions.
 - Behaviour on macOS (`start.command`): not run here.
 - The team's `tools/nextbatch.py` in the Rust repo, which the picker patch depends on.
+- `test_near.Near.test_shared_and_read_back` failed once in a full run (12-15: `git write-tree` in its temp repo named
+  an object it doesn't have, `examples/EXAMPLE_WORKFLOW.md`) and passed in the next full run and twice alone. Cause not found.
 
-## 9. Decisions needed
+## 9. Decisions
 
-1. Overview: which of its cards (PR list with held comments, merge alerts, team feed, usage and limits, closest
-   misses, batch timeline) move to the Agents page, if any?
-2. Workers page: keep, fold into Agents, or drop the page?
-3. Batch sizing: which one of `rolling`, overnight refill and `ramp` stays?
-4. Subscription CLIs (Codex, OpenCode, Antigravity) and the unused presets: does anyone on the team use them?
-5. Timing: land or close #23, #24, #25, #28, #29, #30 first, then freeze `fleet.py`, `config.py` and
+Decided (12-15):
+
+1. **Overview cards:** none move as they were. The Agents page gets *Closest misses* (current batch, only rows that
+   got closer than before) and *Completed batches* (PR link and numbers). Alerts stay for PRs (merged, closed,
+   held); the "row given up" and miss alerts went with the Overview.
+2. **Workers page:** dropped. Its live "now" view and per-model numbers moved into the Agents page.
+6. **Package name:** `lsc4fleet/`.
+
+Still open:
+
+3. **Batch sizing:** which one of `rolling`, overnight refill and `ramp` stays? (Explained to the user 12-15; waiting
+   for a pick.)
+4. **Presets:** the team uses the Claude, Codex, OpenCode and Antigravity CLIs and the DeepSeek, Gemini and Muse
+   presets, and OpenRouter as Muse's helper. Remove Groq, xAI and Mistral (and the OpenAI API preset?) once
+   confirmed.
+5. **Timing:** land or close #23, #24, #25, #28, #29, #30 first, then freeze `fleet.py`, `config.py` and
    `portal/server.py` while phase 3 runs?
-6. Package name: `lsc4fleet/` as proposed, or something else?

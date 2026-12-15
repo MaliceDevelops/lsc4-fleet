@@ -1,4 +1,4 @@
-"""The Workers page (workers.html): every row of each agent's current batch, live, with what its worker is doing now,
+"""/api/workers, the Agents page's live view (agents-now.js): every row of each agent's current batch, live, with what its worker is doing now,
 its compiles, replies, failed calls and tokens, and how each agent's provider is answering.
 
 It only reads what the fleet writes: state/fleet-state-*.json (which rows, who has them), each worker's harness/
