@@ -19,10 +19,19 @@ Use it when the model's replies take much longer than a compile does: a slow or 
 | When it is stuck | a second conversation | starts over after 4 known listings in a row or a third of the budget without progress, by turns from scratch and from the best source |
 | It ends early | never | after 6 replies in a row without a new listing |
 | The guide | all of it, once | the same, and its lines closest to what still differs |
-| After a miss by 1-6 instructions | nothing | up to 40 compiles that add compiler barriers between statements, without the model |
+| After a miss by 1-6 instructions | nothing | with `local_tries`, up to that many compiles that add compiler barriers between statements, without the model (off by default) |
 
 Everything else is shared: the packet, the rules, saved sources, scores, events, results and commits. `match.py` alone
-decides what is EXACT.
+decides what is EXACT. Both loops also:
+
+- skip a row whose code is the inside of another function, without a model call: its first words read a register only the
+  function around it sets (r14-r31), or pop a stack frame they never pushed. A row the function index has no size for gets
+  64 bytes of words, and most such rows were these (70 of 99 in batches 1-38, none matched). The release says why; such a
+  body is matched as its whole function, with the symbol `Sub_<function>+0x<offset>`;
+- take a decorated name as the symbol, for a function cl makes itself: a vcall thunk `??_9C`, a scalar deleting destructor
+  `??_GC`;
+- show a VMX128 word, which `match.py` prints as `.long`, as its instruction (`lvx128 v0, r0, r11`), read by the batch's
+  pinned `vmx128dis.py`, and name an instruction that is in both listings in another place as moved.
 
 A variant is a text edit of the reply's own file. One that doesn't apply, or that brings in something the rules ban, is
 reported back and not compiled.
@@ -35,7 +44,13 @@ reported back and not compiled.
 |---|---|---|
 | `loop` | empty | `search` switches it on |
 | `runs` | by size | the compile budget per row, and as many replies. A row still ends early after a fifteenth of it (at least 6) in replies in a row without a new listing |
-| `early_stop` | empty | **Stop early after**: a row below 80% stops after this many compiles in a row without a better score, and any row after 5 hours. A closer row keeps its whole budget: its next gain is often the match |
-| `local_tries` | 40 | the barrier compiles after a near miss; 0 turns them off |
+| `early_stop` | empty | **Stop early after**: a row below 80% stops after this many compiles in a row without a better score, or after 100 compiles in all (this many, if more), and any row after 5 hours. A closer row keeps its whole budget: its next gain is often the match |
+| `local_tries` | 0 | the barrier compiles after a near miss; 0 turns them off |
 
 The PR states the budget that was used, counts every compile as a run, and names the rows a barrier settled.
+
+Why 100 in all: in batches 15-38 (2,409 rows at 200 compiles), a row still below 80% lined up after 100 compiles matched 8
+times in the end, while such rows took 15% of all compiles. Scores rise a word at a time, so the streak alone seldom ended
+them. Why barriers are off: in those batches they ran 6,823 compiles on 203 rows and settled none. Swapping the two sides of
+a sum or product instead is no help either: cl orders those operands itself (each of 31 such swaps of saved near misses
+compiled to the listing it came from, and none of 456 settled a row).

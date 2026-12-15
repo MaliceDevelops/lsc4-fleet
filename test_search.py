@@ -51,7 +51,8 @@ def reply(src, *variants, why='first'):
 
 
 class Tests(unittest.TestCase):
-    def run_row(self, answers, row=('-', '82000004', 64, ''), compiler=build, seed=None, rounds=8, used=0, **info):
+    def run_row(self, answers, row=('-', '82000004', 64, ''), compiler=build, seed=None, rounds=8, used=0,
+                packet='the packet Base budget per pass: 10 compiles.', **info):
         """work() on one row with stub answers: (result, the prompts sent, the events)."""
         sent, n, self.efforts = [], iter(range(10 ** 6)), []
         with tempfile.TemporaryDirectory() as d:
@@ -66,7 +67,7 @@ class Tests(unittest.TestCase):
                 k = next(n)
                 return answers(k) if callable(answers) else answers[min(k, len(answers) - 1)]
             args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=rounds, passes=2, used=used)
-            with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a: 'the packet Base budget per pass: 10 compiles.', ask=ask,
+            with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a: packet, ask=ask,
                                 compile_text=lambda wt, src, addr, sym, flags: compiled(compiler(wt, src, addr, sym, flags), addr), BACKENDS={'w': dict(info, loop='search')}):
                 r = h.work(args, '## Register choice\n- **Wrong li** -> write the li constant (82000000)\n', {}, row)
                 self.assertEqual(Path(d, 'w/harness/%s.exact.json' % row[1]).exists(), r['exact'])
@@ -152,6 +153,26 @@ class Tests(unittest.TestCase):
         with patch.object(search, 'LONGEST', -1):
             r, sent, _ = self.run_row(stuck, local_tries=0, runs=200, early_stop=30)
         self.assertEqual((len(sent), r['early']), (0, True))
+        # GIVEUP: a row not close stops after 100 compiles in all, however recently it rose, counting those from before a restart
+        far = search.Search({})
+        far.add('a', 'f', '/O2', '', compiled(listing(['li r3, 1', 'li r4, 2', 'nop', 'nop', 'blr'], GAME)))
+        far.runs, far.rose = 99, 98
+        self.assertFalse(search.hopeless(far, 80, 0))
+        far.runs = 100
+        self.assertTrue(search.hopeless(far, 80, 0))
+        far.runs = 60
+        self.assertTrue(search.hopeless(far, 80, 0, before=40))
+        self.assertFalse(search.hopeless(far, 0, 0, before=900))   # off unless early_stop is set
+        self.assertFalse(search.hopeless(far, 150, 0, before=40))  # early_stop past GIVEUP is the limit then
+        s.runs, s.rose = 300, 299
+        self.assertFalse(search.hopeless(s, 80, 0, before=900))   # a close one keeps its budget
+        rising = lambda k: reply(code((3, 1)) + '\n// %d' % k)
+        climb, long = iter(range(1, 10 ** 6)), ['li r3, %d' % i for i in range(400)]
+        def slow(wt, src, addr, sym, flags):   # a better score every compile, never close: 1 of 400, 2 of 400, ...
+            m = next(climb)
+            return listing(long[:m] + ['nop'] * (400 - m), long)
+        r, _, _ = self.run_row(rising, compiler=slow, local_tries=0, runs=200, early_stop=80, rounds=500)
+        self.assertEqual((r['runs'], r['early']), (100, True))
 
     def test_tries_from_before_a_restart_count(self):
         never = lambda k: reply(code((3, k % 10), (4, k // 10 % 10), (5, k // 100), (6, 9)))
@@ -217,7 +238,9 @@ class Tests(unittest.TestCase):
         self.assertEqual((seen, r['exact'], r['flags'], r['runs']), (['/O2', '/O1'], True, '/O1', 2))
 
     def test_local_barrier(self):
-        r, _, ev = self.run_row([reply(code((3, 1), (4, 2), (6, 4), (5, 3)))], rounds=2)   # two instructions swapped
+        r, _, _ = self.run_row([reply(code((3, 1), (4, 2), (6, 4), (5, 3)))], rounds=2)   # off unless local_tries is set
+        self.assertEqual((r['exact'], r['local_runs']), (False, 0))
+        r, _, ev = self.run_row([reply(code((3, 1), (4, 2), (6, 4), (5, 3)))], rounds=2, local_tries=40)   # two instructions swapped
         self.assertTrue(r['exact'] and r['local'])
         self.assertEqual(r['runs'], 1 + r['local_runs'])
         self.assertTrue(r['src'].startswith('// 0x82000004: sets four fields\nextern "C" void _ReadWriteBarrier();\n'), r['src'])
@@ -226,6 +249,23 @@ class Tests(unittest.TestCase):
         self.assertFalse(r['exact'])
         r, _, _ = self.run_row([reply(code((3, 1), (4, 2), (5, 3), (6, 9)))], rounds=2, local_tries=2)
         self.assertEqual((r['exact'], r['local_runs'], r['local']), (False, 2, False))
+        self.assertFalse(any('Barrier' in t for t in r['tried']), r['tried'])   # the model's ideas, not ours, for the next person
+
+    def test_cannot_match(self):
+        tail = ("the packet\nThe game's words (address, word, instruction, note):\n"
+                "82000004  38600000  li r3, 0                           \n82000008  382100a0  addi r1, r1, 0xa0                  \n"
+                "8200000C  4bfffff8  b 0x829ff808                       ?\n")
+        r, sent, ev = self.run_row([reply(code((3, 1)))], packet=tail, local_tries=40)
+        self.assertEqual((len(sent), r['runs'], r['exact'], r['local_runs']), (0, 0, False, 0))
+        self.assertIn('pops a stack frame it never pushed', r['skipped'])
+        self.assertEqual([e['what'] for e in ev], ['start', 'done'])
+        odd = ("the packet\nThe game's words (address, word, instruction, note):\n82000004  01010088  .long 0x01010088 \n"
+               "82000008  02010088  .long 0x02010088 \n8200000C  7d6903a6  mtctr r11 \n82000010  4e800420  bctr \n")
+        r, sent, _ = self.run_row([reply(code((3, 1)))], packet=odd)
+        self.assertEqual((len(sent), r['runs']), (0, 0)); self.assertIn('01010088 at 82000004, which is no PowerPC instruction', r['skipped'])
+        whole = tail.replace('82000004  38600000  li r3, 0', '82000004  9421ff60  stwu r1, -0xa0(r1)')
+        r, sent, _ = self.run_row([reply(code((3, 1)))], packet=whole)
+        self.assertNotIn('skipped', r); self.assertGreater(len(sent), 0)
 
     def test_barrier_places(self):
         src = '''// 0x1: x
@@ -250,10 +290,12 @@ void f(int* p) {
     def test_budget_text(self):
         self.assertIn('20 compile runs per row up to 100 bytes, 24 up to 200, 30 above', search.describe_budget({}))
         self.assertNotIn('barriers', search.describe_budget({'local_tries': 0}))
+        self.assertNotIn('barriers', search.describe_budget({}))   # off by default
+        self.assertIn('up to 40 tries that only add compiler barriers', search.describe_budget({'local_tries': 40}))
         self.assertIn('50 compile runs per row, plus', search.describe_budget({'runs': 50}))
         self.assertIn('and 16 replies per row', search.describe_budget({}))
         self.assertIn('and 200 replies per row', search.describe_budget({'runs': 200}))
-        self.assertIn('below 80% stops after 80 without a better score', search.describe_budget({'runs': 200, 'early_stop': 80}))
+        self.assertIn('below 80% stops after 80 without a better score or 100 in all', search.describe_budget({'runs': 200, 'early_stop': 80}))
 
     def test_shared_rest(self):
         """A 429 rests every row of that key, for as long as the provider asked."""
