@@ -180,6 +180,11 @@ $x.Item(1).AppendChild($t.CreateTextNode($env:PORTAL_T2)) > $null
 
 
 def toast(title, text):  # the text goes through the environment, never into the script
+    if os.name != 'nt':   # macOS: Notification Center, by osascript from the system's own folder (text as arguments, never code)
+        if sys.platform == 'darwin':
+            subprocess.Popen(['/usr/bin/osascript', '-e', 'on run a', '-e', 'display notification (item 2 of a) with title (item 1 of a)',
+                              '-e', 'end run', title, text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
     subprocess.Popen([config.exe('powershell'), '-NoProfile', '-NonInteractive', '-Command', TOAST], creationflags=NOWIN,
                      env=config.ps_env(PORTAL_T1=title, PORTAL_T2=text))
 
@@ -222,6 +227,22 @@ def prs():
 # ---- agents ----------------------------------------------------------------------------------------------------
 
 def processes():
+    if os.name != 'nt':   # macOS/Linux: ps, as Windows' rows look (Name, CommandLine, CreationDate)
+        rows = []
+        for l in subprocess.run(['/bin/ps', '-axww', '-o', 'lstart=,command='], capture_output=True, text=True,
+                                env={'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}).stdout.splitlines():
+            parts = l.split(None, 5)
+            if len(parts) < 6:
+                continue
+            try:
+                t0 = time.mktime(time.strptime(' '.join(parts[:5]), '%a %b %d %H:%M:%S %Y'))
+            except ValueError:
+                continue
+            base = os.path.basename(parts[5].split(' ')[0])
+            name = 'python.exe' if base.startswith('python') else 'codex.exe' if base == 'codex' else 'ChatGPT.exe' if base == 'ChatGPT' else ''
+            if name:
+                rows.append({'Name': name, 'CommandLine': parts[5], 'CreationDate': '/Date(%d)/' % int(t0 * 1000)})
+        return rows
     q = ("Get-CimInstance Win32_Process -Filter \"Name='python.exe' or Name='codex.exe' or Name='ChatGPT.exe'\" | "
          "Select-Object Name,CommandLine,CreationDate | ConvertTo-Json -Compress")
     out = run(['powershell', '-NoProfile', '-NonInteractive', '-Command', q], timeout=30, env=config.ps_env()).strip()   # (its

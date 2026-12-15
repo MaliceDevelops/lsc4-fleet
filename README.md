@@ -98,6 +98,11 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 
 ## Optional
 
+- **On a Mac:** double-click `start.command` instead of `start.cmd` (it opens in Terminal and does the same steps). The
+  XDK's `cl.exe` is a Windows program, so every compile runs it under Wine: `xbox-cl.sh` uses CrossOver's Wine if it's in
+  `/Applications`, in a bottle of its own (`lsc4-xdk`, made at the first compile), else a `wine` on your PATH, else
+  set `LSC4_WINE`. The settings page's Browse button is Windows-only: type the paths. A full check of main takes about an
+  hour there, against about 10 minutes on Windows.
 - [Compile inside Docker](docs/DOCKER.md): neither the compiler nor a model's code runs on your PC, and containers kept
   open compile in about 0.4 s.
 - [Close-miss helpers](docs/HELPERS.md): a second agent that finishes what your main one nearly matched.

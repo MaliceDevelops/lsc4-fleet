@@ -1480,7 +1480,7 @@ def selftest():
         compile_text(wt, '#include "8221CA08.cpp"\nint f();', '82000010', 'Sub_82000010', '/O2')
         assert [s[1] for s in seen] == [['82000010.cpp'], ['82000010.cpp', '8221CA08.cpp', 'common.h']], [s[1] for s in seen]
         c = config.pins()['cl']
-        assert c.startswith(config.RUN + '/xdk-') and all(s[2]['env']['INCLUDE'] == c + '/include/xbox' and s[2]['env']['XBOX_CL'] == c + '/bin/win32/cl.exe'
+        assert c.startswith(config.RUN + '/xdk-') and all(s[2]['env']['INCLUDE'] == c + '/include/xbox' and s[2]['env'].get('LSC4_CL', s[2]['env']['XBOX_CL']) == c + '/bin/win32/cl.exe'
                                                        and s[2]['cwd'] == os.path.dirname(s[0]) and s[3] == config.COMPILE_SECS for s in seen)
         assert seen[1][4] == open(wt + '/src/8221CA08.cpp', 'rb').read()   # the bytes the check read, as they are
         # shared structs (STRUCTS.md): the folder holds them as src/ does, so "../../common.h" in a header reads src/'s
@@ -1517,7 +1517,7 @@ def selftest():
     os.makedirs(x + '/bin/win32'); os.makedirs(x + '/include/xbox'); open(x + '/bin/win32/cl.exe', 'w').write('cl')
     config.run_tree = lambda a, secs, **k: type('R', (), {'returncode': 2, 'stdout': '82000010.cpp\n%s(1) : error C2065: \'q\' : undeclared identifier\n'
                                                           '%s/include\\xbox/xtl.h(9) : error C2143: syntax error : missing \';\'\n' % (
-                                                              a[2], k['env']['XBOX_CL'][:-len('/bin/win32/cl.exe')].upper()), 'stderr': ''})   # (its copy's)
+                                                              a[2], k['env'].get('LSC4_CL', k['env']['XBOX_CL'])[:-len('/bin/win32/cl.exe')].upper()), 'stderr': ''})   # (its copy's)
     try:
         f = feedback(compile_text(tempfile.gettempdir(), 'int f();', '82000010', 'Sub_82000010', '/O2'))
     finally:

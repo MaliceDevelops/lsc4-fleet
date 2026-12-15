@@ -350,6 +350,11 @@ def ag_note(name):
 
 def running(name=None):
     """PIDs of fleet.py runs, of one fleet when name is given (the venv launcher and its python both count)."""
+    if os.name != 'nt':   # macOS/Linux: ps, from the system's own folder
+        ps = subprocess.run(['/bin/ps', '-axww', '-o', 'pid=,command='], capture_output=True, text=True).stdout.splitlines()
+        out = [l.strip() for l in ps if '%s/fleet.py' % config.HERE in l and re.search(r'--fleet\b', l)]
+        return [int(l.split()[0]) for l in out if l and int(l.split()[0]) != os.getpid()
+                and (not name or re.search(r'--fleet\s+"?%s=' % re.escape(name), l))]
     out = subprocess.run([config.exe('powershell'), '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
                           "? { $_.CommandLine -like '*%s/fleet.py*' -and $_.CommandLine -match '--fleet' } | "
                           "ForEach-Object { '' + $_.ProcessId + ' ' + $_.CommandLine }" % config.HERE.replace("'", "''")],
@@ -410,7 +415,26 @@ def stop(name=None):
     """Stop one fleet, or every fleet (each whole process tree: workers' compiles and a running full check too), and free
     the locks it held. Its running rows go back in its queue when it starts again."""
     pids = running(name)
+    if os.name != 'nt' and pids:   # macOS/Linux: every process under it, each with its process group (a compile, the full
+        import signal              # check: run_tree starts each in a group of its own, which the fleet's group doesn't reach)
+        kids = collections.defaultdict(list)
+        for l in subprocess.run(['/bin/ps', '-axo', 'pid=,ppid='], capture_output=True, text=True).stdout.splitlines():
+            p, pp = map(int, l.split())
+            kids[pp].append(p)
+        tree, todo = [], list(pids)
+        while todo:
+            p = todo.pop()
+            tree.append(p)
+            todo += kids[p]
+        for p in reversed(tree):   # (children first, so none is left with no parent to end it)
+            for kill in (lambda: os.killpg(os.getpgid(p), signal.SIGTERM), lambda: os.kill(p, signal.SIGTERM)):
+                try:
+                    kill()
+                except OSError:
+                    pass
     for pid in pids:
+        if os.name != 'nt':
+            continue
         subprocess.run([config.exe('taskkill'), '/PID', str(pid), '/T', '/F'], capture_output=True)
     for f in glob.glob(T + '/*.lock'):
         try:
@@ -1067,20 +1091,45 @@ def late(b):
 
 
 def push_late(ag, b):
-    """Push a batch's late matches to its PR while that PR is open; returns the PR's state ('' with no PR, 'MOVED': moved)."""
+    """Push a batch's late matches to its PR while that PR is open; returns the PR's state ('' with no PR, 'MOVED': moved).
+    It returns only once every match build kept is on the branch and recorded in b['pushed'] (or raises, recording
+    nothing): its callers release a late match that isn't in b['pushed'] by then as left out. Before the push,
+    b['pushing'] records what goes up, so a run stopped mid-push (a Restart) leaves a record the next run settles first
+    (adopt_remote)."""
     if moved(b):
         return 'MOVED'
     new = late(b)
     state = sh(['gh', 'pr', 'view', str(b['pr']), '-R', CPP, '--json', 'state', '-q', '.state']).strip() if b['pr'] else ''
+    if b.get('pushing') and state == 'OPEN':   # a run stopped mid-push: did that push land?
+        adopt_remote(ag, b)
+        new = late(b)
     if new and state == 'OPEN':
         for r in new:
             r['issue'] = b['issue']
         doing(ag, 'batch %d: pushing %d late matches to #%d' % (b['num'], len(new), b['pr']))
-        tip, kept = build(ag, b['tip'], new)
-        git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))
+        for attempt in range(3):
+            tip, kept = build(ag, b['tip'], new)
+            with LOCK:   # what goes up, before it does: a stop between the push and the save below can't lose track of it
+                b['pushing'] = {'tip': tip, 'rows': [r['addr'] for r in kept]}
+                save()
+            try:
+                git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))
+                break
+            except RuntimeError as e:
+                if 'non-fast-forward' not in str(e) or attempt == 2 or not adopt_remote(ag, b):
+                    with LOCK:
+                        b.pop('pushing', None)
+                        save()
+                    raise
+                new = late(b)   # the branch as it is: the rest go up on it now (the loop builds again)
+                if not new:
+                    break
+        else:
+            raise RuntimeError('batch %d: #%d kept moving while it pushed' % (b['num'], b['pr']))
         with LOCK:
-            b['tip'] = tip
-            b['pushed'] += [r['addr'] for r in kept]
+            if b.pop('pushing', None) is not None:   # (adopt_remote took it already when the branch was this tip)
+                b['tip'] = tip
+                b['pushed'] += [r['addr'] for r in kept if r['addr'] not in b['pushed']]
             save()
         gh_body(['pr', 'edit', str(b['pr']), '-R', CPP], pr_body(ag, b))
         log('%s batch %d: pushed %d late rows to #%d' % (ag.name, b['num'], len(kept), b['pr']))
@@ -1174,6 +1223,31 @@ def unblock_one(ag, b):
         if b.get('stuck') != why:
             b['stuck'] = why
             log("%s batch %d: #%d: main is not merged in: %s" % (ag.name, b['num'], b['pr'], why))
+
+
+def adopt_remote(ag, b):
+    """The branch on GitHub as this batch's own, when it is b['tip'] or comes after it: a run stopped between its push and
+    its save (a Restart mid-push) left it ahead. Its matches.csv rows past b['tip'] count as pushed. True when it took it;
+    False for anything else (someone else's commits): the push's refusal then stands. Clears b['pushing'] either way."""
+    git(*CRED, 'fetch', '-q', remote(), 'refs/heads/%s' % b['branch'])   # (your fork, when it pushes there)
+    there = git('rev-parse', 'FETCH_HEAD').strip()
+    try:
+        git('merge-base', '--is-ancestor', b['tip'], there)
+    except RuntimeError:
+        with LOCK:
+            b.pop('pushing', None)
+            save()
+        return False
+    added = [a for a in re.findall(r'^\+([0-9A-F]{8}),', git('diff', b['tip'], there, '--', 'matches.csv'), re.M)
+             if a in b['results']]   # (only this batch's: a merge of main, merge_main, brings main's rows too)
+    with LOCK:
+        b['tip'] = there
+        b['pushed'] += [a for a in added if a not in b['pushed']]
+        b.pop('pushing', None)
+        save()
+    if added:
+        log('%s batch %d: #%d already had %d rows a stopped run pushed; took its branch as it is' % (ag.name, b['num'], b['pr'], len(added)))
+    return True
 
 
 def settle(ag, b):
