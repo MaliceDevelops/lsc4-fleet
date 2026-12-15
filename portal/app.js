@@ -136,17 +136,6 @@ function drawTeam(F, mine) {
   $('#team-cpp').innerHTML = rows[0];
   $('#team-stack').innerHTML = T.groups.map((g, i) => `<i style="width:${100 * g[1] / T.functions}%;background:var(--g${i})" title="${esc(g[0])}: ${num(g[1])} functions, ${kb(g[2])}"></i>`).join('');
   $('#team-legend').innerHTML = T.groups.map((g, i) => `<span style="--c:var(--g${i})">${esc(g[0])} <b class="num">${num(g[1])}</b></span>`).join('');
-  const me = F.me, p14 = me.prs14 || [], top = Math.max(1, ...p14);
-  $('#me').innerHTML = `<div class="big num">${num(me.cpp_fns)}</div>
-    <div class="muted">C++ functions matched${me.cpp_rank ? ` · #${me.cpp_rank} of ${me.cpp_people} people` : ''} · ${me.cpp_share}% of the team's C++</div>
-    <dl class="kv">
-      <dt>Code size of my C++ matches</dt><dd>${mine ? `<b>${kb(mine.bytes)}</b> <span class="muted">(${num(mine.bytes)} bytes)</span>` : '…'}</dd>
-      <dt>Share of all game code</dt><dd>${mine ? (100 * mine.bytes / T.bytes).toFixed(2) + '%' : '…'}</dd>
-      <dt>Rust code written</dt><dd>${kb(me.rust_bytes)}</dd>
-      <dt>Rust code proven</dt><dd>${kb(me.proven_bytes)}</dd>
-      <dt>PRs merged, last 14 days</dt><dd>${num(p14.reduce((a, b) => a + b, 0))}</dd>
-    </dl>
-    <div class="spark" title="PRs merged per day, today on the right">${p14.map(x => `<i class="${x ? '' : 'z'}" style="height:${Math.max(8, 100 * x / top)}%" title="${x}"></i>`).join('')}</div>`;
 }
 
 const spinner = '<span class="spinner"><span class="double-bounce1"></span><span class="double-bounce2"></span></span>';
@@ -303,50 +292,6 @@ function drawPRs(P, gates) {
     <a href="${esc(p.url)}" target="_blank" rel="noopener">${REPO[p.key]} #${p.number} ${esc(p.title)}</a><span class="muted">${ago(p.mergedAt || p.closedAt)}</span></div>`).join('') + '</div>';
 }
 
-const gauge = (label, w) => !w || w.pct == null ? '' : `<div class="gauge"><span>${label}</span><div class="track"><div class="fill${w.pct >= 90 ? ' hot' : ''}" style="width:${Math.min(100, w.pct)}%"></div></div>
-  <span class="num">${Math.round(w.pct)}% · ${w.resets == null ? 'not started' : 'resets in ' + until(w.resets)}</span></div>`;
-
-function drawUsage(U) {
-  if (!U) return;
-  const box = (name, title, tag, inner) => `<div class="u"><div class="u-h">${logo(name, (U.agents || []).find(a => a.name === name)?.logo)}<b>${title}</b>${tag ? `<span class="tag">${esc(tag)}</span>` : ''}</div>${inner}</div>`;
-  const err = e => `<div class="small err">${esc(e.err)}</div>${e.hint ? `<div class="small muted">Sign it in once: <span class="mono">${esc(e.hint)}</span></div>` : ''}`;
-  let h = '';
-  for (const k of Object.keys(U).filter(k => k.startsWith('Claude'))) {
-    const C = U[k], old = Date.now() - ms(C.read) > 3600e3;
-    h += box('Claude', k, C.plan && C.plan + ' plan', C.err ? err(C) : gauge('5 hours', C.windows[0]) + gauge('Week', C.windows[1]) +
-      `<div class="small ${old ? 'mid' : 'muted'}">${C.cost != null ? `this session $${C.cost.toFixed(2)} at API prices (your plan covers it) · ` : ''}` +
-      `as of ${ago(C.read)}${C.src === 'cache' ? ', when Claude Code last started' : ', from the status line'}</div>`);
-  }
-  for (const k of Object.keys(U).filter(k => k.startsWith('Codex'))) {
-    const X = U[k];
-    h += box('Codex', k, X.plan && X.plan + ' plan', X.err ? err(X) : gauge('5 hours', X.windows[0]) + gauge('Week', X.windows[1]) +
-      `<div class="small ${X.reached ? 'bad' : 'muted'}">${X.reached ? 'Limit reached · ' : ''}credits: ${esc(X.credits?.unlimited ? 'unlimited' : X.credits?.balance ?? '0')}</div>`);
-  }
-  for (const M of U.agents || []) {   // one box per agent in the settings
-    const A = M.aws, free = M.free_until && ms(M.free_until) > Date.now();
-    const rl = Object.entries(M.rl || {}).filter(([, v]) => v);
-    const title = `${M.name[0].toUpperCase() + M.name.slice(1)} (${M.keys > 1 ? M.keys + ' API keys' : M.connect.endsWith('-cli') ? 'subscription' : M.connect === 'litellm' ? 'via LiteLLM' : 'API key'})`;
-    h += box(M.name, title, M.model, (A ? (A.err ? err(A) : `<div class="gauge"><span>Credits</span>
-      <b class="num ${A.credits < 20 ? 'bad' : 'ok'}" style="grid-column:span 2">$${(+A.credits).toFixed(2)} ${esc(A.unit || '')} left · plan ends ${esc((A.expires || '').slice(0, 10))}</b></div>`) : '') +
-      (M.free_until ? `<div class="small ${free ? 'ok' : ''}">${free ? `muse-ember-1.1 is free until Dec 15, 11:59 PM PT (${until(M.free_until)} left)` : `this week $${M.cost_week.toFixed(2)} at $0.07 / $0.35 per 1M tokens`}</div>` : '') +
-      `<div class="small muted">tokens today ${tok(M.today[0])} in / ${tok(M.today[1])} out · week ${tok(M.week[0])} / ${tok(M.week[1])}</div>` +
-      rl.map(([w, v]) => `<div class="small muted">${esc(w)} per-minute room: ${esc(Object.entries(v).filter(([k]) => k.includes('remaining')).map(([k, x]) => k.replace(/.*remaining-/, '') + ' ' + x).join(', '))}</div>`).join('') +
-      (M.billing ? `<div class="small muted"><a href="${esc(M.billing)}" target="_blank" rel="noopener">billing page</a></div>` : ''));
-  }
-  $('#usage').innerHTML = h || '<div class="small muted">No agents yet: add one on the <a href="settings.html">settings page</a>.</div>';
-}
-
-function drawActivity(S) {
-  const items = [];
-  for (const a of S.alerts || []) items.push({ t: ms(a.t), tag: a.kind, text: `${REPO[a.repo] || ''} #${a.n} ${a.title}` });
-  for (const a of S.agents || []) for (const r of a.recent || [])
-    items.push({ t: ms(r.done), tag: r.exact ? 'EXACT' : 'miss', text: `${a.name}${a.lane ? ' ' + a.lane : ''}: ${r.n && r.n !== '-' ? 'row ' + r.n + ' ' : ''}0x${r.addr} ${(r.score || []).join('/')}` });
-  for (const e of S.feed?.mine || []) items.push({ t: ms(e.t), tag: e.k, text: (e.n ? '#' + e.n + ' ' : '') + (e.x || '') });
-  items.sort((a, b) => b.t - a.t);
-  $('#activity').innerHTML = items.length ? '<div class="list">' + items.slice(0, 30).map(i => `<div class="li"><span class="tag ${esc(i.tag)}">${esc(i.tag)}</span>
-    <span>${esc(i.text)}</span><span class="muted">${ago(i.t)}</span></div>`).join('') + '</div>' : '<div class="small muted">Nothing yet. PR merges and closes since the portal started, your events in the live feed, and harness compiles land here.</div>';
-}
-
 function drawNear(N) {
   if (!N) return;
   $('#near').innerHTML = '<div class="list">' + N.map(r => `<div class="li"><span class="mono">0x${esc(r[0])}</span>
@@ -401,9 +346,8 @@ async function tick() {
     $('#pulse').title = S?.error ? 'The portal says ' + S.error : 'The portal server is not answering. Start it with start.cmd.';
     return;
   }
-  if (S.me) $('#me-name').textContent = S.me;
   const draw = [() => drawAges(S), () => drawTeam(S.feed, S.mycpp), () => drawSizes(S.sizes), () => drawFleet(S.fleet), () => { if (S.agents) $('#agents').innerHTML = S.agents.map(agentCard).join(''); },
-    () => drawPRs(S.prs, S.feed?.gates), () => drawUsage(S.usage), () => drawActivity(S), () => drawNear(S.near), () => drawWarnings(S), () => checkAlerts(S)];
+    () => drawPRs(S.prs, S.feed?.gates), () => drawNear(S.near), () => drawWarnings(S), () => checkAlerts(S)];
   for (const f of draw) try { f(); } catch (e) { console.error(e); }  // one broken panel never blanks the rest
 }
 setInterval(() => {

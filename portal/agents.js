@@ -457,8 +457,16 @@ function renderStanding(S){
       (r.hi===512?'<div class="capLine">Muse takes rows up to 512 B</div>':'');
   }).join('');
 }
+function renderPRs(P){   // billy 12-15: the agents' pull requests on this page too, open ones first, then the latest closed
+  if(!P)return;
+  const all=['cpp','rust'].flatMap(k=>(P[k]?.prs||[]).map(p=>({...p,repo:k==='cpp'?'C++':'Rust'}))),open=p=>p.state==='OPEN';
+  const t=p=>open(p)?p.createdAt:(p.mergedAt||p.closedAt||'');
+  all.sort((a,b)=>open(a)!==open(b)?(open(a)?-1:1):(t(b)>t(a)?1:-1));
+  $('prs').innerHTML=all.slice(0,20).map(p=>'<li><small>'+esc(p.repo+' · '+(open(p)?(p.isDraft?'draft':'open'):p.state.toLowerCase())+(p.held?' · held by '+p.held.by:''))+
+    '</small><a class="link" href="'+esc(p.url)+'" target="_blank" rel="noopener">#'+p.number+' '+esc(p.title)+'</a></li>').join('')||'<li>No pull requests yet.</li>';
+}
 async function pollStanding(){
-  if(!frozen&&!document.hidden)try{renderStanding(await api(null,'/api/state'));}catch(e){}
+  if(!frozen&&!document.hidden)try{const S=await api(null,'/api/state');renderStanding(S);renderPRs(S.prs);}catch(e){}
   setTimeout(pollStanding,60000);
 }
 pollStanding();

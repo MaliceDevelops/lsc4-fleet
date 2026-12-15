@@ -126,7 +126,7 @@ tbody tr:hover{background:#20262e}
 .meter.unknown{background:repeating-linear-gradient(-45deg,#333942,#333942 5px,#272d36 5px,#272d36 9px)}
 .window{margin-bottom:12px}
 .foot{border-top:1px solid var(--line);padding:12px 20px}
-#events{margin:0;padding:0 20px;list-style:none;max-height:370px;overflow:auto}
+#events,#prs{margin:0;padding:0 20px;list-style:none;max-height:370px;overflow:auto}
 li{border-top:1px solid var(--line);padding:11px 0;font-size:13px;overflow-wrap:anywhere}
 li small{display:block;font:12px var(--mono);margin-bottom:4px}
 footer{padding:20px 0;justify-content:space-between;flex-wrap:wrap}
