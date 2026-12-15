@@ -166,7 +166,8 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | A DeepSeek key | `deepseek` | platform.deepseek.com. Set `max_tokens` to 8192 |
 | An OpenAI API key | `openai` | platform.openai.com. Set `api_model` |
 | A Gemini key | `gemini` | aistudio.google.com. Set `api_model` |
-| OpenRouter, Groq, xAI, Mistral | `openrouter`, `groq`, `xai`, `mistral` | that provider's site. Set `api_model` |
+| An OpenRouter key | `openrouter` | openrouter.ai/keys. Set `api_model` |
+| Any other OpenAI-compatible key | `custom` | that provider's site. Set `base_url` and `api_model` |
 | An OpenRouter key with no credit | `openrouter` | openrouter.ai/keys. Only `:free` models work: set `api_model` to the biggest (e.g. `nvidia/nemotron-3-ultra-550b-a55b:free`). It gets 50 requests a day (1000 once the account has bought $10 of credit, ever; `GET https://openrouter.ai/api/v1/key` shows `free_model_daily_requests`), so make it a helper: `helps` = their main agent's name (below) |
 | OpenCode Console credit or a Go plan | `opencode` | opencode.ai/console. Set `api_model` to a paid model id. Its free models (`*-free`, `big-pickle`) don't work with a key |
 | An invite code for Mikus's proxy | `mikus` | from him. Copy `$pre.defaults` into the agent too; read docs/MIKUS-PROXY.md first |

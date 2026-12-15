@@ -64,9 +64,6 @@ PRESETS = {
     'openai': dict(label='OpenAI API', connect='direct', base_url='https://api.openai.com/v1', api_model='', logo='openai.svg'),
     'gemini': dict(label='Google Gemini', connect='direct', base_url='https://generativelanguage.googleapis.com/v1beta/openai', api_model=''),
     'openrouter': dict(label='OpenRouter', connect='direct', base_url='https://openrouter.ai/api/v1', api_model=''),
-    'groq': dict(label='Groq', connect='direct', base_url='https://api.groq.com/openai/v1', api_model=''),
-    'xai': dict(label='xAI', connect='direct', base_url='https://api.x.ai/v1', api_model=''),
-    'mistral': dict(label='Mistral', connect='direct', base_url='https://api.mistral.ai/v1', api_model=''),
     # OpenCode Console or Go: one key for many paid models. Its free models answer only OpenCode's own tool-using agent,
     # never an API key (they say "Free usage limit reached"), so they can't be used here.
     'opencode': dict(label='OpenCode (Console or Go API key)', connect='direct', base_url='https://opencode.ai/inference/openai/v1',

@@ -13,7 +13,7 @@ something else.
 - A page on your PC shows each agent, a timeline of every batch, and your PRs.
 
 It works with:
-- any model that has an API key: Muse, DeepSeek, OpenAI, Gemini, OpenRouter, Groq, xAI, Mistral, OpenCode, or
+- any model that has an API key: Muse, DeepSeek, OpenAI, Gemini, OpenRouter, OpenCode, or
   anything OpenAI-compatible;
 - Claude API keys and Amazon Bedrock, through LiteLLM;
 - your Claude, ChatGPT or Google AI subscription, through the `claude`, `codex` or `agy` (Antigravity) CLI;
