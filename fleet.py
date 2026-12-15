@@ -2755,7 +2755,8 @@ def selftest():
         tick(ag)
         assert ('finalize',) in calls
         # a final batch settles once every row still running was already handed back: its late matches need not wait
-        globals().update(settle=lambda ag_, x: calls.append(('settle', x['num'])))
+        globals().update(settle=lambda ag_, x: calls.append(('settle', x['num'])),
+                         push_late=lambda ag_, x: None)   # no gh here: it read the real PR 534 (tested below)
         mk_b = lambda run, rel: dict(num=18, issue='105', rows=[], queue=[], running=run, final=True, settled=False, pr=534,
                                      released=rel, pushed=[], results={'E': dict(addr='E', exact=True)})
         ag.batches = [mk_b({'R': 'muse'}, ['S'])]

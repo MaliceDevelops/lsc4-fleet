@@ -188,3 +188,7 @@ checks and installs what's missing (with your OK), and does the setup. It starts
   - Commits use your GitHub noreply address, never your email.
   - The fleet never pushes to main, merges, or force-pushes.
   - It keeps to 3 open C++ PRs per person; one draft doesn't count, a second does.
+
+## Changing the fleet
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md): how to run the tests, and how several people work on this repo at once.

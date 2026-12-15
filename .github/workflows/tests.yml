@@ -1,0 +1,23 @@
+# Every test, on Windows, for each pull request (and by hand from the Actions tab).
+# The repo is private: each run spends about 8 of the account's free Actions minutes (Windows counts double).
+# The tests are offline: no GitHub login, keys, XDK or game image (checked 12-15 on a clean copy without gh).
+name: tests
+on:
+  pull_request:
+  workflow_dispatch:
+concurrency:   # a new push to the same PR stops the run still going for the old one
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - run: python -m pip install --require-hashes -r requirements.txt
+      - run: python -m unittest discover -s tests
