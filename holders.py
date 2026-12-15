@@ -1,7 +1,7 @@
 """Says who holds each row left (the portal runs it).
 
-The code is lsc4fleet/holders.py. This file stays here so start.cmd, the commands in the docs and the portal's
-process checks keep working."""
+The code is lsc4fleet/batches/holders.py. This file stays here so start.cmd, the commands in the docs and the
+portal's process checks keep working."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 from lsc4fleet.batches import holders

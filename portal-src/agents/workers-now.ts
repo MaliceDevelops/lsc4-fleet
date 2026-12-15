@@ -1,6 +1,6 @@
-// The live worker view, from /api/workers (lsc4fleet/worker_view.py, the same data the map board's Workers card gets):
-// what each running row's worker is doing right now, its tokens and failed calls, and how each model answers. It draws
-// the "Models now" card, and gives the Functions table and the row details their live parts.
+// The live worker view, from /api/workers (lsc4fleet/portal/worker_view.py, the same data the map board's Workers
+// card gets): what each running row's worker is doing right now, its tokens and failed calls, and how each model
+// answers. It draws the "Models now" card, and gives the Functions table and the row details their live parts.
 
 import type { AgentNow, BatchRow, WorkerPhase, WorkerRow, WorkersView } from '../shared/api-types.js';
 import { byId } from '../shared/dom.js';

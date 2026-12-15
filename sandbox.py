@@ -1,7 +1,7 @@
 """Runs Docker compiles side by side with local ones (--compare).
 
-The code is lsc4fleet/sandbox.py. This file stays here so start.cmd, the commands in the docs and the portal's
-process checks keep working."""
+The code is lsc4fleet/matching/sandbox.py. This file stays here so start.cmd, the commands in the docs and the
+portal's process checks keep working."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 from lsc4fleet.matching import sandbox

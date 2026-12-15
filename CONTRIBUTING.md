@@ -26,8 +26,9 @@ One file: `python -I tests/test_portal.py`.
 
 ## Don't edit a running fleet
 
-The fleet reads some of its own files while it runs (the picker patch reads `lsc4fleet/overnight.py`'s source). Stop it, update, then
-start it again: `python -I fleet.py --stop`, pull, `python -I fleet.py --up`.
+The fleet reads some of its own files while it runs (the picker patch reads `lsc4fleet/fleet/overnight.py`'s
+source), and its modules import each other as they go. Stop it, update, then start it again:
+`python -I fleet.py --stop`, pull, `python -I fleet.py --up`.
 
 ## Writing code here
 
@@ -55,13 +56,39 @@ in `shared/api-types.ts`, next to the Python function that builds it: change bot
 
 ## Where things are
 
-The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (`common.LOCK`, `claiming.claim_rows`).
+The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's things in full (`common.LOCK`,
+`claiming.claim_rows`).
+
+### `core/`: what every part uses
 
 | File | What it does |
 |---|---|
-| `fleet.py` | The command line, each agent's workers and the minute-by-minute loop (`tick`) |
 | `common.py` | What every part shares: settings, the agents and their batches, the lock, the log, git and gh |
-| `lifecycle.py` | Starting, stopping and watching the processes: `--up`, `--stop`, `--status`, `--portal` |
+| `config.py` | Settings, keys, workers, GitHub sign-in and the fleet's clones, the setup check |
+| `runner.py` | Running programs with a time limit on the whole process tree; `match.py`'s compiles |
+| `pinning.py` | Which programs the fleet runs: found once, recorded by path and hash, checked before every use |
+| `acls.py` | Who besides you may change the folders the fleet runs from or keeps secrets in |
+| `source_rules.py` | What a reply's C++ may hold before it is compiled or committed |
+
+### `matching/`: one function, from the prompt to the verdict
+
+| File | What it does |
+|---|---|
+| `harness.py` | Matching one row: the model writes C++, `tools/match.py` compiles it, the verdict goes back |
+| `model_calls.py`, `cli_agents.py` | Asking the model: over HTTP, or through the Codex, OpenCode and Antigravity CLIs |
+| `provider.py` | What some model providers need beyond one plain request |
+| `litellm_proxies.py` | The LiteLLM proxies some workers need, in a venv of their own |
+| `compile_compare.py`, `harness_feedback.py` | A compile's verdict, what lines up with the game, and the feedback the model gets |
+| `seeds.py` | Starting a row from earlier work: a kept best source or a shared near miss |
+| `row_commit.py` | An exact row into the worktree, in one commit |
+| `search.py` | The other way to match a row (an agent's `loop: search`): several compiles out of each reply |
+| `helper.py` | Close-miss helpers: a strong model takes the rows another agent came close on |
+| `sandbox.py` | Compiles inside a Docker container (the `sandbox` setting) |
+
+### `batches/`: a batch from claim to merged PR
+
+| File | What it does |
+|---|---|
 | `claiming.py` | How many rows to claim, the picker, and the batch a claim becomes |
 | `rolling_claims.py` | The `rolling` setting: PRs open with the rows done so far |
 | `checks.py` | The full check of main (`match.py --all`) a PR's base must pass |
@@ -71,28 +98,22 @@ The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (
 | `releases.py` | Rows handed back on the claim issue |
 | `near_share.py` | Near misses shared in a PR's `near-misses/` |
 | `holds.py` | When the fleet waits for an OK (tools/ or the compiler changed on main) |
-| `night_routes.py` | Muse's overnight mode on the fleet's side |
-| `harness.py` | Matching one row: the model writes C++, `tools/match.py` compiles it, the verdict goes back |
-| `model_calls.py`, `cli_agents.py` | Asking the model: over HTTP, or through the Codex, OpenCode and Antigravity CLIs |
-| `source_rules.py` | What a reply's C++ may hold before it is compiled or committed |
-| `compile_compare.py`, `harness_feedback.py` | A compile's verdict, what lines up with the game, and the feedback the model gets |
-| `seeds.py` | Starting a row from earlier work: a kept best source or a shared near miss |
-| `row_commit.py` | An exact row into the worktree, in one commit |
-| `search.py` | The other way to match a row (an agent's `loop: search`): several compiles out of each reply |
-| `helper.py` | Close-miss helpers: a strong model takes the rows another agent came close on |
-| `config.py`, `provider.py` | Settings, keys, workers, GitHub sign-in and the fleet's clones, the setup check; what some model providers need beyond one plain request |
-| `pinning.py` | Which programs the fleet runs: found once, recorded by path and hash, checked before every use |
-| `acls.py` | Who besides you may change the folders the fleet runs from or keeps secrets in |
 | `tools_hold.py` | The team's `tools/` on main, run only once this PC has OK'd that exact tree |
-| `runner.py` | Running programs with a time limit on the whole process tree; `match.py`'s compiles |
-| `litellm_proxies.py` | The LiteLLM proxies some workers need, in a venv of their own |
-| `overnight.py` | The overnight control plane Muse's routes report to |
-| `report.py` | The board on the LSC4 map (off unless `report_to_map` is on): the loop that posts it |
-| `board_payload.py` | What goes on that board, and what never does (keys, paths) |
-| `map_pairing.py`, `map_keylock.py` | This PC's mailbox token; keys typed on the map, locked to this PC |
-| `map_commands.py` | What the board may ask this PC to do, each through the portal's own API |
 | `holders.py` | Who holds each unmatched function: you, a claim, an open PR |
-| `sandbox.py` | Compiles inside a Docker container (the `sandbox` setting) |
+
+### `fleet/`: the processes
+
+| File | What it does |
+|---|---|
+| `fleet.py` | The command line, each agent's workers and the minute-by-minute loop (`tick`) |
+| `lifecycle.py` | Starting, stopping and watching the processes: `--up`, `--stop`, `--status`, `--portal` |
+| `overnight.py` | The overnight control plane Muse's routes report to |
+| `night_routes.py` | Muse's overnight mode on the fleet's side |
+
+### `portal/`: the portal's server
+
+| File | What it does |
+|---|---|
 | `server.py` | The portal on 127.0.0.1: its pass, its routes, and `main`, which starts the collectors |
 | `page_state.py` | What the portal's parts share: the state `/api/state` returns, the collector threads, `run` |
 | `sessions.py` | The agents at work on this PC: harness workers, Codex and Claude Code sessions (the `agents` collector) |
@@ -104,6 +125,16 @@ The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (
 | `worker_view.py` | `/api/workers`: every row of each agent's current batch, live (the Agents page, the map board) |
 | `portal_build.py` | Builds the pages' scripts when their TypeScript changed (`start.cmd`), and tells the portal when the build is old |
 
+### `map/`: the LSC4 map board
+
+| File | What it does |
+|---|---|
+| `report.py` | The board on the LSC4 map (off unless `report_to_map` is on): the loop that posts it |
+| `board_payload.py` | What goes on that board, and what never does (keys, paths) |
+| `map_pairing.py`, `map_keylock.py` | This PC's mailbox token; keys typed on the map, locked to this PC |
+| `map_commands.py` | What the board may ask this PC to do, each through the portal's own API |
+
+`sandbox/` holds what runs inside the Docker container (`sandbox_worker.py`, `sandbox.sh`).
 The portal's pages are in `portal/`, and it serves nothing else: the two pages, `css/` (`base.css`, the look both
 pages share; `agents.css` and `settings.css`, each page's own; `tiers.css`, the tier panel on both), `logos/` (the
 providers' logos) and `js/` (built). Their scripts' TypeScript is in `portal-src/`.

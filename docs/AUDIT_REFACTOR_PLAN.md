@@ -231,8 +231,11 @@ Python packages and plain JS modules: no new dependencies and no build step.
 ```
 lsc4-fleet/
   start.cmd, start.command        unchanged (people double-click these)
-  fleet.py, harness.py, ...       launchers: each starts lsc4fleet/<the same name>, so the documented commands keep working
-  lsc4fleet/                      one job per file, flat (CONTRIBUTING.md has the table)
+  fleet.py, harness.py, ...       launchers: each starts the module of the same name, so the documented commands
+                                  keep working
+  lsc4fleet/                      one job per file, in six folders: core/ matching/ batches/ fleet/ portal/ map/
+                                  (CONTRIBUTING.md has the tables)
+  sandbox/                        sandbox_worker.py, sandbox.sh: what runs inside the Docker container
     fleet.py                      command line, workers, the loop (tick)                           split: done
     common.py lifecycle.py claiming.py rolling_claims.py checks.py commits.py pull_requests.py
     pr_text.py releases.py near_share.py holds.py night_routes.py                                  from fleet.py
@@ -301,6 +304,9 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
   Both pages load card by card: each card is in place from the start with its heading and a note that says what
   it reads (or why that failed), and fills when its read answers (`shared/loading.ts`); Settings has no
   full-page loader, and the folder check (seconds the first time) is its own read, `/api/acl`.
+- Repo layout (12-15): `lsc4fleet/` in six folders by job (`core/`, `matching/`, `batches/`, `fleet/`, `portal/`,
+  `map/`), the two sandbox files in `sandbox/`, this plan in `docs/`. Only imports and paths changed; the launchers
+  in the top folder stay. Section 2 is the inventory as it was at the audit.
 - Phase 3 under way, without a freeze (decision 5): `fleet.py`'s self-checks moved to `tests/fleet_checks.py`, then
   `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Then `config.py`'s self-checks moved
   to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Then the

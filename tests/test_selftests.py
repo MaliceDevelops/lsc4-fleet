@@ -1,7 +1,7 @@
 """Each module's built-in self-check (python -I X.py --selftest), one subtest each, so that one command runs every
 test: python -m unittest discover -s tests. CHECKS are modules' checks moved out of them (tests/<module>_checks.py):
 they swap the module's functions for stubs, so they too run in a process of their own. Phase 3
-of AUDIT_REFACTOR_PLAN.md moves the others out too."""
+of docs/AUDIT_REFACTOR_PLAN.md moves the others out too."""
 import os, subprocess, sys, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

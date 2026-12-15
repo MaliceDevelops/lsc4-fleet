@@ -1,7 +1,7 @@
 """Posts this portal's board to the map; --pick opens a file picker.
 
-The code is lsc4fleet/report.py. This file stays here so start.cmd, the commands in the docs and the portal's
-process checks keep working."""
+The code is lsc4fleet/map/report.py. This file stays here so start.cmd, the commands in the docs and the
+portal's process checks keep working."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 from lsc4fleet.map import report
