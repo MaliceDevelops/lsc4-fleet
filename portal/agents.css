@@ -347,3 +347,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 .portal details .agents{padding:0 20px 18px}
 .portal .warn{margin:0 0 18px}
 .stNote{grid-column:1/-1;margin:0;padding:14px 20px;color:var(--muted)}
+button.kill{background:#b3261e;border-color:#e0483e;color:#fff;font-weight:700}
+button.kill:hover{background:#d6372c;color:#fff}
+#prs small.bad{display:block;white-space:pre-wrap;max-height:14em;overflow:auto}

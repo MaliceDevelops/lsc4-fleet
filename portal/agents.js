@@ -474,7 +474,7 @@ function renderPRs(P){   // billy 12-15: the agents' pull requests on this page 
   const all=['cpp','rust'].flatMap(k=>(P[k]?.prs||[]).map(p=>({...p,repo:k==='cpp'?'C++':'Rust'}))),open=p=>p.state==='OPEN';
   const t=p=>open(p)?p.createdAt:(p.mergedAt||p.closedAt||'');
   all.sort((a,b)=>open(a)!==open(b)?(open(a)?-1:1):(t(b)>t(a)?1:-1));
-  $('prs').innerHTML=all.slice(0,20).map(p=>'<li><small>'+esc(p.repo+' · '+(open(p)?(p.isDraft?'draft':'open'):p.state.toLowerCase())+(p.held?' · held by '+p.held.by:''))+
+  $('prs').innerHTML=all.slice(0,20).map(p=>'<li><small>'+esc(p.repo+' · '+(open(p)?(p.isDraft?'draft':'open'):p.state.toLowerCase())+(p.held?' · held'+(p.held.by?' by '+p.held.by:''):''))+
     '</small><a class="link" href="'+esc(p.url)+'" target="_blank" rel="noopener">#'+p.number+' '+esc(p.title)+'</a>'+
     (p.held?'<small class="bad">'+esc(p.held.text)+' <a class="link" href="'+esc(p.held.url)+'" target="_blank" rel="noopener">Read it</a></small>':'')+'</li>').join('')||'<li>No pull requests yet.</li>';
   // one draft is free; a second counts toward the 3 open slots
