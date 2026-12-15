@@ -1,5 +1,7 @@
 @echo off
-rem One double-click: makes .venv (once), installs what it needs, signs gh in (once), starts the portal and opens the map's Fleet tab.
+rem One double-click: makes .venv (once), installs what it needs, signs gh in (once), starts the portal and prints the links
+rem to its pages and the map's Fleet tab; then this window is the fleet program's (Ctrl+C or closing it stops it all).
+title LSC4 Fleet
 cd /d "%~dp0"
 rem never run a program named without a folder from the working folder, and from here on take one only from Windows' own
 rem folders: a folder early on your PATH may be one another account on this PC can swap. Your PATH is kept apart, only for
@@ -22,6 +24,6 @@ rem (2: gh changed, or wasn't there at your last OK: the settings page's OK is t
 .venv\Scripts\python.exe -I config.py --gh-login
 if errorlevel 2 (pause) else if errorlevel 1 (pause & exit /b 1)
 rem billy 12-15: no browser opens by itself. This prints the links to this PC's pages (with the portal's pass after #) and the
-rem map's Fleet tab, then this window stays open as PowerShell, so the links stay where you can Ctrl+click them.
+rem map's Fleet tab, then stays: a feed of what the program does. Ctrl+C or closing this window stops every agent and the
+rem portal, as the dashboard's KILL FLEET PROGRAM button and stop.bat do.
 .venv\Scripts\python.exe -I fleet.py --portal --open
-powershell -NoExit -NoLogo -NoProfile -Command "$Host.UI.RawUI.WindowTitle = 'LSC4 Fleet'"

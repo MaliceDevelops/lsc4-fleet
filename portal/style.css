@@ -210,6 +210,8 @@ button.primary:hover { background: #ffbe55; }
 button.quiet { color: var(--muted); background: transparent; border-color: transparent; }
 button.quiet:hover { color: var(--fg-wasted); background: rgba(224, 72, 62, .1); }
 button[hidden] { display: none; }
+button.kill { background: #b3261e; border-color: #e0483e; color: #fff; font-weight: 700; }
+button.kill:hover { background: #d6372c; }
 
 /* fields: small labels over glassy inputs, the help line faint under them */
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px 16px; }

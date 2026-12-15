@@ -1113,6 +1113,15 @@ def fleet_cmd(*args):
     return (r.stdout + r.stderr).strip()
 
 
+def quit_all():
+    """KILL FLEET PROGRAM (billy 12-15; also Ctrl+C or closing start.cmd's window, and stop.bat): every fleet, then this
+    page. A fleet would start the page again, so the fleets go first; the page goes whatever --stop did."""
+    try:
+        fleet_cmd('--stop')
+    finally:
+        os._exit(0)
+
+
 TOKEN = ['']   # this start's pass (main() makes it); every /api/* call carries it
 NOPASS = "this page doesn't have this start's pass: open it with start.cmd (or python -I fleet.py --portal --open)"
 
@@ -1237,6 +1246,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 acl_held('not run')
                 run_job('%s:%s' % (kind, agent) if agent else kind, fn)
                 return self.send_json(settings_view())
+            if path == '/api/quit':   # never held, as stopping isn't
+                threading.Thread(target=quit_all).start()
+                return self.send_json({'output': 'stopping every agent, then this page: start.cmd starts the fleet program again'})
             if path == '/api/fleet':
                 act, agent, out = body.get('action'), body.get('agent'), ''
                 if act not in ('up', 'stop', 'restart', 'drain') or (agent and not NAME.match(agent)):

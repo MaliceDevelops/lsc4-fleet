@@ -33,6 +33,6 @@ rc=$?
 if [ $rc -eq 1 ]; then fail ""; elif [ $rc -eq 2 ]; then read -n 1 -s -r -p "Press any key to go on."; echo; fi
 
 # billy 12-15: no browser opens by itself. This prints the links to this Mac's pages (with the portal's pass after #) and
-# the map's Fleet tab, and the window stays open until a key is pressed (Cmd+double-click a link to open it).
+# the map's Fleet tab, then stays: a feed of what the program does. Ctrl+C or closing this window stops every agent and the
+# portal, as the dashboard's KILL FLEET PROGRAM button and stop.command do.
 .venv/bin/python -I fleet.py --portal --open || fail ""
-read -n 1 -s -r -p "Press any key to close this window (the app keeps running)."; echo
