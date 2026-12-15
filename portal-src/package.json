@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "description": "Builds the portal's scripts: the .ts files here compile to ../portal/js/ (npm run build; start.cmd runs it when they changed).",
+  "scripts": {
+    "build": "tsc -p ."
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

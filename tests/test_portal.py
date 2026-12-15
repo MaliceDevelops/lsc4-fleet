@@ -108,7 +108,7 @@ class PortalBuild(unittest.TestCase):
         root = self.dir.name
         self.saved = portal_build.SOURCES, portal_build.OUTPUT, portal_build.NPM_FILES
         portal_build.SOURCES, portal_build.OUTPUT = root + '/portal-src', root + '/portal/js'
-        portal_build.NPM_FILES = (root + '/package.json', root + '/package-lock.json')
+        portal_build.NPM_FILES = (root + '/portal-src/package.json', root + '/portal-src/package-lock.json')
         self.source = self.write(portal_build.SOURCES + '/agents/main.ts', 100)
         self.write(portal_build.NPM_FILES[0], 100)
 
@@ -139,6 +139,13 @@ class PortalBuild(unittest.TestCase):
         self.write(portal_build.OUTPUT + '/agents/main.js', 200)
         self.write(portal_build.NPM_FILES[1], 300)
         self.assertTrue(portal_build.stale())
+
+    def test_the_build_check_skips_node_modules(self):
+        # npm ci installs TypeScript into portal-src/node_modules/: thousands of files, none of them the pages' source
+        self.write(portal_build.OUTPUT + '/agents/main.js', 200)
+        self.write(portal_build.SOURCES + '/node_modules/typescript/lib/lib.d.ts', 300)
+        self.write(portal_build.SOURCES + '/node_modules/.package-lock.json', 300)
+        self.assertFalse(portal_build.stale())
 
 
 if __name__ == '__main__':

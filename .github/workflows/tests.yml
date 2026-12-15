@@ -25,5 +25,7 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts
+        working-directory: portal-src
       - run: npm run build
+        working-directory: portal-src
       - run: python -m unittest discover -s tests

@@ -60,7 +60,7 @@ def guarded():
                                                     'scripts/*', 'sandbox/*', 'requirements.txt', 'portal/*',
                                                     'portal/css/*', 'portal/logos/*', 'portal/js/*',
                                                     'portal/js/*/*.js', 'portal-src/*', 'portal-src/*/*.ts',
-                                                    'package.json', 'package-lock.json',   # the pages' code, and what builds it
+                                                    # (portal-src/* holds the npm files too: what builds the pages)
                                                     'state/*/litellm.yaml') for p in glob.glob(config.HERE + '/' + g))
             + [p.replace('\\', '/') for p in dict.fromkeys(py)])
 
