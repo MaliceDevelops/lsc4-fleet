@@ -297,6 +297,9 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
   built to `portal/js/` (not in git) by `start.cmd`; the portal serves no script older than its source. The Settings
   page no longer loads the Agents page's script: both use `shared/tiers.ts`. Settings now wears the Agents page's
   look (`agents.css` plus its own `settings.css`); the wallpapers and the old `style.css` are gone.
+  Both pages load card by card: each card is in place from the start with its heading and a note that says what
+  it reads (or why that failed), and fills when its read answers (`shared/loading.ts`); Settings has no
+  full-page loader, and the folder check (seconds the first time) is its own read, `/api/acl`.
 - Phase 3 under way, without a freeze (decision 5): `fleet.py`'s self-checks moved to `tests/fleet_checks.py`, then
   `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Then `config.py`'s self-checks moved
   to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Then the

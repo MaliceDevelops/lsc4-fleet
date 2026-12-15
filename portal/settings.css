@@ -1,6 +1,6 @@
 /* The Settings page's own styles. The page loads agents.css first and wears the Agents page's look: its colours,
    header, buttons, cards (section) and headings (h2). This file adds only what Settings has and Agents doesn't:
-   notice boxes, form fields, the setup check, the fleet card, the agent cards, the save bar and the loader. */
+   notice boxes, form fields, the setup check, the fleet card, the agent cards and the save bar. */
 
 /* ---- page layout ---- */
 .settings main{display:grid;gap:16px;padding-bottom:96px}
@@ -171,26 +171,20 @@ button.prov .logo.letter{font-size:14px}
   box-shadow:0 10px 30px #0009;
 }
 
-/* ---- loader: covers the page until it is filled in, then fades in one go ---- */
-#loader{
-  position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;gap:16px;
-  background:var(--bg);color:var(--mint);transition:opacity .3s,visibility .3s;
-}
-#loader.done{opacity:0;visibility:hidden}
-#loader p{margin:0;font-size:13px;color:var(--muted)}
-#loader #stuck{max-width:56ch;text-align:center;color:#fdd694}
-/* spinner: SpinKit double bounce (tobiasahlin.com/spinkit) */
-.spinner{position:relative;width:34px;height:34px}
-.double-bounce1,.double-bounce2{
-  position:absolute;inset:0;border-radius:50%;background:currentColor;opacity:.6;
-  animation:bounce 2s infinite ease-in-out;
-}
-.double-bounce2{animation-delay:-1s}
-@keyframes bounce{0%,100%{transform:scale(0)}50%{transform:scale(1)}}
-@media(prefers-reduced-motion:reduce){
-  .double-bounce1,.double-bounce2{animation:none;transform:scale(.7)}
-  #loader,.switch::after{transition:none}
-}
+/* ---- cards that wait for their data (shared/loading.ts; agents.css has the rest) ---- */
+/* the note lies over the card's unseen form, so nothing moves when the form shows */
+[aria-busy=true] .body{position:relative}
+[aria-busy=true] .body>.wait{position:absolute;top:0;left:20px;right:20px;margin:0}
+#agents[aria-busy=true]{min-height:240px}
+.fleet-card[aria-busy=true]{min-height:263px}
+#you[aria-busy=true]{min-height:338px}
+.save-bar[aria-busy=true]{visibility:hidden}
+/* the folder check's result, under the page's title */
+#accessCheck{margin:6px 0 0;font-size:13px}
+#accessCheck.ok::before{content:'\2713';margin-right:7px;color:var(--mint)}
+#accessCheck.mid{color:var(--orange)}
+#accessCheck a{color:inherit;text-decoration:underline}
+@media(prefers-reduced-motion:reduce){.switch::after{transition:none}}
 
 @media(max-width:1000px){.two{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){

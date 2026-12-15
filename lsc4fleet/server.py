@@ -5,7 +5,7 @@
 
 This file is the HTTP side: the pass, the routes (Handler) and main(), which starts the collector threads. They fill
 one state dict (page_state.LATEST) that GET /api/state returns, and only read (gh, the agents' own logs): sessions,
-batch_views, standing, pr_alerts, usage_limits. The settings API (settings_api: /api/settings and the other POSTs)
+batch_views, standing, pr_alerts, usage_limits. The settings API (settings_api: /api/settings, /api/acl and the POSTs)
 writes settings.json and keys.json and starts or stops the fleet.
 It binds 127.0.0.1, refuses other Host headers, answers /api/* only with this start's pass (X-Portal-Token, from
 config.token_file(): only this user can read it), takes POSTs only from its own page (X-Portal header, same Origin),
@@ -88,6 +88,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json(worker_view.view({a: settings_api.RUNNING[2].get(a, 0) for a in settings_api.fleet_running()}))
         if path == '/api/settings':
             return self.send_json(settings_api.settings_view())
+        if path == '/api/acl':   # the settings page's folder check, read on its own: it takes seconds the first time
+            return self.send_json(settings_api.acl_view(config.load()))
         if path.startswith('/js/') and portal_build.stale():   # never old code: the page's note says how to build it
             return self.send_error(503, 'The portal scripts are older than portal-src: run start.cmd again, or npm run build')
         if path == '/lock-ai-settings.cmd':   # the admin's step, as text to read here first (the page never runs it)
@@ -179,7 +181,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 pinning.pin_ok(seen)   # (each program it listed as the page showed it, hashes and all: pinning.pin_ok)
                 config.write(acls.ACL_OK, {'at': int(time.time()), 'open': seen})
                 settings_api.hide('acl', settings_api.box_key(seen), True)   # (OK'd: the box folds to one line, until the list changes)
-                return self.send_json(settings_api.settings_view())
+                return self.send_json(settings_api.acl_view(config.load()))
             if path == '/api/hide':   # hide a warning box (or show it again), as the page showed it; blocks nothing less
                 v, box = settings_api.acl_view(config.load()), str(body.get('box'))
                 if v['keys'].get(box) != body.get('key'):
@@ -187,7 +189,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if box == 'acl' and body.get('hide') and not v['ok']:
                     raise ValueError("OK it first (OK, start anyway): until then the fleet won't start")
                 settings_api.hide(box, body['key'], body.get('hide') is True)
-                return self.send_json(settings_api.settings_view())
+                return self.send_json(settings_api.acl_view(config.load()))
             if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this
                 tools_hold.tools_record({k: str(v) for k, v in (body.get('trees') or {}).items() if k in ('cpp', 'rust')})
                 return self.send_json(settings_api.settings_view())
@@ -209,7 +211,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json({'error': str(e) or type(e).__name__}, 400)
 
     def end_headers(self):
-        if self.path.split('?')[0] not in ('/api/state', '/api/settings') and self.command == 'GET':  # those send no-store
+        no_store = ('/api/state', '/api/settings', '/api/acl')   # those send no-store themselves
+        if self.path.split('?')[0] not in no_store and self.command == 'GET':
             self.send_header('Cache-Control', 'no-cache')  # re-check the page's own files on every load, so edits show on reload
         super().end_headers()
 

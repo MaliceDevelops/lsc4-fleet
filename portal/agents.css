@@ -34,7 +34,11 @@ h1{font-size:32px;line-height:1.3;margin:0;letter-spacing:-1.2px}
 .primary,.primary:hover{background:var(--mint);color:#0d3222;border-color:transparent}
 #freeze{border-color:transparent;background:none;color:var(--muted)}
 #configure svg{width:17px;vertical-align:middle;margin:-2px 7px 0 0;stroke:currentColor;fill:none;stroke-width:1.5}
-#notice,#stuck{margin-bottom:16px;background:#352d22;border:1px solid #605137;color:#fdd694;padding:10px 17px;border-radius:9px;overflow-wrap:anywhere}
+/* the line under the title that says what needs a look; it keeps its room when empty, so nothing below moves */
+#notice{margin:6px 0 0;min-height:20px;line-height:20px;font-size:13px;color:var(--orange)}
+.hero>div:first-child{flex:1 1 320px;min-width:0}   /* a long line wraps beside the buttons, not under them */
+#stuck{margin-bottom:16px;background:#352d22;border:1px solid #605137;color:#fdd694;padding:10px 17px;
+  border-radius:9px;overflow-wrap:anywhere}
 .workspace{display:grid;grid-template-columns:minmax(0,1fr) clamp(315px,27vw,396px);gap:20px;align-items:start}
 .primaryColumn,aside,#progress{display:grid;gap:16px;min-width:0}
 section,#controls{border:1px solid var(--line);background:var(--card);border-radius:14px;min-width:0;overflow:hidden}
@@ -249,7 +253,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 .nowKpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px;padding:0 20px 14px}
 .nowKpis b{display:block;font-size:18px}
 .nowKpis small{display:block}
-.nowAgent{border-top:1px solid var(--line);padding:12px 20px}
+.nowAgent,#nowAgents>p{border-top:1px solid var(--line);padding:12px 20px}
+#nowAgents>p{margin:0}   /* no agent has a batch yet */
 .nowAgent strong{display:flex;align-items:center;gap:8px}
 .nowAgent small{display:block}
 .nowAgent p{margin:6px 0 0;font-size:13px;overflow-wrap:anywhere}
@@ -268,8 +273,38 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 @media(max-width:700px){
   .hist li{grid-template-columns:1fr 1fr}
   .hist,.nearList,.nowKpis{padding-left:12px;padding-right:12px}
-  .nowAgent{padding:10px 12px}
+  .nowAgent,#nowAgents>p{padding:10px 12px}
 }
-/* the "scripts didn't load" note: shown only if the page's scripts haven't removed it 5 s after the page loads */
-.late{animation:late-appear 0s linear 5s both}
+/* the "scripts didn't load" note: shown only if the page's scripts haven't removed it 5 s after the page loads.
+   It floats over the page, so it keeps no room while hidden and nothing moves when the scripts remove it. */
+.late{position:fixed;z-index:30;top:74px;left:50%;transform:translateX(-50%);width:min(760px,calc(100% - 32px));
+  box-shadow:0 8px 24px #0009;animation:late-appear 0s linear 5s both}
 @keyframes late-appear{from{visibility:hidden}to{visibility:visible}}
+/* cards that wait for their data (shared/loading.ts): the heading and one note show, the rest keeps its room unseen */
+section[aria-busy=true]>:not(h2,.queueTitle,.tier-title,.wait){visibility:hidden}
+[aria-busy=true] .tier-all{visibility:hidden}
+.wait{display:flex;align-items:center;gap:10px;margin:0;color:var(--muted);font-size:13px;visibility:visible}
+section>.wait{padding:2px 20px 18px}
+section>.wait:first-child{padding-top:18px}   /* a card with no heading */
+.wait::before{content:'';flex:none;width:12px;height:12px;border:2px solid #3a434f;border-top-color:var(--mint);
+  border-radius:50%;animation:turn .9s linear infinite}
+.wait.failed{color:var(--orange)}
+.wait.failed::before{border-color:var(--orange);animation:none}
+.arrived>:not(h2,.queueTitle,.tier-title){animation:arrive .3s ease-out}
+@keyframes turn{to{transform:rotate(1turn)}}
+@keyframes arrive{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.wait::before,.arrived>*{animation:none}}
+/* the room each card keeps while it waits: about its usual height, so the cards below don't move when it fills */
+#progress[aria-busy=true]>section{min-height:240px}
+#standing[aria-busy=true]{min-height:330px}
+#functions[aria-busy=true]{min-height:690px}
+#history[aria-busy=true]{min-height:600px}
+.summary[aria-busy=true]{min-height:125px}
+.solvers[aria-busy=true]{min-height:400px}
+#now[aria-busy=true]{min-height:470px}
+#near[aria-busy=true]{min-height:640px}
+.quota[aria-busy=true]{min-height:245px}
+.log[aria-busy=true]{min-height:430px}
+#tiers .tier-title>.wait{font-size:12px}
+#mode:empty{display:none}
+.hist li.none,.nearList li.none{display:block;color:var(--muted)}

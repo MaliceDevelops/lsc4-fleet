@@ -34,10 +34,13 @@ export class TierPanel {
       `<button disabled type="button" role="switch" data-tier="${tier}" aria-checked="false">` +
       `<b>T${tier} · ${escapeHtml(name)}</b><span>${escapeHtml(why)}</span></button>`).join('');
     container.innerHTML =
+      // the note waits in the title's row until the page's first read (shared/loading.ts):
+      // nothing moves when it goes
       '<div class="tier-title"><strong>Matching tiers</strong><span class="tier-count"></span>' +
+      '<p class="wait">Reading the matching tiers…</p>' +
       '<button class="tier-all" type="button">Enable all</button></div>' +
       `<div class="tier-options">${switches}</div>` +
-      '<div class="tier-message" role="status">Loading picker settings…</div>';
+      '<div class="tier-message" role="status"></div>';
     this.count = query('.tier-count', HTMLElement, container);
     this.enableAll = query('.tier-all', HTMLButtonElement, container);
     this.status = query('.tier-message', HTMLElement, container);

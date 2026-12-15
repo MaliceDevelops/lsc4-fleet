@@ -5,13 +5,6 @@
 <link rel="stylesheet" href="agents.css"><link rel="stylesheet" href="tiers.css">
 <link rel="stylesheet" href="settings.css">
 </head><body class="settings">
-<div id="loader" role="status">
-  <div class="spinner"><div class="double-bounce1"></div><div class="double-bounce2"></div></div>
-  <p>Loading your settings</p>
-  <p id="stuck" class="late" role="alert">This page's scripts didn't load. Run start.cmd again: it builds them,
-    which needs Node.js (nodejs.org). Or, in the fleet's folder, run <code>npm ci</code> then
-    <code>npm run build</code>, and reload this page.</p>
-</div>
 <header><nav>
   <a class="brand" href="agents.html">
     <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 6h22L17 16h10L17 26H5l10-10H5Z" fill="currentColor"/></svg>
@@ -22,18 +15,23 @@
 <main>
 <div class="hero">
   <div><h1>Settings</h1>
-    <div id="headline">Your files, your agents and their keys, and starting or stopping the fleet.</div></div>
+    <div id="headline">Your files, your agents and their keys, and starting or stopping the fleet.</div>
+    <p id="accessCheck" class="wait">Checking who else on this PC can change the fleet's folders (a few seconds the
+      first time)…</p></div>
 </div>
+<div id="stuck" class="late" role="alert">This page's scripts didn't load. Run start.cmd again: it builds them,
+  which needs Node.js (nodejs.org). Or, in the fleet's folder, run <code>npm ci</code> then
+  <code>npm run build</code>, and reload this page.</div>
 <div id="err" class="warn" role="alert" hidden></div>
 <div id="mapwait" role="alert" hidden></div>
 <div id="toolswait" role="alert" hidden></div>
-<div id="aclwarn" role="alert" hidden></div>
-<section class="tier-panel" id="tiers" aria-label="Tier settings"></section>
+<section class="tier-panel" id="tiers" aria-label="Tier settings" data-source="tiers" aria-busy="true"></section>
 
 <div class="two">
-  <section>
+  <section data-source="settings" aria-busy="true">
     <h2>Setup check <span class="tag" id="check-sum"></span></h2>
     <div class="body">
+      <p class="wait">Reading your settings…</p>
       <p class="muted">Everything has to pass before the fleet can match. Fix the first red line, save, and check
         again.</p>
       <div id="check" class="checks"></div>
@@ -42,9 +40,10 @@
           Set up repos</button></div>
     </div>
   </section>
-  <section class="fleet-card">
+  <section class="fleet-card" data-source="settings" aria-busy="true">
     <h2>Fleet <small id="fleet-age"></small></h2>
     <div class="body">
+      <p class="wait">Checking whether the fleet runs…</p>
       <div class="fleet-state" id="fleet-state">…</div>
       <div class="fleet-agents" id="fleet-agents"></div>
       <div class="btns"><button id="b-up">Start fleet</button><button id="b-stop">Stop fleet</button></div>
@@ -55,9 +54,14 @@
   </section>
 </div>
 
-<section>
+<!-- the folder check's note: it comes seconds after the rest, so it sits below the first cards and doesn't push
+     them down; the line under the page title says it is there -->
+<div id="aclwarn" role="alert" hidden></div>
+
+<section id="you" data-source="settings" aria-busy="true">
   <h2>You and your files</h2>
   <div class="body">
+    <p class="wait">Reading settings.json, and asking gh who you are…</p>
     <div class="fields">
       <div class="f"><span>GitHub account</span><div class="value" id="me"></div><small>Every claim, commit and PR is made as you, from <span class="mono">gh auth login</span>.</small></div>
       <label class="f"><span>XDK folder</span><input id="xdk" placeholder="C:\xdk6274\XDK" spellcheck="false"><small>Your own copy, with <span class="mono">bin\win32\cl.exe</span> and <span class="mono">include\xbox</span> in it.</small></label>
@@ -77,11 +81,13 @@
 </section>
 
 <h2 class="group-title">Agents <small>keys stay in keys.json on this PC and are never shown again</small></h2>
-<div class="agent-grid" id="agents"></div>
+<div class="agent-grid" id="agents" data-source="settings" aria-busy="true">
+  <p class="wait">Reading your agents…</p></div>
 
 <footer>LSC4 Fleet · Local session <span>Save writes settings.json on this PC.</span></footer>
 </main>
-<div class="save-bar"><span id="saved" class="small muted">All changes saved</span>
+<div class="save-bar" data-source="settings" aria-busy="true">
+  <span id="saved" class="small muted">All changes saved</span>
   <button id="b-save" class="primary">Save settings</button></div>
 <script type="module" src="js/settings/main.js"></script>
 </body></html>

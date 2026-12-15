@@ -4,7 +4,8 @@
 
 import type { AgentNow, BatchRow, WorkerPhase, WorkerRow, WorkersView } from '../shared/api-types.js';
 import { byId } from '../shared/dom.js';
-import { callPortal } from '../shared/portal-api.js';
+import { arrived, stillWaiting } from '../shared/loading.js';
+import { callPortal, messageOf } from '../shared/portal-api.js';
 import { countOf, escapeHtml, formatCount } from '../shared/text.js';
 import { page, rowId } from './state.js';
 
@@ -122,7 +123,6 @@ function agentHtml(agent: AgentNow): string {
 
 /** The "Models now" card: totals for the rows in hand, then one line per agent. */
 function draw(current: WorkersView): void {
-  byId('now', HTMLElement).hidden = false;
   const rows = current.rows;
   const count = (state: WorkerRow['state']) => rows.filter(row => row.state === state).length;
   const sum = (part: (row: WorkerRow) => number | null | undefined) => rows.reduce((n, row) => n + (part(row) ?? 0), 0);
@@ -153,8 +153,10 @@ export async function pollWorkers(): Promise<void> {
       workerRows.clear();
       for (const row of view.rows) workerRows.set(rowId(row), row);
       draw(view);
-    } catch {
-      // the page's own notice already says when the portal stops answering
+      arrived('workers');
+    } catch (error) {
+      // the page's own notice says when the portal stops answering; a card still waiting says it here too
+      stillWaiting('workers', `Could not read the workers: ${messageOf(error)}. Trying again.`);
     }
   }
   setTimeout(() => void pollWorkers(), document.hidden ? 3 * POLL_MS : POLL_MS);

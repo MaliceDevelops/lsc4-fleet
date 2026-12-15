@@ -2,12 +2,15 @@
 // fleet's Start and Stop.
 //
 // It reads /api/settings and saves with POSTs (server.py refuses a POST without the X-Portal header callPortal sends).
+// Its parts load on their own: each card says what it is reading until its read answers (shared/loading.ts), and the
+// folder check, which takes seconds the first time, has a read of its own (/api/acl) that nothing else waits for.
 // Keys go one way only: typed here, stored by the server in keys.json, never sent back. Each part of the page is its
 // own module; this one draws the page from a settings view, saves, runs jobs, and keeps the page up to date.
 
-import type { AgentsView, FleetAnswer, SettingsView } from '../shared/api-types.js';
+import type { AclView, AgentsView, FleetAnswer, SettingsView } from '../shared/api-types.js';
 import { byId, eventTarget, query, queryAll } from '../shared/dom.js';
 import { loadAgents, sendControl } from '../shared/fleet-controls.js';
+import { arrived, stillWaiting } from '../shared/loading.js';
 import { messageOf } from '../shared/portal-api.js';
 import { escapeHtml } from '../shared/text.js';
 import { TierPanel } from '../shared/tiers.js';
@@ -15,7 +18,7 @@ import { drawAgentForms, fillTopFields, LAYOUT_FIELDS, newAgent, readForm } from
 import { anyJobRunning, drawFleetStatus } from './fleet-status.js';
 import { drawMapSignIn, setUpMapSignIn } from './map-sign-in.js';
 import { call, currentView, page } from './state.js';
-import { drawWarnings, setUpWarnings } from './warnings.js';
+import { accessCheckFailed, drawAccess, drawWarnings, setUpWarnings } from './warnings.js';
 
 const JOB_POLL_MS = 1500;       // while a job runs, its log is read this often
 const REFRESH_MS = 10000;       // otherwise the page reads the settings this often
@@ -227,10 +230,51 @@ function setUpTiers(): void {
     loadAgents().then(view => {
       agents = view;
       show();
-    }).catch((error: unknown) => panel.say(`Could not read the tiers: ${messageOf(error)}`));
+      arrived('tiers');
+    }).catch((error: unknown) => {
+      const why = `Could not read the tiers: ${messageOf(error)}. Trying again.`;
+      panel.say(why);
+      stillWaiting('tiers', why);
+    });
   };
   read();
   setInterval(read, TIERS_POLL_MS);
+}
+
+// ---- reading ----
+
+/**
+ * Reads the settings. The first answer draws the page and starts the setup check the first time; later ones redraw
+ * the form only when the settings changed elsewhere (a setup agent, another tab) and this page holds no unsaved
+ * edits, else only what changes by itself.
+ */
+async function readSettings(): Promise<void> {
+  let view: SettingsView;
+  try {
+    view = await call<SettingsView>('/api/settings');
+  } catch (error) {
+    stillWaiting('settings', `Could not read your settings: ${messageOf(error)}. Trying again in 10 seconds.`);
+    return;
+  }
+  if (!page.view) {
+    draw(view);
+    arrived('settings');
+    if (!view.jobs.check && !view.jobs.setup) void startJob('check').catch(() => undefined);   // the first time
+    else if (anyJobRunning(view)) void pollJobs();
+  } else if (!page.dirty && JSON.stringify(view.settings) !== JSON.stringify(page.view.settings)) {
+    draw(view);
+  } else {
+    drawLive(view);
+  }
+}
+
+/** Reads the folder check: who else on this PC can change the fleet's folders and programs. */
+async function readAccess(): Promise<void> {
+  try {
+    drawAccess(await call<AclView>('/api/acl'));
+  } catch (error) {
+    accessCheckFailed(messageOf(error));
+  }
 }
 
 // ---- start ----
@@ -252,22 +296,12 @@ function setUp(): void {
     if (!(event.target instanceof Element && event.target.classList.contains('newkey'))) setDirty(true);
   });
 
-  // The loader covers the page until the settings are drawn, so it all appears at once; a failed load lifts it
-  // too, to show the error.
-  const firstLoad = call<SettingsView>('/api/settings').then(view => {
-    draw(view);
-    if (!view.jobs.check && !view.jobs.setup) void startJob('check').catch(() => undefined);   // the first time
-    else if (anyJobRunning(view)) void pollJobs();
-  });
-  void firstLoad.catch(() => undefined).finally(() => byId('loader', HTMLElement).classList.add('done'));
-
-  // A setup agent (or another tab) changed the settings: show them, unless this page holds unsaved edits of its own.
+  // each part shows as soon as its own read answers; both are read again every 10 s
+  void readSettings();
+  void readAccess();
   setInterval(() => {
-    call<SettingsView>('/api/settings').then(view => {
-      const changed = JSON.stringify(view.settings) !== JSON.stringify(page.view?.settings);
-      if (!page.dirty && changed) draw(view);
-      else if (page.view) drawLive(view);
-    }).catch(() => undefined);
+    void readSettings();
+    void readAccess();
   }, REFRESH_MS);
 }
 

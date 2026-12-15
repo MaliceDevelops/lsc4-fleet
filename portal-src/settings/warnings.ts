@@ -4,6 +4,8 @@
 //   - folders, code or keys of this app that other accounts on this PC can change, and the AI CLIs whose
 //     machine-wide settings others could change (access).
 // Each OK carries what the box showed: the server refuses it if that changed since, so an OK never covers more.
+// The access box has its own read (/api/acl), which takes seconds the first time; a line under the page's title says
+// what it found, or that it is still checking.
 // Each box is redrawn only when what it says changed, so a box isn't replaced while it is being read or clicked.
 
 import type { AclView, MapAsk, SettingsView, ToolsChange } from '../shared/api-types.js';
@@ -18,6 +20,18 @@ type Redraw = (view: SettingsView) => void;
 const mapBox = byId('mapwait', HTMLElement);
 const toolsBox = byId('toolswait', HTMLElement);
 const accessBox = byId('aclwarn', HTMLElement);
+const accessLine = byId('accessCheck', HTMLElement);
+
+// The line's "see the note below": the access box sits below the first cards (it comes seconds after them, so it
+// doesn't push them down). The link scrolls there without changing the page's address, whose # is the portal's pass.
+const toAccessBox = document.createElement('a');
+toAccessBox.href = '#aclwarn';
+toAccessBox.textContent = 'see the note below';
+toAccessBox.addEventListener('click', (event) => {
+  event.preventDefault();
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  accessBox.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
+});
 
 // ---- the map's asks ----
 
@@ -219,7 +233,23 @@ function openPathsHtml(access: AclView, hidden: Set<string>): string {
     `</ul>\n${fix}\n${changedNote} This page checks again by itself.\n${buttons}</div>`;
 }
 
-function drawAccess(access: AclView): void {
+/** The folder check's result, in one line under the page's title. */
+function drawAccessLine(access: AclView): void {
+  if (!access.open.length && !Object.keys(access.policy).length) {
+    accessLine.className = 'ok muted';
+    accessLine.textContent = "Only your account can change the fleet's folders and the programs it runs.";
+  } else if (access.open.length && access.ok) {
+    accessLine.className = 'muted';
+    accessLine.textContent = "You OK'd running with what the folder check found.";
+  } else {
+    accessLine.className = 'mid';
+    accessLine.replaceChildren('The folder check found something to look at: ', toAccessBox, '.');
+  }
+}
+
+/** The access box and the line under the title, from the folder check (/api/acl). */
+export function drawAccess(access: AclView): void {
+  drawAccessLine(access);
   const now = JSON.stringify(access);
   if (now === accessShown) return;
   accessShown = now;
@@ -232,14 +262,20 @@ function drawAccess(access: AclView): void {
     (access.open.length ? openPathsHtml(access, hidden) : '');
 }
 
-/** Redraws every warning box from a settings view. */
+/** The folder check didn't answer: until it has once, the line under the title says why. */
+export function accessCheckFailed(text: string): void {
+  if (accessShown) return;   // a result shown already stays; the error shows at the page's top
+  accessLine.className = 'wait failed';
+  accessLine.textContent = `Could not check who can change the fleet's folders: ${text}. Trying again.`;
+}
+
+/** Redraws the map's asks and the tools box from a settings view (the access box has its own read: drawAccess). */
 export function drawWarnings(view: SettingsView): void {
   drawMapAsks(view.wait);
   drawTools(view.tools);
-  drawAccess(view.acl);
 }
 
-/** Makes the boxes' OK, No, Hide and Show work; each answer redraws the page with the view it returns. */
+/** Makes the boxes' OK, No, Hide and Show work: each answer redraws what it returns (the page, or the access box). */
 export function setUpWarnings(redraw: Redraw): void {
   /** Sends an answer and redraws with what comes back; a refused one redraws as it was (its error shows at the top). */
   const answer = async (path: string, body: object) => {
@@ -253,17 +289,18 @@ export function setUpWarnings(redraw: Redraw): void {
     if (toggle) {
       event.preventDefault();
       const box = toggle.dataset.hide ?? toggle.dataset.show ?? '';
-      void answer('/api/hide', { box, key: boxKeys[box], hide: toggle.dataset.hide !== undefined });
+      call<AclView>('/api/hide', { box, key: boxKeys[box], hide: toggle.dataset.hide !== undefined })
+        .then(drawAccess).catch(() => undefined);   // refused: its error shows at the page's top
       return;
     }
     if (!eventTarget(event, 'button[data-acl]', HTMLButtonElement)) return;
     void (async () => {
       try {
-        redraw(await call<SettingsView>('/api/acl-ok', { seen: accessListShown }));
+        drawAccess(await call<AclView>('/api/acl-ok', { seen: accessListShown }));
       } catch (error) {
         // refused: the list changed since it was shown. Show the list as it is now, with why, to look at again
-        const view = await call<SettingsView>('/api/settings').catch(() => null);
-        if (view) drawAccess(view.acl);
+        const access = await call<AclView>('/api/acl').catch(() => null);
+        if (access) drawAccess(access);
         showError(error instanceof Error ? error.message : String(error));
       }
     })();

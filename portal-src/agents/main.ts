@@ -10,6 +10,7 @@ import { byId, eventTarget } from '../shared/dom.js';
 import { isLive, loadAgents, sendControl, type Control } from '../shared/fleet-controls.js';
 import { callPortal, messageOf, PortalError } from '../shared/portal-api.js';
 import { capitalize, escapeHtml, formatClock, formatCount, scoreFraction } from '../shared/text.js';
+import { arrived, stillWaiting } from '../shared/loading.js';
 import { TierPanel } from '../shared/tiers.js';
 import { renderSolvers, renderUsage, SOLVER_SWITCHES, type SolverSwitch } from './agent-activity.js';
 import { renderHistory } from './batch-history.js';
@@ -37,9 +38,8 @@ const toggleButton = byId('toggle', HTMLButtonElement);
 const drainButton = byId('drain', HTMLButtonElement);
 const tiers = new TierPanel(byId('tiers', HTMLElement), next => void change({ key: 'tiers', value: next }));
 
-/** Shows a line in the page's notice bar; none hides it. */
+/** Shows a line under the page's title; none empties it (the line keeps its room, so the cards don't move). */
 function say(text: string): void {
-  notice.hidden = !text;
   notice.textContent = text;
 }
 
@@ -267,25 +267,34 @@ async function pollView(): Promise<void> {
         page.receivedAt = performance.now();
         page.connected = true;
         render();
+        arrived('agents');
       }
     } catch (error) {
       page.connected = false;
       say(failureText(error));
+      stillWaiting('agents', failureText(error));
       signal.textContent = 'Disconnected';
     }
   }
   setTimeout(() => void pollView(), document.hidden ? HIDDEN_VIEW_POLL_MS : VIEW_POLL_MS);
 }
 
-/** Reads the collectors' state every minute for "Matched so far" and the history cards. */
+let stateRead = false;
+/** Reads the collectors' state every minute for "Matched so far" and the history cards
+ * (the first time even in a hidden tab). */
 async function pollState(): Promise<void> {
-  if (!page.frozen && !document.hidden) {
+  if (!page.frozen && (!document.hidden || !stateRead)) {
     try {
       const state = await callPortal<PortalState>('/api/state');
+      stateRead = true;
       renderMatchedSoFar(state);
       renderHistory(state);
-    } catch {
-      // the cards keep their last reading; the notice bar says when the portal stops answering
+      arrived('state');
+    } catch (error) {
+      // cards already shown keep their last reading; the ones still waiting say why
+      const why = `Could not read the fleet's counts: ${messageOf(error)}. Trying again in a minute.`;
+      stillWaiting('state', why);
+      stillWaiting('counts', why);
     }
   }
   setTimeout(() => void pollState(), STATE_POLL_MS);

@@ -4,6 +4,7 @@
 
 import type { HolderKind, PortalState, SizeRow } from '../shared/api-types.js';
 import { byId } from '../shared/dom.js';
+import { sayWhy, showCard } from '../shared/loading.js';
 import { escapeHtml, formatCount, percentOf } from '../shared/text.js';
 
 /** The parts of a size's bar, in order: what each holds, its name, and what it means. */
@@ -88,13 +89,16 @@ function sizeRowHtml(size: SizeRow): string {
     (size.hi === MUSE_MAX_BYTES ? `<div class="capLine">Muse takes rows up to ${MUSE_MAX_BYTES} B</div>` : '');
 }
 
-/** Redraws the card; it stays hidden until the sizes or your matches have been read once. */
+/** Redraws the card; until the sizes or your matches have been counted once, it says it is counting. */
 export function renderMatchedSoFar(state: PortalState): void {
   const card = byId('standing', HTMLElement);
   const sizes = state.sizes;
   const mine = state.mycpp;
-  card.hidden = !(sizes?.length || mine);
-  if (card.hidden) return;
+  if (!(sizes?.length || mine)) {
+    sayWhy(card, "Counting matches on the C++ repo's main: " +
+      'the first count after the portal starts takes a minute or two.', false);
+    return;
+  }
 
   const total = (part: (size: SizeRow) => number) => (sizes ?? []).reduce((n, size) => n + part(size), 0);
   const functions = total(size => size.total);
@@ -120,4 +124,5 @@ export function renderMatchedSoFar(state: PortalState): void {
   byId('sizeLegend', HTMLElement).innerHTML = PARTS.map(([part, name, meaning]) =>
     `<span title="${escapeHtml(meaning)}"><i class="sw s-${part}"></i>${name}</span>`).join('');
   byId('sizeRows', HTMLElement).innerHTML = (sizes ?? []).map(sizeRowHtml).join('');
+  showCard(card);
 }

@@ -81,7 +81,7 @@ def settings_view():
                      or k.startswith(('add_', 'pair_')) or k.startswith('addkey_') and x.get('agent') in names
                      or k[5:] in kn and k.startswith('drop_') or k in ('cpp_repo', 'rust_repo', 'portal_port', 'path_xdk', 'path_image')},
             'tools': tools,   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
-            'acl': acl_view(s),   # the warning boxes: folders others can change, what Codex and OpenCode wait for
+            # (the folder check, acl_view, is /api/acl: it takes seconds the first time, and nothing else waits for it)
             'map': map_pairing.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
 
 

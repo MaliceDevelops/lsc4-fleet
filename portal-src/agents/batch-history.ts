@@ -22,7 +22,6 @@ function renderCompleted(history: NonNullable<PortalState['batches']>, repo: str
     .flatMap(([agent, record]) => record.done.map(batch => ({ agent, ...batch })))
     .sort((a, b) => (b.started ?? 0) - (a.started ?? 0) || b.num - a.num)   // older batches have no start time: last
     .slice(0, DONE_SHOWN);
-  byId('history', HTMLElement).hidden = !batches.length;
   byId('historyList', HTMLElement).innerHTML = batches.map(batch =>
     `<li><b>Batch ${formatCount(batch.num)}${several ? ` <small>${escapeHtml(batch.agent)}</small>` : ''}</b>` +
     (batch.pr
@@ -32,7 +31,8 @@ function renderCompleted(history: NonNullable<PortalState['batches']>, repo: str
     `<span><b>${formatCount(batch.exact)}</b> exact of ${formatCount(batch.rows)} · ${percentOf(batch.exact, batch.rows)}</span>` +
     `<span>${kilobytes(batch.exact_bytes)} of ${kilobytes(batch.bytes)}</span>` +
     `<span>${formatCount(batch.released)} returned</span>` +
-    `<small>${batch.started ? formatClock(batch.started, true) : ''}</small></li>`).join('');
+    `<small>${batch.started ? formatClock(batch.started, true) : ''}</small></li>`).join('') ||
+    '<li class="none">No completed batches yet.</li>';
 }
 
 /** "Closest misses": the current batch's misses that improved, closest first. */
@@ -41,16 +41,15 @@ function renderClosest(history: NonNullable<PortalState['batches']>): void {
     .flatMap(record => record.near)
     .sort((a, b) => scoreFraction(b.score) - scoreFraction(a.score))
     .slice(0, NEAR_SHOWN);
-  byId('near', HTMLElement).hidden = !misses.length;
   byId('nearList', HTMLElement).innerHTML = misses.map(miss =>
     `<li><span class="addr">${escapeHtml(miss.addr)}</span>` +
     `<span class="track"><i style="width:${100 * Math.max(0, scoreFraction(miss.score))}%"></i></span>` +
     `<b>${escapeHtml(miss.score)}</b>` +
     `<small>${miss.before ? 'was ' + escapeHtml(miss.before) : 'first try'} · ${formatCount(miss.bytes)} B</small></li>`)
-    .join('');
+    .join('') || '<li class="none">No miss in this batch has come closer yet.</li>';
 }
 
-/** Redraws both cards; each stays hidden while it has nothing to show. */
+/** Redraws both cards; one with nothing to show says so. */
 export function renderHistory(state: PortalState): void {
   const history = state.batches ?? {};
   const repo = Object.values(history)[0]?.repo ?? DEFAULT_REPO;

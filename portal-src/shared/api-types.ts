@@ -353,7 +353,10 @@ export interface ToolsChange {
   flags_only: boolean;   // only matches.csv's flags changed
 }
 
-/** The warning boxes about what other accounts on this PC could change (settings_api.acl_view). */
+/**
+ * The warning boxes about what other accounts on this PC could change (settings_api.acl_view): /api/acl, read on its
+ * own because it takes seconds the first time, and the answer of /api/acl-ok and /api/hide.
+ */
 export interface AclView {
   open: [path: string, who: string[]][];   // what others may change, and who
   ok: boolean;                              // you OK'd running anyway
@@ -382,7 +385,6 @@ export interface SettingsView {
   running: string[];      // the agents whose fleet runs
   wait: Record<string, MapAsk>;
   tools: Partial<Record<'cpp' | 'rust', ToolsChange>>;
-  acl: AclView;
   map: MapState;
 }
 

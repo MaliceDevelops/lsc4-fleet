@@ -92,6 +92,11 @@ def selftest():
                     return r.status
             except urllib.error.HTTPError as e:
                 return e.code
+
+        def answer(path, hdr, body=None):   # what an /api call that succeeds sends back
+            url = 'http://127.0.0.1:%d%s' % (srv.server_port, path)
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hdr, data=body), timeout=10) as r:
+                return json.load(r)
         post = {'X-Portal': '1', 'Content-Type': 'application/json'}
         for h in ({}, {'X-Portal-Token': ''}, {'X-Portal-Token': server.TOKEN[0][:-1]}, {'X-Portal-Token': server.TOKEN[0] + 'x'}):   # the review's case: no pass
             assert call('/api/state', h) == 403 and call('/api/workers', h) == 403 and call('/api/settings', h) == 403 and call('/api/settings', dict(h, **post), b'{"max_prs": 1}') == 403
@@ -146,6 +151,10 @@ def selftest():
                 assert call('/api/job', ok, json.dumps({'kind': kind, 'agent': 'muse'}).encode()) == 400 and not jobs, kind
             assert call('/api/fleet', ok, b'{"action": "stop"}') == 200 and ran == [('--stop',)]   # stopping is never held
             assert call('/api/acl-ok', post, b'{}') == 403 and not acls.acl_ok()   # the pass, as every /api/*
+            # the check has its own read, so the rest of the settings page never waits for it (it takes seconds cold)
+            assert call('/api/acl', {}) == 403
+            said = answer('/api/acl', {'X-Portal-Token': server.TOKEN[0]})
+            assert said['open'] == [['C:/x/lsc4-fleet', ['Authenticated Users']]]
             pins, kp = [], pinning.pin_ok
             pinning.pin_ok = lambda seen: (_ for _ in ()).throw(ValueError('uv changed since this page showed it: look at it again'))
             try:   # a program changed after the page showed it: nothing OK'd
@@ -157,7 +166,8 @@ def selftest():
                 assert call('/api/acl-ok', ok, b'{}') == 400 and not acls.acl_ok() and not pins   # the review's case: an OK is
                 shown = [['C:/x/lsc4-fleet', ['Authenticated Users']], ['C:/x/lsc4-fleet/state', ['INTERACTIVE']]]   # for what the page
                 assert call('/api/acl-ok', ok, json.dumps({'seen': shown}).encode()) == 400 and not acls.acl_ok() and not pins   # showed
-                assert call('/api/acl-ok', ok, json.dumps({'seen': shown[:1]}).encode()) == 200 and acls.acl_ok() and pins == [shown[:1]]
+                said = answer('/api/acl-ok', ok, json.dumps({'seen': shown[:1]}).encode())   # the box's own data
+                assert said['ok'] and acls.acl_ok() and pins == [shown[:1]]
                 assert json.load(open(acls.ACL_OK))['open'] == shown[:1]   # (the OK takes the programs the page listed: pinning.pin_ok)
                 v = settings_api.acl_view(config.load())   # billy's ask: OK'd, the box folds to one line, kept on this PC (state/), not the browser
                 assert v['hidden'] == ['acl'] and json.load(open(settings_api.HIDDEN)) == {'acl': v['keys']['acl']}
@@ -165,7 +175,9 @@ def selftest():
                 assert call('/api/hide', ok, json.dumps({'box': 'acl', 'key': 'f' * 16, 'hide': True}).encode()) == 400   # not as it is now
                 assert call('/api/hide', ok, json.dumps({'box': 'codex', 'key': v['keys']['acl'], 'hide': True}).encode()) == 400
                 assert call('/api/hide', post, json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()) == 403   # (the pass)
-                assert call('/api/hide', ok, json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()) == 200
+                hide = json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()
+                said = answer('/api/hide', ok, hide)
+                assert said['hidden'] == ['acl']
                 assert settings_api.acl_view(config.load())['hidden'] == ['acl']
                 os.rename(acls.ACL_OK, acls.ACL_OK + '.x')   # not OK'd any more, the same list: in full again
                 assert settings_api.acl_view(config.load())['hidden'] == []
@@ -529,14 +541,15 @@ def selftest():
     g = vars(settings_api)
     g['HIDDEN'] = d + '/hidden.json'
     try:   # billy's case: only a box for a program an enabled agent uses (Codex installed, its agent off: none for it)
-        v = settings_api.settings_view()['acl']
+        assert 'acl' not in settings_api.settings_view()   # its own read: /api/acl
+        v = settings_api.acl_view(config.load())
         assert v['policy'] == {'opencode': 'why opencode'} and v['hidden'] == [] and 'opencode' in v['keys'] and 'codex' not in v['keys'], v
         settings_api.hide('opencode', v['keys']['opencode'], True)   # hidden: kept on this PC, for what it says
-        assert settings_api.settings_view()['acl']['hidden'] == ['opencode']
+        assert settings_api.acl_view(config.load())['hidden'] == ['opencode']
         why['opencode'] = 'why opencode, now another'   # what it says changed: it shows again
-        assert settings_api.settings_view()['acl']['hidden'] == []
+        assert settings_api.acl_view(config.load())['hidden'] == []
         agents[0]['enabled'] = True
-        assert settings_api.settings_view()['acl']['policy'] == why
+        assert settings_api.acl_view(config.load())['policy'] == why
     finally:
         pinning.find, acls.policy, config.load, g['HIDDEN'] = kf, kp, kl, kh
     print('selftest ok')
