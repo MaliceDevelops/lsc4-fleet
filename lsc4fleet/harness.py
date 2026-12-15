@@ -85,7 +85,7 @@ The repo's guide, HOW-TO-MATCH.md:
 # A symbol: a name as written in C++ (Sub_82A75784, C::Get, C::~C), or MSVC's decorated name for a function cl makes itself and
 # C++ can't name: a vcall thunk ??_9C (taking &C::vfN), a scalar deleting destructor ??_GC. match.py takes the first function
 # whose name holds it. The team has matched 8 ??_9 and 55 ??_G that way. With only plain names, a reply that gave one was
-# turned away as having no symbol line (Muse did on 39 rows up to 12-15; most were the 0x82A75xxx thunks that
+# turned away as having no symbol line (Muse did on 39 rows; most were the 0x82A75xxx thunks that
 # harness_feedback.odd_word now leaves out, whose image words no compile matches).
 SYMBOL = r'[A-Za-z_?][\w:~?@$]*'
 

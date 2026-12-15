@@ -84,7 +84,7 @@ def ask(worker, messages, usage, effort=None, deadline=None):   # deadline (time
                 try:
                     req = urllib.request.Request(b['url'], json.dumps(body).encode(), {'Content-Type': 'application/json',
                                                                                        'Authorization': 'Bearer ' + key})
-                    # shortcut: a reply that keeps trickling can still run past the deadline; 12-14's sent nothing for 15 min
+                    # shortcut: a reply that keeps trickling can still run past the deadline; one sent nothing for 15 min
                     resp = urllib.request.urlopen(req, timeout=max(5, min(900, deadline - time.time())) if deadline else 900)
                     RATE[worker] = {k.lower(): v for k, v in resp.headers.items() if 'ratelimit' in k.lower()} or None
                     r = provider.read_stream(resp) if b.get('stream') else json.load(resp)

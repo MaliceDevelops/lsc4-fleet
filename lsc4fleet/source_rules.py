@@ -61,7 +61,7 @@ def plain(raw):
 
 
 # A model's #include is one of what the C++ repo's own sources use: an XDK header by bare name in <>, "common.h",
-# another source by its address ("8221CA08.cpp"), or a shared struct's header in src/structs/ (STRUCTS.md, 12-13:
+# another source by its address ("8221CA08.cpp"), or a shared struct's header in src/structs/ (STRUCTS.md:
 # "structs/rage/phCollider.h"; a header there has "phCollider.h" and "../../common.h", from its own folder). Plain
 # folder and file names, / between them, .. only at the start; where each leads is repo_reach's to check. Nothing else:
 # no other path, and nothing else that reads a file (#import, include_alias); else a made-up "AI" could include

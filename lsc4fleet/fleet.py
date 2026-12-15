@@ -200,7 +200,7 @@ def tick(ag):
     for x in ag.batches:   # a row that matches after its batch's PR opened goes in that PR now: held, it blocks the next claim
         if x['final'] and not x['settled'] and x['pr'] and common.late(x):
             pull_requests.push_late(ag, x)
-    claiming.claim_next(ag)   # before settle: its near-miss push waits up to 10 min on the full check of main, every slot idle (12-15)
+    claiming.claim_next(ag)   # before settle: its near-miss push waits up to 10 min on the full check of main, every slot idle
     for x in ag.batches:
         if x['final'] and not x['settled'] and set(x['running']) <= set(x['released']) and not x['queue']:
             pull_requests.settle(ag, x)   # a row still running that was already handed back is not ours: its batch need not wait for it

@@ -26,7 +26,7 @@ STALE = 6            # this many replies in a row without a new listing: the row
 STRETCH, RISING = 10, 6   # up to 10 compiles past the budget while the best rose within the last 6
 CLOSE, LONGEST = 0.8, 5 * 3600   # with the agent's `early_stop`: a row this close keeps its whole budget, and none goes on longer (seconds)
 GIVEUP = 100         # with `early_stop`: a row not yet CLOSE stops after this many compiles in all (or early_stop's, if more), rising or not
-# local tries per row (the agent's `local_tries`), on sources at most 6 instructions from the game's. Off by default since 12-15:
+# local tries per row (the agent's `local_tries`), on sources at most 6 instructions from the game's. Off by default:
 # in batches 15-38 the barrier tries ran 6,823 compiles on 203 rows and settled none (a local test of 1,557 earlier: none either).
 # Swapping the sides of a commutative operation is no help: cl orders those operands itself (31 swaps of saved near misses
 # compiled to the very listing they came from; 456 of them settled none).

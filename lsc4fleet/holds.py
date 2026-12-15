@@ -9,7 +9,7 @@ from lsc4fleet import common
 HELD = [0, []]   # (when, tools_hold.tools_held()): read at most once a minute, as every worker asks before each row
 HELD_LOCK = threading.Lock()
 HOLD = {'cpp': "the C++ repo's", 'rust': "the Rust repo's"}
-AUTO_OK = True   # you (12-14): "automated without me": the team's tools/ changes on main are OK'd by the fleet itself
+AUTO_OK = True   # the team's tools/ changes on main are OK'd by the fleet itself, not held for the user's OK
 REFUSED = ['']   # auto_ok's last refusal, logged once (HELD_LOCK: one OK at a time across the workers)
 
 

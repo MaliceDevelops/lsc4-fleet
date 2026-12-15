@@ -151,7 +151,7 @@ def flock(name, stale):
 
 
 def save():
-    # one string, then one write: json.dump to a file encodes in Python, 1 s a save on 12-15's 55 MB state (0.33 s this way),
+    # one string, then one write: json.dump to a file encodes in Python, 1 s a save on a 55 MB state (0.33 s this way),
     # all under LOCK, so a batch's last 180 rows took 8 min to finish and the Agents page's heartbeat stalled
     text = json.dumps(dict({a.name: a.batches for a in AGENTS}, _checked=CHECKED, _activity=ACTIVITY), indent=1)
     with open(STATE_FILE + '.tmp', 'w', encoding='utf-8') as f:

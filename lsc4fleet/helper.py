@@ -23,7 +23,7 @@ ALONE = 900                # ... and the most, a conversation included, once its
 TALK, HUNG = 7200, 14400    # a conversation asks for no new reply after this long; one past HUNG is taken for dead, its rows go on
 MOST = 40                  # rows waiting at once; a miss past that goes out as before
 PCT = 95                   # `close_pct` when it isn't set: a miss this much matched waits however many instructions it's short
-                           # (12-15: 827B8198 at 566/584, 97% but 18 short, never got a helper; 0 turns it off)
+                           # (827B8198 at 566/584, 97% but 18 short, never got a helper; 0 turns it off)
 SOON = 3600                # a helper back from its rest within this still counts as there
 REST = {}                  # helper worker -> when it may go on
 FAILS = {}                 # helper worker -> conversations in a row that an error ended

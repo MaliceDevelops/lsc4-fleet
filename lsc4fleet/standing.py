@@ -50,7 +50,7 @@ def by_size(index, matched, results, spans, held=None):
     return out
 
 
-HELD = {'t': 0, 'v': None}   # holders.py reads every open issue (about 35 s): at most once every 5 min (you, 12-15)
+HELD = {'t': 0, 'v': None}   # holders.py reads every open issue (about 35 s): at most once every 5 min
 
 
 def holders():

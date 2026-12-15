@@ -13,8 +13,8 @@ def refill_capacity(ag):
         pending=[b for b in ag.batches if not b['settled']]
         if not pending:
             return ag.count
-        for b in pending:   # each published, its PR naming its last rows (12-14: one at a time left 400 slots idle behind 13 rows;
-                            # 12-15: none running too, or the next claim waits on settle's near-miss push, up to 10 min)
+        for b in pending:   # each published, its PR naming its last rows, and none running: one batch at a time left 400
+                            # slots idle behind 13 rows, and a claim made after settle waits on its near-miss push, up to 10 min
             if not b['final'] or not b.get('pr') or b['queue'] or common.late(b):
                 return 0
             if any(not r['exact'] and a not in b['released'] for a,r in b['results'].items()):
@@ -41,7 +41,7 @@ CLAIM_STALE = 2700   # the claim lock counts as left behind by a killed run only
 
 
 CLAIM_BYTES_PER_ROW = 64   # a claim holds about this many bytes of code per row its count allows: bigger rows, fewer rows,
-                           # so the rest stay free for everyone else (the user, 12-12)
+                           # so the rest stay free for everyone else
 
 
 def claim_budget(ag):
@@ -55,8 +55,8 @@ def claim_size(ag):
     return max(1, rolling_claims.free_slots(ag)) if rolling_claims.rolling(ag) else ag.count
 
 
-SKIP_SYSTEMS = ('network', 'kernel imports')   # never claimed: network by JOIN.md; import thunks are the linker's (0 of 246 matched, 12-14)
-HANDOUT_BYTES = 64   # PVCPC on Discord (12-14): rows up to 64 B in other managers' hand-outs are ours to take; he wants them all matched
+SKIP_SYSTEMS = ('network', 'kernel imports')   # never claimed: network by JOIN.md; import thunks are the linker's (0 of 246 matched)
+HANDOUT_BYTES = 64   # PVCPC's OK: rows up to 64 B in other managers' hand-outs are ours to take; PVCPC wants them all matched
 
 
 MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut. An agent's `max_bytes` replaces it
@@ -168,7 +168,7 @@ def claim_rows(ag):
                                         retry_rank(glob.glob(common.STATE_DIR + '/fleet-state-*.json'), full_tries(ag)),
                                         claim_budget(ag), first, max_bytes(ag), strict=common.routed(ag))
             if common.routed(ag) and capped:
-                with common.LOCK:   # you (12-15): rows missed under the current guide are retried too (no skip), fewest tries first
+                with common.LOCK:   # rows missed under the current guide are retried too (no skip), fewest tries first
                     held_here={r[1] for b in ag.batches if not b['settled'] for r in b['rows']}
                 policy=overnight.policy()
                 if not policy['tiers'] or policy['mode']!='run' or not policy['muse']:

@@ -385,7 +385,7 @@ def limits(model,tier):
     return {'sonnet': (3,8), 'opus': (2,6), 'muse': (10,32) if tier<=2 else (16,48)}[model]
 
 
-ROW_SECONDS = 3600   # a row's work in all, every visit and restart: 2 of 7,793 exacts (12-14) took longer
+ROW_SECONDS = 3600   # a row's work in all, every visit and restart: 2 of 7,793 exacts took longer
 
 
 class Ticket:
