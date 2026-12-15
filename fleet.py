@@ -8,8 +8,8 @@ setting one batch goes on instead: free slots get new rows while slow ones run, 
   python -I fleet.py --up              start every enabled agent's fleet that is not running (settings.json)
   python -I fleet.py --stop [agent]     stop one fleet, or all of them
   python -I fleet.py --restart <agent>  stop it and start it again (after changing its settings)
-  python -I fleet.py --portal [--open]  start only the portal, http://127.0.0.1:8787 (start.cmd does this, and opens the
-                                        map's Fleet tab; with "Show my board on the LSC4 map" off, the settings page)
+  python -I fleet.py --portal [--open]  start only the portal, http://127.0.0.1:8787 (start.cmd does this, and prints
+                                        the links to this PC's pages and the map's Fleet tab: nothing opens a browser)
   python -I fleet.py --status           one look: processes, proxies, batches, what it is doing
   python -I fleet.py --selftest
 
@@ -417,12 +417,15 @@ def portal(open_page=False):
         sys.exit("port %d on this PC doesn't answer as this app's own settings page: another program (maybe another account's) "
                  "has it, or the page didn't start (state/portal.log). Nothing was opened. Stop that program, or set another "
                  "portal_port in settings.json, then run start.cmd again." % PORTAL[1])
-    if open_page:   # this PC's own settings page, with this start's pass after '#' (the page keeps it; it's never logged),
-        import webbrowser   # and the map's Fleet tab, where you set it all up and drive it
-        s = config.load()
-        webbrowser.open(url + '/settings.html#' + config.portal_token(PORTAL[1]))
-        if s.get('report_to_map'):
-            webbrowser.open(s['map_url'] + '#fleet')
+    if open_page:   # billy 12-15: the links, in the window start.cmd leaves open, never a browser opened by itself;
+        s, t = config.load(), config.portal_token(PORTAL[1])   # each page link carries the pass after '#' (never logged)
+        print("\nCtrl+click a link to open it:")
+        for name, page in (('Your dashboard', 'index.html'), ('Settings', 'settings.html'), ('Agents', 'agents.html'),
+                           ('Workers', 'workers.html')):
+            print('  %-15s %s/%s#%s' % (name, url, page, t))
+        if s.get('map_url'):
+            print('  %-15s %s#fleet' % ('LSC4 map fleet', s['map_url']))
+        print('Closing this window leaves the app running: start it again for these links.\n')
 
 
 def restart(name):
@@ -2380,23 +2383,26 @@ def main():
 
 
 def selftest_r8():
-    """The review's round-8 port case: start.cmd opens the settings page, with its pass, only on a portal that proves it is
-    this app's own; on anything else holding the port it stops and opens nothing."""
-    import webbrowser
-    keep, opened = (globals()['port_up'], config.ours, webbrowser.open, globals()['start_portal']), []
-    globals()['port_up'], webbrowser.open = (lambda p: True), (lambda u: opened.append(u))
+    """The review's round-8 port case: start.cmd prints the page links, with their pass, only for a portal that proves it is
+    this app's own; on anything else holding the port it stops and prints none."""
+    import contextlib, io
+    keep, out = (globals()['port_up'], config.ours, globals()['start_portal']), io.StringIO()
+    globals()['port_up'] = lambda p: True
     globals()['start_portal'] = lambda: (_ for _ in ()).throw(AssertionError('started over a held port'))
     try:
         config.ours = lambda p: False
         try:
-            portal(True); assert False
+            with contextlib.redirect_stdout(out):
+                portal(True)
+            assert False
         except SystemExit as e:
-            assert "doesn't answer as this app's own" in str(e) and not opened
+            assert "doesn't answer as this app's own" in str(e) and '.html#' not in out.getvalue()
         config.ours = lambda p: True
-        portal(True)
-        assert len(opened) >= 1 and '/settings.html#' in opened[0]
+        with contextlib.redirect_stdout(out):
+            portal(True)
+        assert '/index.html#' in out.getvalue() and '/settings.html#' in out.getvalue(), out.getvalue()
     finally:
-        globals()['port_up'], config.ours, webbrowser.open, globals()['start_portal'] = keep
+        globals()['port_up'], config.ours, globals()['start_portal'] = keep
 
 
 def selftest_r7():

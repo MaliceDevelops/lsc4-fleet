@@ -21,6 +21,7 @@ rem the map knows you by your GitHub sign-in: sign in once here if gh isn't yet 
 rem (2: gh changed, or wasn't there at your last OK: the settings page's OK is the fix, so it opens all the same)
 .venv\Scripts\python.exe -I config.py --gh-login
 if errorlevel 2 (pause) else if errorlevel 1 (pause & exit /b 1)
-rem the portal makes a new pass each start; this opens this PC's settings page with it (after #), then the map's Fleet tab
-echo Opening this PC's settings page and the LSC4 map's Fleet tab.
+rem billy 12-15: no browser opens by itself. This prints the links to this PC's pages (with the portal's pass after #) and the
+rem map's Fleet tab, then this window stays open as PowerShell, so the links stay where you can Ctrl+click them.
 .venv\Scripts\python.exe -I fleet.py --portal --open
+powershell -NoExit -NoLogo -NoProfile -Command "$Host.UI.RawUI.WindowTitle = 'LSC4 Fleet'"
