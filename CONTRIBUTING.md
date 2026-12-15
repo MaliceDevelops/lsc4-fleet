@@ -8,8 +8,8 @@ Several people change this repo at once. These rules keep PRs small and out of e
 python -m unittest discover -s tests
 ```
 
-That runs every test file in `tests/` and each module's built-in `--selftest` (fleet.py's are in
-`tests/fleet_checks.py`). It takes about 3 minutes, needs no GitHub login, keys, XDK or game image, and must pass before
+That runs every test file in `tests/` and each module's built-in `--selftest` (config.py's and fleet.py's are in
+`tests/config_checks.py` and `tests/fleet_checks.py`). It takes about 3 minutes, needs no GitHub login, keys, XDK or game image, and must pass before
 you open a PR. GitHub runs the same command on every PR.
 
 Tests that swap the fleet's functions for stubs do it on the module that has them (`patch.object(claiming, 'claim_rows',
