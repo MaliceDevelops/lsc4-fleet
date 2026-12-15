@@ -8,9 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the repo root
-import config   # the real one: the harness's checks (paths, keys, flags) are config's; config.scratch() keeps this PC's own state out
-import harness as h
-import harness_feedback as hf
+from lsc4fleet import config   # the real one: the harness's checks (paths, keys, flags) are config's; config.scratch() keeps this PC's own state out
+from lsc4fleet import harness as h
+from lsc4fleet import harness_feedback as hf
 
 
 def as_text(build, d):

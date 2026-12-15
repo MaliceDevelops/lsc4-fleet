@@ -2,7 +2,7 @@
 import os, sys, unittest
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-import config
+from lsc4fleet import config
 
 
 class RemovedPreset(unittest.TestCase):

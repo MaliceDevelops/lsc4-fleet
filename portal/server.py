@@ -14,8 +14,8 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]   # config.py and harness.py live one folder up, workers.py here
-import config  # noqa: E402
-import report  # noqa: E402
+from lsc4fleet import config  # noqa: E402
+from lsc4fleet import report  # noqa: E402
 import workers  # noqa: E402
 
 HOME = os.path.expanduser('~').replace('\\', '/')
@@ -637,7 +637,7 @@ def holders():
             HELD['v'] = None
             return None
         HELD['t'] = time.time()
-        import fleet
+        from lsc4fleet import fleet
         try:
             with fleet.RN_LOCK, fleet.flock('fleet-rn', fleet.CLAIM_STALE), config.rust_stage() as (root, env, _):
                 HELD['v'] = json.loads(run([config.PY, '-I', os.path.dirname(HERE) + '/holders.py', root], timeout=300, env=env))
@@ -1048,7 +1048,7 @@ def run_job(name, fn):
 
 def test_agent(name, say):
     """One tiny request to the agent's first worker, through the same code the fleet uses."""
-    import harness
+    from lsc4fleet import harness
     harness.BACKENDS.clear()
     harness.BACKENDS.update(config.workers())
     w = next((w for w, i in harness.BACKENDS.items() if i['agent'] == name), None)
@@ -1077,7 +1077,7 @@ def dry_run(name, say):
     i = next((i for i in config.workers().values() if i['agent'] == name), None)
     if not i:
         raise RuntimeError('%s is not enabled' % name)
-    import fleet   # the Rust clone is the fleets' too: a claim's fetch and checkout never run while this one does
+    from lsc4fleet import fleet   # the Rust clone is the fleets' too: a claim's fetch and checkout never run while this one does
     if os.path.exists(fleet.T + '/fleet-rn.lock'):
         say("waiting for the fleet's claim to finish (it holds the Rust repo's clone)")
     with fleet.RN_LOCK, fleet.flock('fleet-rn', fleet.CLAIM_STALE):
@@ -1152,10 +1152,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path.startswith('/api/') and not self.passed():
             return self.send_json({'error': NOPASS}, 403)
         if path == '/api/agents':
-            import overnight
+            from lsc4fleet import overnight
             return self.send_json(dict(overnight.snapshot(), repo=REPOS['cpp']))   # repo: the page's PR links
         if path.startswith('/api/agents/source/'):
-            import overnight
+            from lsc4fleet import overnight
             addr=path.split('/')[-1]
             if not re.fullmatch('[8][0-9A-F]{7}',addr):
                 return self.send_json({'error':'Invalid address'},400)
@@ -1201,14 +1201,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             body = json.loads(self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 1 << 20)) or b'{}')
             path = self.path.split('?')[0]
             if path == '/api/agents/control':
-                import overnight
+                from lsc4fleet import overnight
                 try:
                     result=overnight.control(body)
                 except overnight.sqlite3.Error:
                     result={'error':'Control database busy. Check the current setting and retry.'}
                 return self.send_json(result)
             if path == '/api/agents/confirm':   # the Agents page's OK: paid usage credits are off on this PC's Claude account
-                import overnight
+                from lsc4fleet import overnight
                 try:
                     return self.send_json({'plan': overnight.confirm_account()})
                 except RuntimeError as e:   # (config.exe: claude isn't among the programs OK'd, or changed since)
@@ -1746,7 +1746,7 @@ def selftest():
         subprocess.run = lambda *a, **k: gits.append(a + (k.get('cwd'),) + ((k['env']['PATH'],) if k.get('env') else ())) or types.SimpleNamespace(stdout='', stderr='', returncode=0)
         try:
             assert dry_run('muse', said.append) is False and gits == [('fetch', '-q', 'origin', 'main')] and "OK them at the top" in said[-1], said
-            import fleet   # the review's race: Dry run's fetch and checkout wait while a fleet claim holds the Rust clone
+            from lsc4fleet import fleet   # the review's race: Dry run's fetch and checkout wait while a fleet claim holds the Rust clone
             said[:], gits[:] = [], []
             with fleet.flock('fleet-rn', 60):
                 th = threading.Thread(target=dry_run, args=('muse', said.append))

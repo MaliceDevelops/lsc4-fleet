@@ -3,8 +3,7 @@ for a provider whose gateway drops a request that stays silent too long; `usd_pe
 reports its account's total; `adaptive`, as many calls at once as the provider turns into more output, instead of a fixed
 number of rows. harness.ask() uses all three. Tests: python -I tests/test_search.py"""
 import collections, contextlib, json, os, statistics, sys, threading, time, urllib.error, urllib.request
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import config
+from lsc4fleet import config
 
 
 def read_stream(lines):

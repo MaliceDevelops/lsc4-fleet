@@ -4,9 +4,9 @@ import http.server, json, os, sys, threading, unittest, urllib.error, urllib.req
 from unittest.mock import patch
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the repo root (this file is in tests/)
 sys.path[:0] = [HERE, os.path.join(HERE, 'portal')]
-import config
+from lsc4fleet import config
 import server
-import overnight
+from lsc4fleet import overnight
 
 PASS = 't' * 40
 

@@ -4,13 +4,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the repo root
-import config   # the real one: the checks of a source are the harness's, and read it; config.scratch() keeps this PC's own state out
+from lsc4fleet import config   # the real one: the checks of a source are the harness's, and read it; config.scratch() keeps this PC's own state out
 real_workers = config.workers
 STUBS = dict(workers=lambda s=None: {}, keys=lambda: {'mikus_1': 'a-saved-key'})   # no settings or keys of this PC
 with patch.multiple(config, **STUBS):   # harness reads config.workers() as it is imported
-    import harness as h
-    import provider
-    import search
+    from lsc4fleet import harness as h
+    from lsc4fleet import provider
+    from lsc4fleet import search
 
 
 def setUpModule():
@@ -564,7 +564,8 @@ class Pacing(unittest.TestCase):
 
     def test_ask_and_slots(self):
         """harness.ask() tells the Pace what came back, and the fleet takes as many rows as it says."""
-        import io, fleet
+        import io
+        from lsc4fleet import fleet
         m = provider.Pace(self.file)
         m.spacing = 0
         answers = [h.urllib.error.HTTPError('u', 502, 'bad gateway', {}, io.BytesIO(b'')), None,

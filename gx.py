@@ -5,7 +5,7 @@
 import csv, json, os, struct, sys, urllib.request
 import capstone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import config
+from lsc4fleet import config
 import types
 
 if '--row-pin' in sys.argv:

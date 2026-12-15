@@ -2,7 +2,7 @@
 import os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-import fleet, harness
+from lsc4fleet import fleet, harness
 
 
 def row(a, score, exact=False, **k):

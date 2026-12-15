@@ -11,10 +11,9 @@ them resting; waiting longer than WAIT; a batch that has nothing else left to wa
 
 fleet.py starts one run() per helper worker, and is F here (it runs as __main__).   Tests: python -I tests/test_helper.py"""
 import concurrent.futures as cf, json, os, re, sys, time, types
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import config
-import harness as h
-import search
+from lsc4fleet import config
+from lsc4fleet import harness as h
+from lsc4fleet import search
 
 F = None   # the running fleet.py
 SOURCES = 5                # per function and reply: the whole file and up to four variants

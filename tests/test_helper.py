@@ -2,7 +2,7 @@
 helpers on.   python -I tests/test_helper.py"""
 import json, os, random, sys, types, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-import fleet, harness, helper
+from lsc4fleet import fleet, harness, helper
 import test_rolling as R
 
 ROW = '%s 82000010  %-36s | %s'

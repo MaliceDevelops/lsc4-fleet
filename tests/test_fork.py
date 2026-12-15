@@ -2,7 +2,7 @@
 import contextlib, os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-import fleet
+from lsc4fleet import fleet
 
 BRANCH = 'work-100-rolling-batch-3-tester-muse'
 

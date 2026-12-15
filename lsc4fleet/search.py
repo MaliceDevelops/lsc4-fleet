@@ -16,9 +16,8 @@ same files and events, and an EXACT is still match.py's verdict alone.
 
 Tests: python -I tests/test_search.py"""
 import collections, itertools, json, os, re, sys, time
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import harness as h
-import harness_feedback as hf
+from lsc4fleet import harness as h
+from lsc4fleet import harness_feedback as hf
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from h.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -341,7 +340,7 @@ def work_row(args, guide, matched, row):
             talk.packet += '\n\nSomeone tried this function before. Their last ideas, none EXACT:\n' + '\n'.join('- ' + x for x in tried)
             talk.head = talk.packet
         if ticket:
-            import overnight
+            from lsc4fleet import overnight
             talk.head += '\n' + overnight.ROLES[ticket.model] + '\n' + getattr(args, 'history', '')
         if best[1]:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far')

@@ -2,9 +2,9 @@
 import sys, os, subprocess, types, unittest, time, tempfile, json
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-import config
-import overnight as o
-import fleet as f
+from lsc4fleet import config
+from lsc4fleet import overnight as o
+from lsc4fleet import fleet as f
 
 
 class TestNight(unittest.TestCase):
@@ -93,18 +93,18 @@ class TestNight(unittest.TestCase):
 
     def test_a_row_stops_after_an_hour_of_work_in_all(self):
         # 12-14: two rows ran 1h37m (each restart and visit gave a new 40 min) and kept batch 77's PR a draft
-        with patch('harness.ask',return_value='reply'):
+        with patch('lsc4fleet.harness.ask',return_value='reply'):
             self.assertEqual(o.Ticket(77,'82000104','muse',4,spent=o.ROW_SECONDS-60).ask('muse3',[],[0,0]),'reply')
             with self.assertRaises(o.Interrupted):
                 o.Ticket(77,'82000108','muse',4,spent=o.ROW_SECONDS).ask('muse3',[],[0,0])
 
     def test_a_dead_call_ends_with_the_rows_time(self):
         # 12-14 12:56: a Muse request got no reply for 15 min and was asked again; the row's hour didn't cover retries
-        import harness
+        from lsc4fleet import harness
         seen={}
         def silent(worker,messages,usage,deadline=None,**k):
             seen['left']=deadline-time.time(); time.sleep(1.2); raise TimeoutError('The read operation timed out')
-        with patch('harness.ask',side_effect=silent):
+        with patch('lsc4fleet.harness.ask',side_effect=silent):
             with self.assertRaises(o.Interrupted):
                 o.Ticket(79,'82A030C0','muse',4,spent=o.ROW_SECONDS-1).ask('muse5',[],[0,0])
         self.assertLessEqual(seen['left'],1)
@@ -270,19 +270,19 @@ def post():
     def test_each_worker_records_its_last_reply_and_failures(self):
         o.HEARD.clear()
         t=o.Ticket(77,'82000100','muse',2)
-        with patch('harness.ask',return_value='reply'):
+        with patch('lsc4fleet.harness.ask',return_value='reply'):
             t.ask('muse3',[],[0,0])
         a=o.read('alive:muse3')
         self.assertEqual(a['fails'],0)
         self.assertLess(time.time()-a['ok'],5)
-        with patch('harness.ask',side_effect=RuntimeError('model call failed: 402 billing_not_configured')):
+        with patch('lsc4fleet.harness.ask',side_effect=RuntimeError('model call failed: 402 billing_not_configured')):
             for _ in range(2):
                 with self.assertRaises(RuntimeError):
                     t.ask('muse3',[],[0,0])
         a=o.read('alive:muse3')
         self.assertEqual(a['fails'],2)
         self.assertIn('402',a['why'])
-        with patch('harness.ask',return_value='reply'):   # the next reply clears it, even within the minute
+        with patch('lsc4fleet.harness.ask',return_value='reply'):   # the next reply clears it, even within the minute
             t.ask('muse3',[],[0,0])
         self.assertEqual(o.read('alive:muse3')['fails'],0)
         with patch.object(o,'claude',side_effect=o.Interrupted('Claude unavailable')):   # a hold is not a failure

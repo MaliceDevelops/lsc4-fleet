@@ -1,7 +1,7 @@
 """Rolling claims (fleet.advance) against a pretend GitHub that keeps nextbatch's rules.   python -I tests/test_rolling.py"""
 import contextlib, json, os, random, re, sys, tempfile, types, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-import fleet, harness
+from lsc4fleet import fleet, harness
 
 
 class World:

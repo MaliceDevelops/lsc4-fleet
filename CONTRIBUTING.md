@@ -22,7 +22,7 @@ One file: `python -I tests/test_portal.py`.
 
 ## Don't edit a running fleet
 
-The fleet reads some of its own files while it runs (the picker patch reads `overnight.py`'s source). Stop it, update, then
+The fleet reads some of its own files while it runs (the picker patch reads `lsc4fleet/overnight.py`'s source). Stop it, update, then
 start it again: `python -I fleet.py --stop`, pull, `python -I fleet.py --up`.
 
 ## Writing code here

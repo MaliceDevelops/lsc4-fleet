@@ -10,7 +10,7 @@ import collections, ctypes, glob, json, os, re, statistics, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-import config  # noqa: E402
+from lsc4fleet import config  # noqa: E402
 
 SPAN = 300      # seconds the provider line looks back
 QUIET = 1200    # a running row whose worker logged nothing for this long

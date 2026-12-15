@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-import config
+from lsc4fleet import config
 
 MODELS = ('sonnet', 'opus')
 ROLES = {
@@ -298,7 +298,7 @@ def rate_event(rate, model):
 
 def claude(model, messages, usage):
     """One serialized real turn. No external fallback, no tools, no persistence."""
-    import harness as h
+    from lsc4fleet import harness as h
     assert model in MODELS
     if not available(model):
         raise Interrupted('Claude unavailable')
@@ -407,7 +407,7 @@ class Ticket:
             c.execute('UPDATE attempts SET '+field+'='+field+'+1,updated=? WHERE batch=? AND addr=? AND model=?',(time.time(),*self.key))
 
     def ask(self, worker, messages, usage, **options):
-        import harness
+        from lsc4fleet import harness
         p=policy()
         if p['mode']=='pause' or (self.model=='muse' and not p['muse']):
             raise Interrupted('Paused')
@@ -440,7 +440,7 @@ class Ticket:
         return reply
 
     def checkpoint(self, best, s):
-        import harness
+        from lsc4fleet import harness
         eq,total,_=harness.score(best[4])
         state=dict(score=f'{eq}/{total}', ledger=s.ledger[-5:], diff=[x[:200] for x in best[4].splitlines() if x.startswith('**')][:6])
         with db(True) as c:
