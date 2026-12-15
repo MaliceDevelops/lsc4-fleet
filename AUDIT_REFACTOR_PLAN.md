@@ -150,7 +150,7 @@ Things that are dead or will be:
   run policy in `overnight.py`. `moved` is "PR from a lost fork" in `fleet.py` and "instruction moved" in
   `harness_feedback.py`. `near_misses` picks misses to share in `fleet.py` and is a page collector in `server.py`. Also
   `check`, `classify`, `pick`, `run`, `tick`, `work_row`, `load`, `save`, `git`.
-- **Several readers of the same state file**: `fleet.status()`, `server.fleet_state()`, `portal/workers.py`, and
+- **Several readers of the same state file**: `fleet.status()`, `batch_views.fleet_state()`, `portal/workers.py`, and
   `report.py` through the portal.
 
 ### 3.3 Things that don't make sense, or break easily
@@ -239,7 +239,9 @@ lsc4-fleet/
     pinning.py acls.py tools_hold.py runner.py litellm_proxies.py                                   from config.py
     harness.py, report.py         then: one row's prompt/compile/feedback; the map board's pairing, payload, commands
     search.py helper.py provider.py overnight.py holders.py sandbox.py harness_feedback.py   already one job each
-    server.py worker_view.py      the portal's code, moved out of the folder it serves: next, split by area
+    server.py                     the portal's code, out of the folder it serves: pass, routes, main  split: done
+    page_state.py sessions.py batch_views.py standing.py pr_alerts.py usage_limits.py settings_api.py   from server.py
+    worker_view.py                /api/workers
   portal/                         the pages only
     *.html *.js *.css             agents.js splits so Settings loads only what it uses (tiers)
   tests/                          every test, one command: python -m unittest discover -s tests
@@ -285,7 +287,8 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
   `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Then `config.py`'s self-checks moved
   to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Then the
   portal's code moved out of `portal/` (which served it) into `lsc4fleet/server.py` and `worker_view.py`, their checks
-  into `tests/`. Next: split `server.py`, then `harness.py`, `report.py`. The open PRs that change these files get ported onto the new layout when they land.
+  into `tests/`. Then `server.py` split into 8 files of 40 to 316
+  lines. Next: `harness.py`, `report.py`. The open PRs that change these files get ported onto the new layout when they land.
 
 The live Muse fleet keeps running `main` as it is until its free period ends (12-16, 01:59 local) or a quiet gap,
 and is restarted onto new code only after its tests pass.

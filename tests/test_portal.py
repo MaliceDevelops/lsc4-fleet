@@ -1,7 +1,7 @@
 """The portal's Agents page data and its page routes.   python -I tests/test_portal.py"""
 import http.client, http.server, json, os, sys, tempfile, threading, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import server
+from lsc4fleet import batch_views, server
 
 
 def result(addr, score, exact=False):
@@ -20,7 +20,7 @@ class BatchHistory(unittest.TestCase):
             path = d + '/fleet-state-muse.json'
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump({'muse': batches}, f)
-            return server.batch_history(path)
+            return batch_views.batch_history(path)
 
     def test_completed_batches_newest_first_with_their_pr_and_stats(self):
         got = self.history([
@@ -52,7 +52,7 @@ class BatchHistory(unittest.TestCase):
         self.assertEqual(len(got['done']), 1)
 
     def test_a_missing_state_file_is_no_history(self):
-        self.assertEqual(server.batch_history(tempfile.gettempdir() + '/no-such-fleet-state-*.json'), {})
+        self.assertEqual(batch_views.batch_history(tempfile.gettempdir() + '/no-such-fleet-state-*.json'), {})
 
 
 class Pages(unittest.TestCase):

@@ -67,7 +67,14 @@ The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (
 | `report.py` | The board on the LSC4 map (off unless `report_to_map` is on) |
 | `holders.py` | Who holds each unmatched function: you, a claim, an open PR |
 | `sandbox.py` | Compiles inside a Docker container (the `sandbox` setting) |
-| `server.py` | The portal on 127.0.0.1: its pass, the settings API, the collectors behind `/api/state` |
+| `server.py` | The portal on 127.0.0.1: its pass, its routes, and `main`, which starts the collectors |
+| `page_state.py` | What the portal's parts share: the state `/api/state` returns, the collector threads, `run` |
+| `sessions.py` | The agents at work on this PC: harness workers, Codex and Claude Code sessions (the `agents` collector) |
+| `batch_views.py` | The fleet's batches as the pages show them: timeline, the last batches, closest misses |
+| `standing.py` | What is matched so far: your functions on C++ main, every function by size |
+| `pr_alerts.py` | The fleet's PRs on both repos, and a desktop alert when one is merged, closed or held |
+| `usage_limits.py` | Codex's and Claude's limits, the AWS plan, Muse's tokens and price |
+| `settings_api.py` | The settings page's API: settings and keys saved, OKs, the long jobs, starting or stopping the fleet |
 | `worker_view.py` | `/api/workers`: every row of each agent's current batch, live (the Agents page, the map board) |
 
 The portal's pages are in `portal/`; it serves nothing else. The files in the repo's top folder (`fleet.py`,

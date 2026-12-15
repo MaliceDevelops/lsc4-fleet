@@ -1,5 +1,5 @@
 'use strict';
-// The Agents page's two history cards, from /api/state's `batches` (server.batch_history, read once a minute):
+// The Agents page's two history cards, from /api/state's `batches` (batch_views.batch_history, read once a minute):
 //   Completed batches: each agent's last settled batches, newest first, with the PR and how they did.
 //   Closest misses:    the current batch's misses that got closer than any earlier try of the same row.
 //

@@ -1,0 +1,98 @@
+"""What is matched so far: your functions on C++ main (mycpp), and every function by size, matched or held by
+whom (sizes, from holders.py)."""
+import collections, csv, glob, io, json, os, re, statistics, time
+from lsc4fleet import config, page_state, tools_hold
+
+
+def my_cpp_code():
+    """Functions you added to C++ main that its matches.csv still lists, and their code size (sizes from the Rust repo's
+    functions.csv). From the fleet's C++ clone as last fetched: git history, since a PR's file list stops at 100 files."""
+    sizes, ME = {}, config.me()
+    for d, name in ((config.RN, 'Rust'), (config.WT, 'C++')):
+        if not os.path.exists(d + '/.git'):
+            raise RuntimeError('no %s clone yet: press "Set up repos" on the settings page' % name)
+    for l in page_state.run(['git', '-C', config.RN, 'show',
+                  'origin/main:rust/docs/function-index/functions.csv']).splitlines()[1:]:
+        p = l.split(',', 2)
+        if len(p) > 1 and p[1].isdigit():
+            sizes[p[0].upper()] = int(p[1])
+    added = re.findall(r'^src/([0-9A-Fa-f]{8})\.cpp$', page_state.run(['git', '-C', config.WT, 'log', 'origin/main', '--author=[+<]%s@' % ME,
+                                                             '--diff-filter=A', '--name-only', '--format=', '--', 'src/'], timeout=120), re.M)
+    matched = {l.split(',')[0].upper() for l in page_state.run(['git', '-C', config.WT, 'show', 'origin/main:matches.csv']).splitlines()[1:]}
+    addrs = {a.upper() for a in added} & matched
+    return {'fns': len(addrs), 'bytes': sum(sizes.get(a, 0) for a in addrs), 'unsized': sum(a not in sizes for a in addrs)}
+
+
+SIZES = [(0, 32, 'up to 32 B'), (33, 64, '33-64 B'), (65, 128, '65-128 B'), (129, 192, '129-192 B'), (193, 256, '193-256 B'),
+         (257, 512, '257-512 B'), (513, 1024, '513 B-1 KB'), (1025, 2048, '1-2 KB'), (2049, 4096, '2-4 KB'), (4097, None, 'over 4 KB')]
+
+
+def by_size(index, matched, results, spans, held=None):
+    """Every function with code, by size: how many, how many matched on C++ main, and Muse's record there (each row's
+    latest try: matched or not, compiles, minutes from its first event to its last). `index` is functions.csv's text,
+    `results` the batches' results oldest first, `spans` address -> seconds, `held` holders.py's address -> who holds it."""
+    rows = [(r['address'].upper(), int(r['size'] or 0)) for r in csv.DictReader(io.StringIO(index))
+            if r['status'] != 'not code' and not r['status'].startswith('part of')]
+    last = {}
+    for res in results:
+        last.update(res)
+    out = []
+    for lo, hi, label in SIZES:
+        mine = [(a, n) for a, n in rows if lo <= n and (hi is None or n <= hi)]
+        tried = [last[a] for a, _ in mine if a in last]
+        mins = [spans[a] / 60 for a, _ in mine if a in last and a in spans]
+        out.append({'label': label, 'hi': hi, 'total': len(mine), 'bytes': sum(n for _, n in mine),
+                    'matched': sum(a in matched for a, _ in mine), 'matched_bytes': sum(n for a, n in mine if a in matched),
+                    'held': dict(collections.Counter(held[a] for a, _ in mine if a not in matched and a in held)) if held else None,
+                    'muse': {'tried': len(tried), 'exact': sum(bool(r.get('exact')) for r in tried),
+                             'compiles': statistics.median(r.get('runs') or 0 for r in tried),
+                             'minutes': round(statistics.median(mins), 1) if mins else None} if tried else None})
+    return out
+
+
+HELD = {'t': 0, 'v': None}   # holders.py reads every open issue (about 35 s): at most once every 5 min (you, 12-15)
+
+
+def holders():
+    """holders.py's answer, or None. It runs the Rust repo's nextbatch.py, so as Dry run: never while that repo's tools/ waits
+    for your OK, never while a fleet claim checks the clone out, and with git and gh only where you OK'd them."""
+    if time.time() - HELD['t'] >= 300:
+        if 'rust' in tools_hold.tools_held():   # no 15-minute wait: the next refresh after your OK runs it
+            HELD['v'] = None
+            return None
+        HELD['t'] = time.time()
+        from lsc4fleet import claiming, common
+        try:
+            with common.RN_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE), tools_hold.rust_stage() as (root, env, _):
+                HELD['v'] = json.loads(page_state.run([config.PY, '-I', config.HERE + '/holders.py', root], timeout=300, env=env))
+            with page_state.LOCK:
+                page_state.S['err'].pop('holders', None)
+        except Exception as e:   # by size goes on without it; the page says why until a read works
+            HELD['v'] = None
+            with page_state.LOCK:
+                page_state.S['err']['holders'] = '%s: %s' % (type(e).__name__, e)
+    return HELD['v']
+
+
+def sizes():
+    index = page_state.run(['git', '-C', config.RN, 'show', 'origin/main:rust/docs/function-index/functions.csv'])
+    matched = {l.split(',')[0].upper() for l in page_state.run(['gh', 'api', 'repos/%s/contents/matches.csv' % page_state.REPOS['cpp'], '-H',
+                                                      'Accept: application/vnd.github.raw']).splitlines()[1:]}
+    st = '%s/fleet-state-muse.json' % page_state.TOOLS
+    results = [b['results'] for b in json.load(open(st, encoding='utf-8')).get('muse', [])] if os.path.exists(st) else []
+    span = {}   # address -> (first, last) event time of its latest run on any Muse key
+    for f in glob.glob('%s/muse*/harness/events.jsonl' % page_state.TOOLS):
+        seen = {}
+        for l in open(f, encoding='utf-8', errors='replace'):
+            try:
+                e = json.loads(l)
+            except ValueError:
+                continue
+            a, t = (e.get('addr') or '').upper(), e.get('t') or 0
+            if a:
+                t0 = seen.get(a, (t, t))[0]
+                seen[a] = (min(t0, t), max(seen.get(a, (t, t))[1], t))
+        for a, v in seen.items():
+            if v[1] > span.get(a, (0, 0))[1]:
+                span[a] = v
+    return by_size(index, matched, results, {a: v[1] - v[0] for a, v in span.items()}, holders())
