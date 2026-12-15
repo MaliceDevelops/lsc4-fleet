@@ -873,7 +873,7 @@ def changes(p, s=None):
                 out.append((p['exe'][n], "(gone since you OK'd it: the OK records it as missing)", n, ''))
             continue
         here = base if n == 'cl' else base + '/' + fs[0]
-        if (h := set_sha(base, fs, SEEN)) != p['set'].get(n) or inst and here != p['exe'].get(n):
+        if (h := set_sha(base, fs, SEEN)) != p['set'].get(n) or inst and os.path.normcase(here) != os.path.normcase(p['exe'].get(n) or ''):   # (git.EXE from cmd, git.exe from Git Bash: one file)
             new, why = n != 'cl' and not p['exe'].get(n), unsigned(n, base, fs)   # (one not signed by its publisher: h '!', never OK'd)
             out.append((here, "(%s: %s, sha256 %s%s)" % (
                 "installed, not OK'd yet" if new else "changed where it's installed since you OK'd it",
@@ -1552,6 +1552,8 @@ def selftest_r10():
             assert "isn't among the programs you OK'd" in str(e) and 'git' not in pins()['exe'], e
         assert [w for _, w, n, h in changes(pins()) if n == 'git'] == ["(installed, not OK'd yet: the OK records it, sha256 %s)" % set_sha(*source('git'))]
         pin_ok(mine('git'))   # listed: the OK records it
+        q = pins(); q['exe']['git'] = q['exe']['git'][:-3] + 'EXE'   # found as git.EXE from cmd, git.exe from Git Bash: one file, not a change
+        assert [w for _, w, n, _ in changes(q) if n == 'git'] == [], changes(q)
         assert argv(['git', '-C', 'x'])[0] == exe('git') and os.path.isabs(exe('git'))
     finally:
         os.chdir(cwd); FIND_PATH = kp; shutil.rmtree(d)
@@ -1590,7 +1592,10 @@ def selftest_r10():
             up.append(os.path.dirname(up[-1].rstrip('/')).replace('\\', '/'))
         assert all(u in o for u in [f] + up), (sorted(o), up)
         assert any(w.endswith(' (owner)') for w in o[f])
-        assert acl_open([f]) == []   # (a file of yours in your temp folder: nothing to show)
+        subprocess.run([WINDIR + '\\System32\\icacls.exe', os.path.dirname(f), '/inheritance:r', '/grant', '*%s:(OI)(CI)F' % my_sid(),
+                        '/T', '/Q'], capture_output=True, creationflags=NOWIN)   # (the temp folder may be open to others: Codex's sandbox opens it to its own accounts)
+        assert [x for x in acl_open([f]) if x[0] in (f, os.path.dirname(f))] == []   # (a file of yours in a folder of yours: neither shows; the
+        # folders above are this PC's: Codex's sandbox opens the temp folder to its own accounts, which acl_open rightly shows)
         shutil.rmtree(os.path.dirname(f))
 
 
@@ -1911,7 +1916,7 @@ def selftest_r13():
             open(src + '/p.exe', 'wb').write(b)
             assert signers([src + '/p.exe'])[src + '/p.exe'] == ''
         for n, signer in SIGNERS.items():   # and the real ones on this PC: each as its publisher signs it
-            if f := find(n):
+            if (f := find(n)) and f.lower().endswith('.exe'):   # (npm's opencode.cmd is a script: unsigned, refused, not checked here)
                 assert signers([f])[f] == signer, (f, signers([f]))
         assert unsigned('claude', src, ['h.exe', 'x.exe', 'h.dll']) == (
             'not signed by Anthropic, PBC (h.exe: signed by Microsoft Windows, x.exe: no signature Windows accepts)')
