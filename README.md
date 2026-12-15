@@ -1,6 +1,6 @@
 # LSC4 fleet
 
-Your AI agents byte-match GTA IV functions for the C++ repo (`SuperSloppers/large-steal-car-4-cpp`) while you do
+Your AI agents byte-match GTA IV functions for the C++ repo (`LSC4Team/large-steal-car-4-cpp`) while you do
 something else.
 
 - Each agent claims a batch of rows with the Rust repo's `tools/nextbatch.py --cpp` and works through it.

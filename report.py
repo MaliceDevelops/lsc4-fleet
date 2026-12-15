@@ -1108,7 +1108,7 @@ def selftest_wait():
         assert not near(u, P), u
     import tempfile
     keep, saved, ags = (portal, WAIT, unseal), [], [{'name': 'b', 'connect': 'direct', 'base_url': '', 'keys': []}]
-    cfg = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4', 'xdk': 'C:/xdk', 'image': ''}
+    cfg = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team/large-steal-car-4', 'xdk': 'C:/xdk', 'image': ''}
     portal = lambda path, body=None: (body and saved.append(body)) or {'settings': dict(cfg, agents=ags), 'presets': P}
     WAIT = tempfile.mkdtemp() + '/w.json'
     try:
@@ -1120,8 +1120,8 @@ def selftest_wait():
         out = run('files', {'cpp_repo': 'someone/evil', 'max_prs': 2})   # repos: only the project's own go through
         assert saved[-1] == {'max_prs': 2} and waits()['cpp_repo']['value'] == 'someone/evil' and 'waits for OK' in out, out
         cfg['cpp_repo'] = 'someone/other'
-        run('files', {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp'})   # back to the project's own: no ask, and the old ask goes
-        assert saved[-1] == {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp'}
+        run('files', {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp'})   # back to the project's own: no ask, and the old ask goes
+        assert saved[-1] == {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp'}
         assert 'cpp_repo' not in waits(), waits()
         cfg['portal_port'] = 8787   # the review's port case: start.cmd opens this PC's page with its pass there, so a new one waits
         out = run('files', {'portal_port': 8799, 'max_prs': 3})

@@ -29,12 +29,15 @@ PY = sys.executable.replace('\\', '/')
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker after it
 
-DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4',
+DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'agents': [], 'report_to_map': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
 # (on for a new install, see load(); an older settings.json without it keeps it off)
+# The project's repos before they moved to LSC4Team. GitHub forwards most calls, but not its search, so with the old name
+# `gh pr list --author` finds none of your PRs: the PR limit and the conflict merge saw none. load() reads them as the new.
+MOVED = {'supersloppers/large-steal-car-4-cpp': DEFAULTS['cpp_repo'], 'supersloppers/large-steal-car-4': DEFAULTS['rust_repo']}
 
 # What the settings page offers. connect: direct (OpenAI-format chat completions, key sent to base_url), litellm (a local
 # LiteLLM proxy translates; for providers that don't speak that format), claude-cli / codex-cli (your subscription),
@@ -76,6 +79,8 @@ def load():
     s = dict(DEFAULTS)
     if os.path.exists(SETTINGS_FILE):
         s.update(json.load(open(SETTINGS_FILE, encoding='utf-8')))
+        for k in ('cpp_repo', 'rust_repo'):
+            s[k] = MOVED.get(str(s[k]).lower(), s[k])
     else:
         s['report_to_map'] = True   # a new install shows its board on the LSC4 website; existing ones keep what they had
     return s
@@ -1491,6 +1496,20 @@ def selftest_find():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def selftest_moved():
+    """A settings.json saved with the repos' old names reads as LSC4Team's; any other repo stays as it was."""
+    import tempfile
+    global SETTINGS_FILE
+    keep, SETTINGS_FILE = SETTINGS_FILE, tempfile.mkdtemp() + '/settings.json'
+    try:
+        write(SETTINGS_FILE, {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'supersloppers/large-steal-car-4'})
+        assert (load()['cpp_repo'], load()['rust_repo']) == ('LSC4Team/large-steal-car-4-cpp', 'LSC4Team/large-steal-car-4')
+        write(SETTINGS_FILE, {'cpp_repo': 'someone/fork-cpp'})
+        assert load()['cpp_repo'] == 'someone/fork-cpp' and load()['rust_repo'] == 'LSC4Team/large-steal-car-4'
+    finally:
+        SETTINGS_FILE = keep
+
+
 def selftest_r10():
     """Round 10: programs by checked full path, never from the working folder; a compile's whole process tree ends at its
     limit; folders above a guarded one and its owner count; a place on this PC is found in any spelling."""
@@ -2108,6 +2127,7 @@ def selftest():
     kpo, policy = policy, lambda n: '' if n == 'opencode' else kpo(n)   # (and OpenCode's settings folder came later: round 14)
     try:
         selftest_find()
+        selftest_moved()
         selftest_r10()
         selftest_r11()
         selftest_r12()
