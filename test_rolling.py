@@ -116,6 +116,7 @@ class Rolling(unittest.TestCase):
     def tearDown(t):
         for k, v in t.keep.items():
             setattr(fleet, k, v)
+        fleet.FORK = ''
         fleet.LOOKED.clear()
         harness.BACKENDS.clear(); harness.BACKENDS.update(t.backends)
         fleet.config.ME[:] = t.me
@@ -290,6 +291,38 @@ class Rolling(unittest.TestCase):
         t.run_minutes(w, 60, merge=5)
         t.assertEqual(w.refused, [])
         t.finish(w)
+
+    def test_push_rights_lost(t):
+        """A restart finds you can't push to the C++ repo any more (#12: branches go to your fork): the PRs opened there take
+        nothing more, their new matches and running rows go on in new PRs, and every row still ends in a PR or a release."""
+        for on in (True, False):
+            w = t.rows(t.world(seed=4))
+            for i in harness.BACKENDS.values():
+                i['rolling'] = on
+            pushed = []
+            fleet.git = lambda *a, **k: pushed.append(a) or ''
+            t.keep.setdefault('FORK', fleet.FORK)
+            t.run_minutes(w, 40, merge=7)
+            before = {n for n, p in w.prs.items() if p['state'] == 'OPEN'}
+            t.assertTrue(before)
+            w.ag.batches = json.loads(json.dumps(w.ag.batches))   # the restart (fleet.load), now with a fork
+            for b in w.ag.batches:
+                b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results'] and x not in b['released']]
+                b['running'] = {}
+            w.ag.busy = {k: 0 for k in w.ag.keys}
+            fleet.FORK = 'tester/cpp'
+            pushed.clear()
+            rows, made = {n: len(w.rows_of(w.prs[n])) for n in before}, len(w.prs)
+            t.run_minutes(w, 5)
+            if on:   # rolling: the next matches open a new draft at once, not when the old batch is done
+                t.assertGreater(len(w.prs), made)
+            t.run_minutes(w, 60, merge=7)
+            t.finish(w)
+            t.assertFalse([a for a in pushed if 'push' in a and 'origin' in a], 'pushed to the C++ repo after the restart')
+            t.assertEqual({n: len(w.rows_of(w.prs[n])) for n in before}, rows, 'an old PR took more rows')
+            t.assertTrue(len(w.prs) > len(before))
+            t.assertFalse([x for x in w.refused if x], 'a claim refused over rows held in no open PR')
+            fleet.FORK = ''
 
     def test_switched_on_and_off(t):
         """The setting changes between two starts: the batch in hand goes on under the other rules."""

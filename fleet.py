@@ -93,6 +93,13 @@ def head(b):
     return '%s:%s' % (FORK.split('/')[0], b['branch']) if FORK else b['branch']
 
 
+def moved(b):
+    """A batch whose PR branch is where this run no longer pushes: opened on the C++ repo before you lost push rights there
+    (or on your fork before you got them). It takes no more pushes: its new matches and running rows go on in a new PR
+    (advance splits it, settle carries them on), and the PR itself goes out for review as it is."""
+    return bool(b.get('pr')) and b.get('fork', '') != FORK
+
+
 def hist(runs):
     b = collections.Counter('1' if n <= 1 else '2-3' if n <= 3 else '4-8' if n <= 8 else '9-15' if n <= 15 else
                             '16-30' if n <= 30 else '31+' for n in runs)
@@ -1132,7 +1139,7 @@ def share(ag, b):
     """The agent's `share_near`: its closest misses go in the C++ repo's near-misses folder, as one commit on the batch's PR
     right before that goes out for review. Never sooner: nextbatch.py takes a function an open PR names, in a file name
     too, as that PR's, so a draft would keep everyone else off them for hours."""
-    if not harness.BACKENDS.get(ag.keys[0], {}).get('share_near') or not b.get('tip') or b.get('near'):
+    if not harness.BACKENDS.get(ag.keys[0], {}).get('share_near') or not b.get('tip') or b.get('near') or moved(b):
         return
     env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tempfile.gettempdir(), 'fleet-%s.idx' % ag.name))
     git('read-tree', b['tip'], env=env)
@@ -1362,7 +1369,7 @@ def open_pr(ag, b, ex):
         if open_prs() >= MAX_PRS:
             return 'full'
         git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))
-        b['tip'], b['pushed'] = tip, [r['addr'] for r in kept]
+        b['tip'], b['pushed'], b['fork'] = tip, [r['addr'] for r in kept], FORK
         with LOCK:   # rows still running: a draft, which can't merge and leave them held in no open PR (settle marks it ready)
             b['draft'] = bool(b['running'] or b['queue'])
         url = gh_body(['pr', 'create', '-R', CPP, '--head', head(b), '--base', 'main', '--title',
@@ -1465,10 +1472,13 @@ def late(b):
 
 
 def push_late(ag, b):
-    """Push a batch's late matches to its PR while that PR is open; returns the PR's state ('' with no PR). It returns only
-    once every match build kept is on the branch and recorded in b['pushed'] (or raises, recording nothing): its callers
-    release a late match that isn't in b['pushed'] by then as left out. Before the push, b['pushing'] records what goes
-    up, so a run stopped mid-push (a Restart) leaves a record the next run settles first (adopt_remote)."""
+    """Push a batch's late matches to its PR while that PR is open; returns the PR's state ('' with no PR, 'MOVED': moved).
+    It returns only once every match build kept is on the branch and recorded in b['pushed'] (or raises, recording
+    nothing): its callers release a late match that isn't in b['pushed'] by then as left out. Before the push,
+    b['pushing'] records what goes up, so a run stopped mid-push (a Restart) leaves a record the next run settles first
+    (adopt_remote)."""
+    if moved(b):
+        return 'MOVED'
     new = late(b)
     state = sh(['gh', 'pr', 'view', str(b['pr']), '-R', CPP, '--json', 'state', '-q', '.state']).strip() if b['pr'] else ''
     if b.get('pushing') and state == 'OPEN':   # a run stopped mid-push: did that push land?
@@ -1585,6 +1595,8 @@ def unblock(ag):
 
 
 def unblock_one(ag, b):
+    if moved(b):   # (its branch can't be pushed to from here: GitHub shows the conflict, a person merges)
+        return
     try:
         merge_main(ag, b)
     except Exception as e:   # the PR stays as it is: GitHub shows the conflict, and the next look tries again
@@ -1631,14 +1643,16 @@ def settle(ag, b):
                                        queue=[], running={}, results={}, final=False, settled=False, pr=None, branch=None,
                                        tip=None, base=None, pushed=[], released=[]))
         cur = ag.cur()
-        with LOCK:
+        with LOCK:   # handed over: the next batch's PR has them, and this one no longer does (not counted as in two PRs)
             for r in new:
                 cur['results'][r['addr']] = r
                 cur['rows'].append(['-', r['addr'], r['size'], ''])
                 cur.setdefault('carried', []).append(r['addr'])
-                b['pushed'].append(r['addr'])
+                b['results'].pop(r['addr'], None)
+                b.setdefault('handed', []).append(r['addr'])
+            b['rows'] = [x for x in b['rows'] if x[1] not in b['handed']]
     release(ag, b, [r for r in b['results'].values() if not r['exact'] and r['addr'] not in b['released']] +
-            [r for r in new if r['addr'] not in b['pushed']])
+            [r for r in new if r['addr'] not in b['pushed'] and r['addr'] not in b.get('handed', ())])
     if b.get('draft') and b['pr']:   # its last rows are done: the draft may merge now
         try:
             unblock_one(ag, b)
@@ -1948,7 +1962,7 @@ def split(ag, b, new=()):
         gone = set(b['pushed']) | set(b['released'])
         done = dict(b, rows=[r for r in b['rows'] if r[1] in gone], results={a: r for a, r in b['results'].items() if a in gone},
                     running={}, queue=[], line={}, final=True, settled=not new)   # (without new its PR was closed or merged by hand)
-        b.update({k: nxt[k] for k in ('num', 'pushed', 'released', 'release_urls', 'pr', 'branch', 'tip', 'base', 'carried', 'told', 'draft')},
+        b.update({k: nxt[k] for k in ('num', 'pushed', 'released', 'release_urls', 'pr', 'branch', 'tip', 'base', 'carried', 'told', 'draft', 'fork') if k in nxt},
                  check=nxt.get('check'), rows=[r for r in b['rows'] if r[1] not in gone],
                  results={a: r for a, r in b['results'].items() if a not in gone})
         ag.batches.insert(next(i for i, x in enumerate(ag.batches) if x is b), done)
@@ -1985,8 +1999,8 @@ def advance(ag, b):
                 return pr_wait(ag, b, n)
             doing(ag, 'batch %d: opening its draft PR (%d matches, the other rows go on)' % (b['num'], len(new)))
             full = open_pr(ag, b, new) == 'full'
-        elif len(b['pushed']) >= pr_rows(ag) and open_prs() < max(1, MAX_PRS - 1):
-            doing(ag, 'batch %d: #%d is full; opening the next draft PR' % (b['num'], b['pr']))
+        elif moved(b) or len(b['pushed']) >= pr_rows(ag) and open_prs() < max(1, MAX_PRS - 1):
+            doing(ag, 'batch %d: #%d %s; opening the next draft PR' % (b['num'], b['pr'], "is on a branch this run can't push to" if moved(b) else 'is full'))
             full = split(ag, b, new) == 'full'
         elif push_late(ag, b) != 'OPEN':
             return   # closed this minute: the next look moves its rows on
