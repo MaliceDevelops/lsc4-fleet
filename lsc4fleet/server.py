@@ -12,7 +12,7 @@ config.token_file(): only this user can read it), takes POSTs only from its own 
 and never returns a key.
 """
 import argparse, hmac, http.server, json, os, re, subprocess, threading, time
-from lsc4fleet import acls, batch_views, config, page_state, pinning, pr_alerts, report, sessions, settings_api
+from lsc4fleet import acls, batch_views, board_payload, config, map_pairing, page_state, pinning, pr_alerts, report, sessions, settings_api
 from lsc4fleet import standing, tools_hold, usage_limits, worker_view
 
 
@@ -186,9 +186,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json(settings_api.settings_view())
             if path == '/api/map-pc':   # "Sign this PC out", or "Pair" with the code the map's board showed, on this page
                 if body.get('action') == 'out':
-                    report.sign_out()
+                    map_pairing.sign_out()
                 elif body.get('action') == 'pair':
-                    report.pair(body.get('code', ''))
+                    map_pairing.pair(body.get('code', ''))
                 else:
                     raise ValueError('out or pair')
                 return self.send_json(settings_api.settings_view())
@@ -215,7 +215,7 @@ def main():
     ap.add_argument('--test-alert', type=int, metavar='SECS',
                     help='raise one test "merged" alert SECS seconds after start: checks the toast and the page end to end')
     args = ap.parse_args()
-    report.PORT = args.port   # report.py runs the map's commands through this portal, wherever settings.json says it should be
+    board_payload.PORT = args.port   # report.py runs the map's commands through this portal, wherever settings.json says it should be
     TOKEN[0] = config.new_token(args.port)   # never printed: fleet.py --open reads it from there
     if args.test_alert is not None:
         threading.Timer(args.test_alert, pr_alerts.alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()

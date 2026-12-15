@@ -69,7 +69,10 @@ The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (
 | `runner.py` | Running programs with a time limit on the whole process tree; `match.py`'s compiles |
 | `litellm_proxies.py` | The LiteLLM proxies some workers need, in a venv of their own |
 | `overnight.py` | The overnight control plane Muse's routes report to |
-| `report.py` | The board on the LSC4 map (off unless `report_to_map` is on) |
+| `report.py` | The board on the LSC4 map (off unless `report_to_map` is on): the loop that posts it |
+| `board_payload.py` | What goes on that board, and what never does (keys, paths) |
+| `map_pairing.py`, `map_keylock.py` | This PC's mailbox token; keys typed on the map, locked to this PC |
+| `map_commands.py` | What the board may ask this PC to do, each through the portal's own API |
 | `holders.py` | Who holds each unmatched function: you, a claim, an open PR |
 | `sandbox.py` | Compiles inside a Docker container (the `sandbox` setting) |
 | `server.py` | The portal on 127.0.0.1: its pass, its routes, and `main`, which starts the collectors |

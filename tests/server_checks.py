@@ -3,7 +3,7 @@ run in a process of their own: tests/test_selftests.py starts this file.   pytho
 import argparse, collections, contextlib, csv, glob, hashlib, hmac, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import acls, batch_views, config, litellm_proxies, page_state, pinning, pr_alerts, report, runner, server
+from lsc4fleet import acls, batch_views, board_payload, config, litellm_proxies, map_commands, map_keylock, map_pairing, page_state, pinning, pr_alerts, runner, server
 from lsc4fleet import sessions, settings_api, standing, tools_hold, usage_limits, worker_view
 
 
@@ -97,10 +97,10 @@ def selftest():
             assert call('/api/state', h) == 403 and call('/api/workers', h) == 403 and call('/api/settings', h) == 403 and call('/api/settings', dict(h, **post), b'{"max_prs": 1}') == 403
         assert call('/api/state', {'X-Portal-Token': server.TOKEN[0]}) == 200 and call('/style.css', {}) == 200   # its own files hold no secret
         assert call('/api/nothing', dict(post, **{'X-Portal-Token': server.TOKEN[0]}), b'{}') == 404
-        kp, report.PORT = report.PORT, srv.server_port   # the PC's own calls (the map's commands) carry it
+        kp, board_payload.PORT = board_payload.PORT, srv.server_port   # the PC's own calls (the map's commands) carry it
         try:
             config.token_file = lambda port: td + '/lsc4-fleet/portal-%d.token' % (1 if port == srv.server_port else port)
-            assert 'now' in report.portal('/api/state')
+            assert 'now' in board_payload.portal('/api/state')
             assert config.ours(srv.server_port)   # the review's port case: the portal proves it holds the pass; none is sent
             n = '0123456789abcdef' * 2
             r = json.load(urllib.request.urlopen('http://127.0.0.1:%d/api/hello?n=%s' % (srv.server_port, n), timeout=10))
@@ -118,16 +118,16 @@ def selftest():
             st = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Stranger)
             threading.Thread(target=st.serve_forever, daemon=True).start()
             config.token_file = lambda port: td + '/lsc4-fleet/portal-1.token'   # even with this start's pass in the file for its port
-            report.PORT = st.server_port
+            board_payload.PORT = st.server_port
             assert not config.ours(st.server_port)
             try:
-                report.portal('/api/key', {'agent': 'x', 'value': 'sk-x'}); assert False
+                board_payload.portal('/api/key', {'agent': 'x', 'value': 'sk-x'}); assert False
             except RuntimeError as e:
                 assert "isn't this app's own" in str(e)
             assert seen and all('X-Portal-Token' not in h and server.TOKEN[0] not in json.dumps(h) for h in seen), seen
             st.shutdown()
         finally:
-            report.PORT = kp
+            board_payload.PORT = kp
         # the review's folder case: others can change this app's folder, so Start (the page's or the map's) is refused
         # until it's fixed or this page OKs it once; the check itself only reads the permissions
         g, ran = vars(settings_api), []
@@ -340,49 +340,49 @@ def selftest():
         f = config.SETTINGS_FILE; config.SETTINGS_FILE = d + '/old.json'; config.write(config.SETTINGS_FILE, {'xdk': ''})
         assert config.load()['report_to_map'] is False; config.SETTINGS_FILE = f   # an older settings.json without it: stays off
         config.ME[:] = ['tester']
-        keep_w, report.WAIT = report.WAIT, d + '/w.json'   # the map's asks: done only on an OK here
+        keep_w, map_commands.WAIT = map_commands.WAIT, d + '/w.json'   # the map's asks: done only on an OK here
         try:
-            report.waits({'path_xdk': {'value': 'D:/xdk', 'at': 1}, 'add_opencode-free': {'preset': 'opencode-free', 'label': 'x', 'at': 1},
+            map_commands.waits({'path_xdk': {'value': 'D:/xdk', 'at': 1}, 'add_opencode-free': {'preset': 'opencode-free', 'label': 'x', 'at': 1},
                           'cli_muse': {'connect': 'codex-cli', 'at': 1}, 'cpp_repo': {'value': 'a/b', 'at': 1}})
-            report.waits(dict(report.waits(), cli_gone={'connect': 'codex-cli', 'at': 1}))
+            map_commands.waits(dict(map_commands.waits(), cli_gone={'connect': 'codex-cli', 'at': 1}))
             assert set(settings_api.settings_view()['wait']) == {'path_xdk', 'add_opencode-free', 'cli_muse', 'cpp_repo'}   # not a gone agent's
             ok = lambda n: settings_api.map_wait(n, True, settings_api.settings_view()['wait'][n])   # the OK carries the ask as the page showed it
             shown = settings_api.settings_view()['wait']['cpp_repo']   # the review's swap: the page shows a/b, then the map asks for another
-            report.waits(dict(report.waits(), cpp_repo={'value': 'evil/fork', 'at': 2}))
+            map_commands.waits(dict(map_commands.waits(), cpp_repo={'value': 'evil/fork', 'at': 2}))
             for seen in (shown, None, {}):
                 try:
                     settings_api.map_wait('cpp_repo', True, seen); assert False
                 except ValueError as e:
-                    assert 'changed since' in str(e) and config.load()['cpp_repo'] != 'evil/fork' and report.waits()['cpp_repo']['value'] == 'evil/fork'
+                    assert 'changed since' in str(e) and config.load()['cpp_repo'] != 'evil/fork' and map_commands.waits()['cpp_repo']['value'] == 'evil/fork'
             settings_api.map_wait('path_xdk', False)
-            assert config.load()['xdk'] == 'C:/x/XDK' and 'path_xdk' not in report.waits()   # No: nothing changes
+            assert config.load()['xdk'] == 'C:/x/XDK' and 'path_xdk' not in map_commands.waits()   # No: nothing changes
             ok('add_opencode-free')
-            assert config.load()['agents'][-1]['connect'] == 'opencode-cli' and 'add_opencode-free' not in report.waits()
+            assert config.load()['agents'][-1]['connect'] == 'opencode-cli' and 'add_opencode-free' not in map_commands.waits()
             try:
                 ok('cli_muse'); assert False
             except ValueError as e:
                 assert 'has keys' in str(e) and config.load()['agents'][0]['connect'] == 'direct'   # muse has a key now: refused
-            report.waits({'cli_opencodefree': {'connect': 'codex-cli', 'at': 1}, 'lm_opencodefree': {'litellm_model': 'openai/x', 'at': 1}})
+            map_commands.waits({'cli_opencodefree': {'connect': 'codex-cli', 'at': 1}, 'lm_opencodefree': {'litellm_model': 'openai/x', 'at': 1}})
             ok('cli_opencodefree'); ok('lm_opencodefree')
             assert config.load()['agents'][-1]['litellm_model'] == 'openai/x'
             assert config.load()['agents'][-1]['connect'] == 'codex-cli'
             # the review's route case: a switch to LiteLLM waits with the route it gives; OK'd only while it still gives it
-            report.waits({'lm_opencodefree': {'connect': 'litellm', 'route': 'openai/x', 'at': 1}})
+            map_commands.waits({'lm_opencodefree': {'connect': 'litellm', 'route': 'openai/x', 'at': 1}})
             shown = settings_api.settings_view()['wait']['lm_opencodefree']
             settings_api.save_settings({'agents': [dict(b, litellm_model='', api_model='vertex_ai/y') if b['name'] == 'opencodefree' else b for b in config.load()['agents']]})
             try:
                 settings_api.map_wait('lm_opencodefree', True, shown); assert False
             except ValueError as e:
                 assert 'would not be openai/x' in str(e) and config.load()['agents'][-1]['connect'] == 'codex-cli'
-            report.waits({'lm_opencodefree': {'connect': 'litellm', 'api_model': 'openai/x', 'route': 'openai/x', 'at': 1}})
+            map_commands.waits({'lm_opencodefree': {'connect': 'litellm', 'api_model': 'openai/x', 'route': 'openai/x', 'at': 1}})
             ok('lm_opencodefree')
             assert (config.load()['agents'][-1]['connect'], config.load()['agents'][-1]['api_model']) == ('litellm', 'openai/x')
             # the review's key case: a key from the map opens and is saved only on this OK, for the agent, model and address shown
             mu = config.load()['agents'][0]
-            ku, opened = report.unseal, {'agent': 'muse', 'to': report.dest(mu), 'key': 'sk-map-0123456789', 't': 1}
-            report.unseal = lambda k, ct: opened
+            ku, opened = map_keylock.unseal, {'agent': 'muse', 'to': board_payload.dest(mu), 'key': 'sk-map-0123456789', 't': 1}
+            map_keylock.unseal = lambda k, ct: opened
             try:
-                report.waits({'addkey_aaaaaaaaaaaa': {'agent': 'muse', 'model': 'm', 'to': report.dest(mu), 'kid': '0' * 16, 'ct': ['Z' * 512], 'at': 1}})
+                map_commands.waits({'addkey_aaaaaaaaaaaa': {'agent': 'muse', 'model': 'm', 'to': board_payload.dest(mu), 'kid': '0' * 16, 'ct': ['Z' * 512], 'at': 1}})
                 shown = settings_api.settings_view()['wait']['addkey_aaaaaaaaaaaa']
                 assert 'ct' not in shown and shown['model'] == 'm' and 'Z' * 512 not in json.dumps(settings_api.settings_view())
                 setm = lambda m: settings_api.save_settings({'agents': [dict(b, api_model=m) if b['name'] == 'muse' else b for b in config.load()['agents']]})
@@ -394,56 +394,56 @@ def selftest():
                 setm('m')
                 settings_api.map_wait('addkey_aaaaaaaaaaaa', True, shown)
                 assert config.load()['agents'][0]['keys'] == ['muse_1', 'muse_2'] and config.keys()['muse_2'] == 'sk-map-0123456789'
-                assert 'addkey_aaaaaaaaaaaa' not in report.waits()
-                report.waits({'addkey_bbbbbbbbbbbb': {'agent': 'muse', 'model': 'm', 'to': report.dest(mu), 'kid': '0' * 16, 'ct': ['Y' * 512], 'at': 1}})
+                assert 'addkey_aaaaaaaaaaaa' not in map_commands.waits()
+                map_commands.waits({'addkey_bbbbbbbbbbbb': {'agent': 'muse', 'model': 'm', 'to': board_payload.dest(mu), 'kid': '0' * 16, 'ct': ['Y' * 512], 'at': 1}})
                 settings_api.map_wait('addkey_bbbbbbbbbbbb', False)   # No: nothing saved
-                assert config.load()['agents'][0]['keys'] == ['muse_1', 'muse_2'] and report.waits() == {}
+                assert config.load()['agents'][0]['keys'] == ['muse_1', 'muse_2'] and map_commands.waits() == {}
             finally:
-                report.unseal = ku
+                map_keylock.unseal = ku
             # an agent with keys: a new model from the map only on this OK, and never one that sends them elsewhere
-            report.waits({'model_muse': {'api_model': 'm2', 'was': 'm', 'at': 1}})
+            map_commands.waits({'model_muse': {'api_model': 'm2', 'was': 'm', 'at': 1}})
             ok('model_muse')
             assert config.load()['agents'][0]['api_model'] == 'm2' and config.load()['agents'][0]['keys'] == ['muse_1', 'muse_2']
             settings_api.save_settings({'agents': [dict(b, connect='litellm', litellm_model='') if b['name'] == 'muse' else b for b in config.load()['agents']]})
-            report.waits({'model_muse': {'api_model': 'bedrock/x', 'was': 'm2', 'at': 1}})
+            map_commands.waits({'model_muse': {'api_model': 'bedrock/x', 'was': 'm2', 'at': 1}})
             try:
                 ok('model_muse'); assert False
             except ValueError as e:
                 assert 'elsewhere' in str(e) and config.load()['agents'][0]['api_model'] == 'm2'
             settings_api.save_settings({'agents': [dict(b, connect='direct') if b['name'] == 'muse' else b for b in config.load()['agents']]})
-            report.waits({'portal_port': {'value': 8799, 'at': 1}})   # the review's port case
+            map_commands.waits({'portal_port': {'value': 8799, 'at': 1}})   # the review's port case
             assert settings_api.settings_view()['wait'] == {'portal_port': {'value': 8799, 'at': 1}}
             ok('portal_port')
             assert config.load()['portal_port'] == 8799
             config.drop_key('muse', 'muse_2')   # as the tests below expect it
         finally:
-            report.WAIT = keep_w
+            map_commands.WAIT = keep_w
         assert 'sk-secret' not in json.dumps(settings_api.settings_view()) and settings_api.settings_view()['settings']['agents'][0]['keys'] == [{'name': 'muse_1', 'set': True}]
-        keep_w, report.WAIT = report.WAIT, d + '/w3.json'   # a PC paired as you after this one: OK or No goes to the map
-        kp, said = report.pair_ok, []
-        report.pair_ok = lambda i, ok: said.append((i, ok))
+        keep_w, map_commands.WAIT = map_commands.WAIT, d + '/w3.json'   # a PC paired as you after this one: OK or No goes to the map
+        kp, said = map_pairing.pair_ok, []
+        map_pairing.pair_ok = lambda i, ok: said.append((i, ok))
         try:
-            report.waits({'pair_0123456789ab': {'id': '0123456789ab', 'at': 5}, 'pair_abcdefabcdef': {'id': 'abcdefabcdef', 'at': 6}})
+            map_commands.waits({'pair_0123456789ab': {'id': '0123456789ab', 'at': 5}, 'pair_abcdefabcdef': {'id': 'abcdefabcdef', 'at': 6}})
             assert set(settings_api.settings_view()['wait']) == {'pair_0123456789ab', 'pair_abcdefabcdef'}
             settings_api.map_wait('pair_0123456789ab', True, settings_api.settings_view()['wait']['pair_0123456789ab'])
             settings_api.map_wait('pair_abcdefabcdef', False)
-            assert said == [('0123456789ab', True), ('abcdefabcdef', False)] and report.waits() == {}
-            report.waits({'pair_0123456789ab': {'id': '0123456789ab', 'at': 5}})
-            report.pair_ok = lambda i, ok: (_ for _ in ()).throw(RuntimeError('the mailbox said 500'))
+            assert said == [('0123456789ab', True), ('abcdefabcdef', False)] and map_commands.waits() == {}
+            map_commands.waits({'pair_0123456789ab': {'id': '0123456789ab', 'at': 5}})
+            map_pairing.pair_ok = lambda i, ok: (_ for _ in ()).throw(RuntimeError('the mailbox said 500'))
             try:
                 settings_api.map_wait('pair_0123456789ab', True, {'id': '0123456789ab', 'at': 5}); assert False
             except ValueError as e:
-                assert 'mailbox' in str(e) and 'pair_0123456789ab' in report.waits()   # not lost: OK again
+                assert 'mailbox' in str(e) and 'pair_0123456789ab' in map_commands.waits()   # not lost: OK again
         finally:
-            report.WAIT, report.pair_ok = keep_w, kp
-        keep_w, report.WAIT = report.WAIT, d + '/w2.json'   # a key removed from the map: only on an OK here
+            map_commands.WAIT, map_pairing.pair_ok = keep_w, kp
+        keep_w, map_commands.WAIT = map_commands.WAIT, d + '/w2.json'   # a key removed from the map: only on an OK here
         try:
-            report.waits({'drop_muse_1': {'agent': 'muse', 'key': 'muse_1', 'at': 1}, 'drop_gone_1': {'agent': 'gone', 'key': 'gone_1', 'at': 1}})
+            map_commands.waits({'drop_muse_1': {'agent': 'muse', 'key': 'muse_1', 'at': 1}, 'drop_gone_1': {'agent': 'gone', 'key': 'gone_1', 'at': 1}})
             assert set(settings_api.settings_view()['wait']) == {'drop_muse_1'} and config.load()['agents'][0]['keys'] == ['muse_1']
-            settings_api.map_wait('drop_muse_1', True, report.waits()['drop_muse_1'])
-            assert config.load()['agents'][0]['keys'] == [] and 'muse_1' not in config.keys() and not report.waits().get('drop_muse_1')
+            settings_api.map_wait('drop_muse_1', True, map_commands.waits()['drop_muse_1'])
+            assert config.load()['agents'][0]['keys'] == [] and 'muse_1' not in config.keys() and not map_commands.waits().get('drop_muse_1')
         finally:
-            report.WAIT = keep_w
+            map_commands.WAIT = keep_w
         import types
         kw = tools_hold.tools_held, config.git, config.workers, subprocess.run   # Dry-run runs the Rust repo's nextbatch: not while its tools/ is held
         said, gits = [], []

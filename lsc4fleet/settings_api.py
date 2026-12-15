@@ -2,7 +2,7 @@
 hide, folder-permission and map OKs, the long jobs (set up, check, test an agent, dry run), and starting or stopping
 the fleet."""
 import hashlib, json, os, re, subprocess, threading, time
-from lsc4fleet import acls, config, litellm_proxies, page_state, pinning, report, runner, sessions, tools_hold
+from lsc4fleet import acls, board_payload, config, litellm_proxies, map_commands, map_keylock, map_pairing, page_state, pinning, runner, sessions, tools_hold
 
 
 def check_line(r):
@@ -66,7 +66,7 @@ def settings_view():
     except Exception:
         push = None
     try:   # git changed since you OK'd it (pinning.exe): the page still shows, with that OK at its top
-        tools = report.tools_change(s)
+        tools = board_payload.tools_change(s)
     except RuntimeError:
         tools = {}
     ks = config.keys()
@@ -75,28 +75,28 @@ def settings_view():
     names, kn = {a['name'] for a in s['agents']}, {k['name'] for a in s['agents'] for k in a['keys']}
     return {'settings': s, 'presets': config.PRESETS, 'me': me, 'push': push, 'jobs': JOBS, 'running': fleet_running(),
             # the map's asks: OK them here (an agent's that is gone, nothing)
-            'wait': {k: report.shown(x) for k, x in report.waits().items() if k in names or k[4:] in names and k.startswith('cli_')
+            'wait': {k: map_commands.shown(x) for k, x in map_commands.waits().items() if k in names or k[4:] in names and k.startswith('cli_')
                      or k[3:] in names and k.startswith('lm_') or k[6:] in names and k.startswith('model_')
                      or k.startswith(('add_', 'pair_')) or k.startswith('addkey_') and x.get('agent') in names
                      or k[5:] in kn and k.startswith('drop_') or k in ('cpp_repo', 'rust_repo', 'portal_port', 'path_xdk', 'path_image')},
             'tools': tools,   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
             'acl': acl_view(s),   # the warning boxes: folders others can change, what Codex and OpenCode wait for
-            'map': report.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
+            'map': map_pairing.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
 
 
 def map_wait(name, ok, seen=None):
-    """OK (or No) on this page for one of the map's asks (report.waits): it is done only now, as asked then. An OK
+    """OK (or No) on this page for one of the map's asks (map_commands.waits): it is done only now, as asked then. An OK
     carries the ask as the page showed it; one the map changed since is refused, so the OK can't approve what wasn't shown."""
-    w, s = report.waits(), config.load()
+    w, s = map_commands.waits(), config.load()
     x = w.pop(name, None)
-    if x and ok and report.shown(x) != seen:
+    if x and ok and map_commands.shown(x) != seen:
         raise ValueError('that ask changed since this page showed it: look at it again')
     if x and name.startswith('pair_'):   # a PC paired as you after this one: OK or No goes to the map, both ways
         try:
-            report.pair_ok(x['id'], ok)
+            map_pairing.pair_ok(x['id'], ok)
         except RuntimeError as e:   # the ask stays; try again
             raise ValueError(str(e)) from None
-        return report.waits(w)
+        return map_commands.waits(w)
     if x and ok and name in ('cpp_repo', 'rust_repo', 'portal_port'):
         save_settings({name: x['value']})
     elif x and ok and name in ('path_xdk', 'path_image'):
@@ -104,12 +104,12 @@ def map_wait(name, ok, seen=None):
     elif x and ok and name.startswith('drop_'):   # a key removed, as the map asked
         config.drop_key(x['agent'], x['key'])
     elif x and ok and name.startswith('add_'):   # an AI app on this PC, added as the map asked
-        save_settings({'agents': report.add_agent(s['agents'], config.PRESETS, x['preset'])[0]})
+        save_settings({'agents': map_commands.add_agent(s['agents'], config.PRESETS, x['preset'])[0]})
     elif x and ok and name.startswith('addkey_'):   # a key typed on the map, locked to this PC: opened and saved only now
         a = next((a for a in s['agents'] if a['name'] == x['agent']), None)
-        if not a or report.dest(a) != x['to'] or report.model(a) != x['model']:
+        if not a or board_payload.dest(a) != x['to'] or board_payload.model(a) != x['model']:
             raise ValueError("%s's address or model changed since the map sent that key: press No, and type it again" % x['agent'])
-        o = report.unseal(x['kid'], x['ct'])
+        o = map_keylock.unseal(x['kid'], x['ct'])
         if not isinstance(o, dict) or o.get('agent') != a['name'] or o.get('to') != x['to'] or not isinstance(o.get('key'), str):
             raise ValueError('that key did not open: press No, and type it again')
         config.add_key(a['name'], o['key'])
@@ -117,7 +117,7 @@ def map_wait(name, ok, seen=None):
         a = next((a for a in s['agents'] if a['name'] == name[6:]), None)
         if not a:
             raise ValueError('%s is gone' % name[6:])
-        if report.dest(dict(a, api_model=x['api_model'])) != report.dest(a):   # where its keys go: only its card here changes that
+        if board_payload.dest(dict(a, api_model=x['api_model'])) != board_payload.dest(a):   # where its keys go: only its card here changes that
             raise ValueError("that model would send %s's keys elsewhere now: change it in its card here" % a['name'])
         save_settings({'agents': [dict(b, api_model=x['api_model']) if b is a else b for b in s['agents']]})
     elif x and ok:   # an agent's new connection (cli_<name>), LiteLLM model (lm_<name>) or address (<name>)
@@ -129,10 +129,10 @@ def map_wait(name, ok, seen=None):
             raise ValueError('%s has keys now: change it in its card here' % a['name'])
         new = {'connect': x['connect']} if name.startswith('cli_') else {k: x[k] for k in ('connect', 'litellm_model', 'api_model') if k in x} \
             if name.startswith('lm_') else {'base_url': x['base_url']}
-        if name.startswith('lm_') and 'route' in x and report.route(dict(a, **new)) != x['route']:   # its card changed since
+        if name.startswith('lm_') and 'route' in x and board_payload.route(dict(a, **new)) != x['route']:   # its card changed since
             raise ValueError("%s's LiteLLM route would not be %s now: look at it again" % (n, x['route'] or '(none)'))
         save_settings({'agents': [dict(b, **new) if b is a else b for b in s['agents']]})
-    report.waits(w)
+    map_commands.waits(w)
 
 
 RUNNING = [0, [], {}]   # when read, what, and since when each runs: the settings page polls every 2 s, PowerShell takes about one

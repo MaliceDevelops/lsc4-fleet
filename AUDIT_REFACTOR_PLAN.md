@@ -239,7 +239,8 @@ lsc4-fleet/
     pinning.py acls.py tools_hold.py runner.py litellm_proxies.py                                   from config.py
     harness.py                    one row's conversation, its prompt, the command line            split: done
     source_rules.py model_calls.py cli_agents.py compile_compare.py seeds.py row_commit.py          from harness.py
-    report.py                     next: the map board's pairing, payload, commands
+    report.py                     the map board's loop and command line                        split: done
+    board_payload.py map_pairing.py map_keylock.py map_commands.py                               from report.py
     search.py helper.py provider.py overnight.py holders.py sandbox.py harness_feedback.py   already one job each
     server.py                     the portal's code, out of the folder it serves: pass, routes, main  split: done
     page_state.py sessions.py batch_views.py standing.py pr_alerts.py usage_limits.py settings_api.py   from server.py
@@ -291,7 +292,8 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
   portal's code moved out of `portal/` (which served it) into `lsc4fleet/server.py` and `worker_view.py`, their checks
   into `tests/`. Then `server.py` split into 8 files of 40 to 316
   lines. `harness.py`'s and `report.py`'s checks moved to `tests/`, then `harness.py` split
-  into 7 files of 82 to 405 lines. Next: `report.py`. The open PRs that change these files get ported onto the new layout when they land.
+  into 7 files of 82 to 405 lines, and `report.py` into 5 of 95 to 304. Phase 3 is done for
+  the Python; `agents.js` (the tiers split) is left. The open PRs that change these files get ported onto the new layout when they land.
 
 The live Muse fleet keeps running `main` as it is until its free period ends (12-16, 01:59 local) or a quiet gap,
 and is restarted onto new code only after its tests pass.
