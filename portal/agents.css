@@ -255,3 +255,5 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 .u{border-top:1px solid var(--line);padding:10px 0}
 .u small,li small.bad{display:block}
 .bad,#near .lo{color:var(--red)}#near .hi{color:var(--mint)}#near .mid{color:var(--orange)}
+.sizeTable summary{cursor:pointer;color:var(--mint);padding:6px 20px;font-size:13px}
+.sizeTable .scroll{max-height:none;padding:0 8px}

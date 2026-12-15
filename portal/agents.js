@@ -456,6 +456,14 @@ function renderStanding(S){
       (m?'Muse <b>'+share(m.exact,m.tried)+'</b> of '+fmt(m.tried)+' tried':'Muse: not tried')+'</span></div>'+
       (r.hi===512?'<div class="capLine">Muse takes rows up to 512 B</div>':'');
   }).join('');
+  // the same numbers as a table, every column (it was the Portal page's By size: billy 12-15)
+  const cols=[['Done',r=>fmt(r.matched)],['Left',r=>fmt(r.total-r.matched)],['Open to you',r=>r.held?'<b>'+fmt(r.held.open||0)+'</b>':'…'],
+    ['Yours now',r=>r.held?fmt(r.held.yours||0):'…'],['Network',r=>r.held?fmt(r.held.network||0):'…'],["Others' hand-outs",r=>r.held?fmt(r.held.handout||0):'…'],
+    ['Claimed by others',r=>r.held?fmt(r.held.claimed||0):'…'],['Other',r=>r.held?fmt((r.held.pr||0)+(r.held.not_out||0)):'…'],['Total',r=>fmt(r.total)],
+    ['Code matched',r=>bytes(r.matched_bytes)+' of '+bytes(r.bytes)],['Muse tried',r=>r.muse?fmt(r.muse.tried):'–'],['Muse matched',r=>r.muse?share(r.muse.exact,r.muse.tried):'–'],
+    ['Typical compiles',r=>r.muse?fmt(r.muse.compiles):'–'],['Typical time a row',r=>r.muse&&r.muse.minutes!=null?r.muse.minutes+' min':'–']];
+  $('sizeTable').innerHTML='<table><thead><tr><th>Size</th><th>Matched</th>'+cols.map(c=>'<th>'+esc(c[0])+'</th>').join('')+'</tr></thead><tbody>'+
+    (Z||[]).map(r=>'<tr><th>'+esc(r.label)+'</th><td>'+share(r.matched,r.total)+'</td>'+cols.map(c=>'<td>'+c[1](r)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
 }
 function renderPRs(P){   // billy 12-15: the agents' pull requests on this page too, open ones first, then the latest closed
   if(!P)return;
