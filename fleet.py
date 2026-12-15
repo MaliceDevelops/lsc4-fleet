@@ -459,10 +459,11 @@ def show_links(url, t, s):
         print('\n  ' + bold + head + off)
         for name, href, short in rows:
             hrefs.append(href)
-            print('   %s%d%s  %s%s%s%s  %s' % (red + bold, len(hrefs), off, blue + bold, link(href, name), off, ' ' * (16 - len(name)),
-                                          dim + link(href, short) + off if osc else href))
-    print('\n  ' + dim + 'Press a number to open that page (or %s a link).' % ('Cmd+click' if sys.platform == 'darwin' else 'Ctrl+click') +
-          ' Ctrl+C or closing this window stops the fleet program\n  (every agent and these pages). What it does shows below.'
+            print('   %s%d%s  %s%s%s  %s' % (red + bold, len(hrefs), off, bold, name.ljust(16), off,   # (billy: the link is the blue part)
+                                       blue + (link(href, short) if osc else href) + off))
+    print('\n  ' + dim + "Press a page's number on your keyboard to open it, or %s its blue link." % (
+          'Cmd+click' if sys.platform == 'darwin' else 'Ctrl+click') +
+          '\n  Ctrl+C or closing this window stops the fleet program (every agent and these pages). What it does shows below.'
           + off + '\n')
     return hrefs
 
