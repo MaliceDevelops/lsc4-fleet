@@ -34,7 +34,7 @@ h1{font-size:32px;line-height:1.3;margin:0;letter-spacing:-1.2px}
 .primary,.primary:hover{background:var(--mint);color:#0d3222;border-color:transparent}
 #freeze{border-color:transparent;background:none;color:var(--muted)}
 #configure svg{width:17px;vertical-align:middle;margin:-2px 7px 0 0;stroke:currentColor;fill:none;stroke-width:1.5}
-#notice{margin-bottom:16px;background:#352d22;border:1px solid #605137;color:#fdd694;padding:10px 17px;border-radius:9px;overflow-wrap:anywhere}
+#notice,#stuck{margin-bottom:16px;background:#352d22;border:1px solid #605137;color:#fdd694;padding:10px 17px;border-radius:9px;overflow-wrap:anywhere}
 .workspace{display:grid;grid-template-columns:minmax(0,1fr) clamp(315px,27vw,396px);gap:20px;align-items:start}
 .primaryColumn,aside,#progress{display:grid;gap:16px;min-width:0}
 section,#controls{border:1px solid var(--line);background:var(--card);border-radius:14px;min-width:0;overflow:hidden}
@@ -270,3 +270,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
   .hist,.nearList,.nowKpis{padding-left:12px;padding-right:12px}
   .nowAgent{padding:10px 12px}
 }
+/* the "scripts didn't load" note: shown only if the page's scripts haven't removed it 5 s after the page loads */
+.late{animation:late-appear 0s linear 5s both}
+@keyframes late-appear{from{visibility:hidden}to{visibility:visible}}

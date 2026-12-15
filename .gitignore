@@ -6,3 +6,5 @@ state/
 __pycache__/
 *.tmp
 node_modules/
+# built from portal-src/ by npm run build (start.cmd does it)
+portal/js/

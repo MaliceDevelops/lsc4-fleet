@@ -1,0 +1,32 @@
+{
+  // The portal's scripts. Every .ts file here compiles to the same path under portal/js/ (`npm run build`), which is
+  // not in git: start.cmd builds it, and the portal refuses to serve it while it's older than these sources.
+  // Each page loads its main.js as an ES module (<script type="module">) and the browser follows the imports, so
+  // nothing is bundled, minified or rewritten for old browsers: the .js the browser runs reads like the .ts.
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "es2022",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": [],
+    "rootDir": ".",
+    "outDir": "../portal/js",
+
+    // Type safety: everything strict, and the checks strict mode leaves out.
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "forceConsistentCasingInFileNames": true,
+
+    "removeComments": false,
+    "newLine": "lf",
+    "noEmitOnError": true
+  },
+  "include": ["**/*.ts"]
+}

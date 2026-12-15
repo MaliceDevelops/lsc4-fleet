@@ -1,7 +1,7 @@
 """The portal's Agents page data and its page routes.   python -I tests/test_portal.py"""
 import http.client, http.server, json, os, sys, tempfile, threading, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import batch_views, server
+from lsc4fleet import batch_views, portal_build, server
 
 
 def result(addr, score, exact=False):
@@ -82,10 +82,62 @@ class Pages(unittest.TestCase):
     def test_the_agents_page_itself_is_served(self):
         self.assertEqual(self.get('/agents.html')[0], 200)
 
+    def test_the_pages_scripts_are_refused_while_their_build_is_older_than_portal_src(self):
+        stale = portal_build.stale
+        try:
+            portal_build.stale = lambda: True
+            self.assertEqual(self.get('/js/agents/main.js')[0], 503)
+            self.assertEqual(self.get('/agents.html')[0], 200)   # the page itself still loads, to show how to build
+            portal_build.stale = lambda: False
+            self.assertNotEqual(self.get('/js/agents/main.js')[0], 503)
+        finally:
+            portal_build.stale = stale
+
     def test_the_portals_own_code_is_never_served(self):
         # it lived in portal/, so any program on this PC could read it there without the pass
         for path in ('/server.py', '/workers.py', '/worker_view.py', '/../server.py', '/../lsc4fleet/server.py'):
             self.assertEqual(self.get(path)[0], 404, path)
+
+
+
+class PortalBuild(unittest.TestCase):
+    """portal/js/ counts as stale while it is missing or older than portal-src/ or the npm files."""
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        root = self.dir.name
+        self.saved = portal_build.SOURCES, portal_build.OUTPUT, portal_build.NPM_FILES
+        portal_build.SOURCES, portal_build.OUTPUT = root + '/portal-src', root + '/portal/js'
+        portal_build.NPM_FILES = (root + '/package.json', root + '/package-lock.json')
+        self.source = self.write(portal_build.SOURCES + '/agents/main.ts', 100)
+        self.write(portal_build.NPM_FILES[0], 100)
+
+    def tearDown(self):
+        portal_build.SOURCES, portal_build.OUTPUT, portal_build.NPM_FILES = self.saved
+        self.dir.cleanup()
+
+    def write(self, path, mtime):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('x')
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def test_no_build_yet_is_stale(self):
+        self.assertTrue(portal_build.stale())
+
+    def test_a_build_newer_than_its_sources_is_fresh(self):
+        self.write(portal_build.OUTPUT + '/agents/main.js', 200)
+        self.assertFalse(portal_build.stale())
+
+    def test_a_source_changed_since_the_build_is_stale(self):
+        self.write(portal_build.OUTPUT + '/agents/main.js', 200)
+        os.utime(self.source, (300, 300))
+        self.assertTrue(portal_build.stale())
+
+    def test_a_new_package_lock_is_stale(self):
+        self.write(portal_build.OUTPUT + '/agents/main.js', 200)
+        self.write(portal_build.NPM_FILES[1], 300)
+        self.assertTrue(portal_build.stale())
 
 
 if __name__ == '__main__':

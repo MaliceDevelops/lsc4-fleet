@@ -1,0 +1,36 @@
+/* The "Matching tiers" switches (portal-src/shared/tiers.ts), on the Agents page and the settings page.
+   --on: the color of a tier that is on, from the page's own palette. */
+#tiers { padding: 16px 20px; margin: 0 0 16px; --on: var(--mint, var(--fg-cash)); font: 14px/1.5 "Segoe UI", system-ui, sans-serif }
+#tiers .tier-title { display: flex; align-items: center; gap: 12px; margin-bottom: 12px }
+#tiers strong { font-size: 16px; letter-spacing: -.3px }
+#tiers .tier-count, #tiers .tier-message { font-size: 12px; color: var(--muted) }
+#tiers .tier-message { margin-top: 10px }
+#tiers .tier-all { margin-left: auto; padding: 3px 9px; font-size: 12px }
+#tiers .tier-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px }
+#tiers button[role=switch] {
+  display: block; position: relative; padding: 10px 12px; text-align: left; border: 1px solid var(--line);
+  background: #10151b; color: var(--muted); border-radius: 9px; line-height: 1.5; white-space: normal
+}
+#tiers button[role=switch][aria-checked=true] {
+  border-color: color-mix(in srgb, var(--on) 32%, transparent); color: var(--on);
+  background: color-mix(in srgb, var(--on) 5%, #13191d)
+}
+#tiers button[role=switch]:focus-visible { outline: 2px solid var(--on); outline-offset: 3px }
+#tiers button[role=switch]:hover { border-color: var(--on) }
+#tiers button[role=switch] b { font-size: 14px; display: block; margin-right: 34px }
+#tiers button[role=switch] span { display: block; color: #abb6c3; font-size: 12px; font-weight: 400; margin-top: 3px }
+/* the switch drawn at each tier's top right: its track, then its knob */
+#tiers button[role=switch]::before, #tiers button[role=switch]::after {
+  content: ""; position: absolute; top: 13px; right: 11px; width: 30px; height: 16px; border-radius: 18px; background: #59636e
+}
+#tiers button[role=switch]::after { width: 12px; height: 12px; top: 15px; right: 27px; background: #fff }
+#tiers button[aria-checked=true]::before { background: var(--on) }
+#tiers button[aria-checked=true]::after { right: 13px; background: #113028 }
+@media (max-width: 960px) { #tiers .tier-options { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+@media (max-width: 540px) {
+  #tiers { padding: 12px }
+  #tiers .tier-title { gap: 6px; flex-wrap: wrap }
+  #tiers button[role=switch] { padding: 8px }
+  #tiers button[role=switch] b { font-size: 12px }
+  #tiers .tier-options { gap: 6px }
+}

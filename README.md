@@ -81,7 +81,8 @@ checks and installs what's missing (with your OK), and does the setup. It starts
    earlier on your PATH isn't run; your own PATH is only where the OK looks for them. If `state\pins.json`, where all
    this is recorded, can't be read, the fleet runs none of them until you OK again.
 1. Double-click `start.cmd`. It installs what Python needs (wheels only, from PyPI, each checked against
-   `requirements.txt`'s hashes, with no pip config file or `PIP_` variable read) and opens the settings page,
+   `requirements.txt`'s hashes, with no pip config file or `PIP_` variable read), builds the portal's pages with
+   Node.js when they changed (`npm ci` installs only what `package-lock.json` pins), and opens the settings page,
    http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start and
    answers only calls that carry it, so other programs and other users of this PC can't drive it. If something else
    holds the port and can't prove it's this app's page, start.cmd stops and opens nothing.
@@ -111,6 +112,7 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 ## What you need
 
 - Windows 10 or 11, Python 3.12 or newer, Git, and the GitHub CLI signed in (`gh auth login`) with access to both repos.
+- Node.js (the LTS, from nodejs.org): `start.cmd` builds the portal's pages with it.
 - **Your own** XDK compiler (cl 14.00.6251): the C++ repo's `SETUP.md`.
 - **Your own** TU8 `image.bin`, built from your own disc: the Rust repo's `JOIN.md`, "Build the TU8 image".
 - **Your own** API keys or subscriptions, never anyone else's: every claim and PR is made as you.

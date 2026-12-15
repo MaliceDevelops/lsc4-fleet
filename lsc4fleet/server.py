@@ -12,7 +12,8 @@ config.token_file(): only this user can read it), takes POSTs only from its own 
 and never returns a key.
 """
 import argparse, hmac, http.server, json, os, re, subprocess, threading, time
-from lsc4fleet import acls, batch_views, board_payload, config, map_pairing, page_state, pinning, pr_alerts, report, sessions, settings_api
+from lsc4fleet import acls, batch_views, board_payload, config, map_pairing, page_state, pinning, portal_build, pr_alerts, report
+from lsc4fleet import sessions, settings_api
 from lsc4fleet import standing, tools_hold, usage_limits, worker_view
 
 
@@ -87,6 +88,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json(worker_view.view({a: settings_api.RUNNING[2].get(a, 0) for a in settings_api.fleet_running()}))
         if path == '/api/settings':
             return self.send_json(settings_api.settings_view())
+        if path.startswith('/js/') and portal_build.stale():   # never old code: the page's note says how to build it
+            return self.send_error(503, 'The portal scripts are older than portal-src: run start.cmd again, or npm run build')
         if path == '/lock-ai-settings.cmd':   # the admin's step, as text to read here first (the page never runs it)
             b = open(config.HERE + '/lock-ai-settings.cmd', 'rb').read()
             self.send_response(200)

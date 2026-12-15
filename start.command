@@ -32,6 +32,9 @@ export PIP_CONFIG_FILE=/dev/null
 rc=$?
 if [ $rc -eq 1 ]; then fail ""; elif [ $rc -eq 2 ]; then read -n 1 -s -r -p "Press any key to go on."; echo; fi
 
+# the portal's pages are TypeScript, built to portal/js with Node.js when they changed (a stale build isn't served)
+.venv/bin/python -I config.py --build-portal || fail ""
+
 # the portal makes a new pass each start; this opens this Mac's settings page with it (after #), then the map's Fleet tab
 echo "Opening this Mac's settings page and the LSC4 map's Fleet tab."
 .venv/bin/python -I fleet.py --portal --open || fail ""

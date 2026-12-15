@@ -38,9 +38,20 @@ start it again: `python -I fleet.py --stop`, pull, `python -I fleet.py --up`.
 
 ## The portal's scripts
 
-The portal's scripts are TypeScript in `portal-src/`; `portal/*.js` is compiled from them and served as is, so
-the fleet itself needs no Node. To change one, edit the `.ts`, then run `npm ci` (once) and `npm run build`, and commit
-both the `.ts` and the `.js` it rewrote. GitHub fails a PR whose `.js` doesn't match its `.ts`.
+The portal's pages run TypeScript from `portal-src/`, compiled to `portal/js/`, which isn't in the repo: `start.cmd`
+builds it with Node.js when a `.ts` file changed, and the portal serves no script while the build is older than its
+source. While you work on one: `npm ci` once, then `npm run build` after each change (or `npx tsc -p portal-src
+--watch`), and reload the page. Commit only the `.ts`. GitHub fails a PR with a type error.
+
+The types are strict (`portal-src/tsconfig.json`): no `any`, no `@ts-` comments, and no casts of page elements. Look
+an element up with `dom.ts`'s `byId` or `query`, which check its type. What the portal's API answers is typed once,
+in `shared/api-types.ts`, next to the Python function that builds it: change both together.
+
+| Folder | What it holds |
+|---|---|
+| `shared/` | What both pages use: the API's types, calls to the portal (`portal-api.ts`), the page helpers (`dom.ts`, `text.ts`), the tier switches |
+| `agents/` | The Agents page, one part of it per file; `main.ts` draws the header and runs the timers |
+| `settings/` | The settings page: the agent cards, the warning boxes, the map sign-in, the fleet card; `main.ts` saves and runs the jobs |
 
 ## Where things are
 
@@ -91,7 +102,8 @@ The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (
 | `usage_limits.py` | Codex's and Claude's limits, the AWS plan, Muse's tokens and price |
 | `settings_api.py` | The settings page's API: settings and keys saved, OKs, the long jobs, starting or stopping the fleet |
 | `worker_view.py` | `/api/workers`: every row of each agent's current batch, live (the Agents page, the map board) |
+| `portal_build.py` | Builds the pages' scripts when their TypeScript changed (`start.cmd`), and tells the portal when the build is old |
 
-The portal's pages are in `portal/`; it serves nothing else. Its scripts' sources are in `portal-src/`.
+The portal's pages are in `portal/`; it serves nothing else. Their scripts' TypeScript is in `portal-src/`.
 The files in the repo's top folder (`fleet.py`, `harness.py` ...) only start the module of the same name, so the
 commands in the docs keep working.

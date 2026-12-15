@@ -1,5 +1,6 @@
-"""No line of the fleet's own code (lsc4fleet/ and the launchers at the top) is over 160 characters. CONTRIBUTING.md's
-rule is 120 for the lines you write or change; this only keeps the older ones from getting longer."""
+"""No line of the fleet's own code (lsc4fleet/, the launchers at the top and the portal's TypeScript in portal-src/) is
+over 160 characters. CONTRIBUTING.md's rule is 120 for the lines you write or change; this only keeps the older ones from
+getting longer."""
 import glob
 import os
 import unittest
@@ -9,7 +10,7 @@ MAX = 160
 
 
 def too_long(limit=MAX):
-    files = glob.glob(HERE + '/lsc4fleet/*.py') + glob.glob(HERE + '/*.py')
+    files = glob.glob(HERE + '/lsc4fleet/*.py') + glob.glob(HERE + '/*.py') + glob.glob(HERE + '/portal-src/**/*.ts', recursive=True)
     return files, ['%s:%d is %d characters' % (os.path.relpath(f, HERE), i, len(line)) for f in files
                    for i, line in enumerate(open(f, encoding='utf-8').read().split('\n'), 1) if len(line) > limit]
 
@@ -18,6 +19,7 @@ class LineLength(unittest.TestCase):
     def test_no_line_over_160(self):
         files, long = too_long()
         self.assertGreater(len(files), 40)   # it found the package, not an empty folder
+        self.assertTrue(any(f.endswith('.ts') for f in files))   # and the portal's TypeScript
         self.assertEqual(long, [])
 
 

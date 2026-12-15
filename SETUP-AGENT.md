@@ -95,6 +95,7 @@ Check each one. Install only what's missing, and only once they say OK.
 | Windows 10 or 11 | | |
 | Python 3.12+ | `py -3 --version` | `winget install Python.Python.3.13` |
 | Git | `git --version` | `winget install Git.Git` |
+| Node.js (builds the portal's pages) | `node --version` | `winget install OpenJS.NodeJS.LTS` |
 | GitHub CLI, signed in | `gh auth status` | `winget install GitHub.cli`, then **them**: `gh auth login` in a browser |
 | Access to both repos | `gh repo view LSC4Team/large-steal-car-4-cpp` and `gh repo view LSC4Team/large-steal-car-4` | **Them**: ask in the group's channel for an invite |
 | AWS CLI, signed in (Bedrock only) | `aws sts get-caller-identity` | `winget install Amazon.AWSCLI`, then **them**: `aws login` |

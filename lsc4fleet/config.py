@@ -527,6 +527,9 @@ def cli():
     """The command line: the launcher config.py in the app's folder runs this."""
     if sys.argv[1:] == ['--gh-login']:   # start.cmd
         sys.exit(gh_login())
+    elif sys.argv[1:] == ['--build-portal']:   # start.cmd: the portal's pages, when their TypeScript changed
+        from lsc4fleet import portal_build
+        sys.exit(portal_build.main())
     elif sys.argv[1:] == ['--setup']:
         setup_repos()
     else:

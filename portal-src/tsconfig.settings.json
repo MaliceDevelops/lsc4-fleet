@@ -1,5 +1,0 @@
-{
-  // The Settings page: its own script (it loads agents.js as a module, so none of that file's names are global here).
-  "extends": "./tsconfig.base.json",
-  "files": ["loose.d.ts", "settings.ts"]
-}

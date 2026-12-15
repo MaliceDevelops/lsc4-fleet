@@ -21,6 +21,8 @@ rem the map knows you by your GitHub sign-in: sign in once here if gh isn't yet 
 rem (2: gh changed, or wasn't there at your last OK: the settings page's OK is the fix, so it opens all the same)
 .venv\Scripts\python.exe -I config.py --gh-login
 if errorlevel 2 (pause) else if errorlevel 1 (pause & exit /b 1)
+rem the portal's pages are TypeScript, built to portal\js with Node.js when they changed (a stale build isn't served)
+.venv\Scripts\python.exe -I config.py --build-portal || (pause & exit /b 1)
 rem the portal makes a new pass each start; this opens this PC's settings page with it (after #), then the map's Fleet tab
 echo Opening this PC's settings page and the LSC4 map's Fleet tab.
 .venv\Scripts\python.exe -I fleet.py --portal --open

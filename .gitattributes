@@ -3,8 +3,3 @@ sandbox.sh text eol=lf
 # macOS: bash reads these
 start.command text eol=lf
 xbox-cl.sh text eol=lf
-# compiled from portal-src/*.ts by `npm run build`, which writes LF: the same bytes on every checkout
-portal/agents.js text eol=lf linguist-generated=true
-portal/agents-now.js text eol=lf linguist-generated=true
-portal/agents-history.js text eol=lf linguist-generated=true
-portal/settings.js text eol=lf linguist-generated=true

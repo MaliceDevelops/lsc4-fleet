@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agents · LSC4 Fleet</title><link rel="stylesheet" href="agents.css">
+<title>Agents · LSC4 Fleet</title><link rel="stylesheet" href="agents.css"><link rel="stylesheet" href="tiers.css">
 </head><body>
 <header><nav><a class="brand" href="agents.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 6h22L17 16h10L17 26H5l10-10H5Z" fill="currentColor"/></svg>LSC4 <span>Fleet</span></a><a aria-current="page" href="agents.html">Agents</a><a href="settings.html">Settings</a><span id="signal">Connecting…</span></nav></header>
 <main>
@@ -14,6 +14,7 @@
   </div>
 </div>
 <div id="notice" role="status" hidden></div>
+<div id="stuck" class="late" role="alert">This page's scripts didn't load. Run start.cmd again: it builds them, which needs Node.js (nodejs.org). Or, in the fleet's folder, run <code>npm ci</code> then <code>npm run build</code>, and reload this page.</div>
 <div id="controls" hidden>
   <section class="tier-panel" id="tiers" aria-label="Tier settings"></section>
   <div class="settingsHelp">
@@ -76,6 +77,4 @@
 <footer>LSC4 Fleet · Local session <span>Closing this page keeps workers running.</span></footer>
 </main>
 <dialog><div class="drawer"><button id="close" aria-label="Close details">Close ×</button><div id="detail"></div></div></dialog>
-<script src="agents.js"></script>
-<script src="agents-now.js"></script>
-<script src="agents-history.js"></script></body></html>
+<script type="module" src="js/agents/main.js"></script></body></html>

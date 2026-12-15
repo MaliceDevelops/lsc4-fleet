@@ -235,3 +235,8 @@ button.prov .logo.letter { font-size: 14px; }
 .tabs a:hover { color: var(--ink); background: rgba(255, 255, 255, .07); }
 .tabs a[aria-current] { color: var(--ink); background: rgba(255, 255, 255, .1); }
 @media (max-width: 900px) { .tabs { margin-left: 10px; } .tabs a { padding: 6px 9px; } .top .brand b, #machine { display: none; } }
+
+/* the "scripts didn't load" note: shown only if the page's scripts haven't removed it 5 s after the page loads */
+.late { animation: late-appear 0s linear 5s both; }
+@keyframes late-appear { from { visibility: hidden; } to { visibility: visible; } }
+#loader #stuck { max-width: 52ch; text-align: center; color: var(--ink-2); }

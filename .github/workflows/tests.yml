@@ -20,11 +20,10 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install --require-hashes -r requirements.txt
-      - run: python -m unittest discover -s tests
-      # portal/*.js is compiled from portal-src/*.ts: a .ts changed without `npm run build` fails here
+      # the portal's pages are TypeScript: a type error fails here (and the server tests serve the built pages)
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build
-      - run: git diff --exit-code -- portal
+      - run: python -m unittest discover -s tests
