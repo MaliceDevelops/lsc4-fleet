@@ -1264,6 +1264,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 config.write(config.ACL_OK, {'at': int(time.time()), 'open': seen})
                 hide('acl', box_key(seen), True)   # (OK'd: the box folds to one line, until the list changes)
                 return self.send_json(settings_view())
+            if path == '/api/acl-fix':   # Fix it for me, as this page showed the list: the plan in words, then (apply) the fix
+                return self.send_json(dict(settings_view(), fix=config.acl_fix(body.get('seen'), body.get('apply') is True)))
             if path == '/api/hide':   # hide a warning box (or show it again), as the page showed it; blocks nothing less
                 v, box = acl_view(config.load()), str(body.get('box'))
                 if v['keys'].get(box) != body.get('key'):

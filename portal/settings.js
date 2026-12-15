@@ -217,10 +217,12 @@ function drawAcl(a) {   // this app's folder, code or keys that other accounts o
     the Python it runs on, the XDK's compiler and headers, the game image, the programs it starts from PATH). A folder above one counts too:
     whoever may rename it can put a folder of their own, with their own files, in its place. Every one, and who may change it${a.ok ? '' : ' (the OK is for these)'}:
     <ul class="oddrows">${o.map(([p, w]) => `<li><span class="mono">${esc(p)}</span>: ${esc(w.join(', '))}</li>`).join('')}</ul>
-    ${who.length ? `<b>Fix:</b> move this app's folder under your own profile, for example <span class="mono">${esc(a.home + '\\lsc4-fleet')}</span>, and run start.cmd from
-    there; for the rest, in each folder's Properties &gt; Security, take Modify and Write away from ${esc(who.join(' and '))}, and make yourself the owner where an owner is listed.` : ''}
+    ${who.length ? `<b>Fix:</b> press <b>Fix it for me</b>. It shows what it will change and asks first, then takes write access to these away from
+    ${esc(who.join(' and '))} and makes you the owner where another account is. The permissions as they were are saved first, so they can be put back.
+    <details class="fix"><summary>Or by hand</summary><p>Move this app's folder under your own profile, for example <span class="mono">${esc(a.home + '\\lsc4-fleet')}</span>, and run start.cmd from
+    there; for the rest, in each folder's Properties &gt; Security, take Modify and Write away from those accounts, and make yourself the owner where an owner is listed.</p></details>` : ''}
     ${changed ? 'A program or compiler file marked changed: if you updated it yourself, OK it, and the fleet runs it as it is now.' : ''} This page checks again by itself.
-    ${a.ok ? '<span class="muted">You OK\'d starting anyway.</span> <span class="btns"><button data-hide="acl">Hide</button></span>' : '<span class="btns"><button data-acl>OK, start anyway (asks once)</button></span>'}</div>`);
+    ${a.ok ? '<span class="muted">You OK\'d starting anyway.</span> <span class="btns"><button data-hide="acl">Hide</button></span>' : `<span class="btns">${who.length ? '<button data-aclfix class="primary">Fix it for me</button>' : ''}<button data-acl>OK, start anyway (asks once)</button></span>`}</div>`);
 }
 $('#aclwarn').onclick = async e => {
   const h = e.target.closest('[data-hide], [data-show]');
@@ -228,6 +230,22 @@ $('#aclwarn').onclick = async e => {
     e.preventDefault();
     const box = h.dataset.hide || h.dataset.show;
     return draw(await api('/api/hide', { box, key: aclKeys[box], hide: !!h.dataset.hide }).catch(() => V));
+  }
+  if (e.target.closest('button[data-aclfix]')) {   // the plan first, in words; the fix only on your OK to it
+    try {
+      const plan = (await api('/api/acl-fix', { seen: aclShown })).fix;
+      if (!plan.length) throw Error('Nothing here that Fix it for me can change: what is left needs OK, start anyway.');
+      if (!confirm('Fix it for me will change these (the permissions as they are now are saved first):\n\n' + plan.join('\n'))) return;
+      const o = await api('/api/acl-fix', { seen: aclShown, apply: true });
+      $('#aclfix-log').textContent = o.fix.join('\n');
+      draw(o);
+    } catch (err) {
+      const o = await api('/api/settings').catch(() => null);
+      if (o) drawAcl(o.acl);
+      $('#err').hidden = false;
+      $('#err').textContent = err.message;
+    }
+    return;
   }
   if (!e.target.closest('button[data-acl]')) return;
   try {
