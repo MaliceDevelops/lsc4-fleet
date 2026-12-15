@@ -80,7 +80,8 @@ def left(ag, x):
 def wait_for(ag, b, r):
     """A miss that just ended, put in line for a helper (the caller holds fleet.LOCK); False: it goes out as a miss."""
     x = dict(r=r, since=time.time(), tried=[])
-    if r['exact'] or r.get('early') or r.get('error') or not short(r) or r['addr'] in b.get('released', []) or not (ws := left(ag, x)):
+    if (r['exact'] or r.get('early') or r.get('error') or r.get('skipped') or not short(r) or r['addr'] in b.get('released', [])
+            or not (ws := left(ag, x))):   # (skipped: harness_feedback.cannot_match, no compile can match it)
         return False
     if sum(len(y.get('line') or {}) for y in ag.batches) >= MOST:
         return False
@@ -211,13 +212,15 @@ class Row:
         s.n, s.a, s.size, s.hint = row
         s.x, s.r, s.exact, s.talk = x, x['r'], None, []
         s.args = types.SimpleNamespace(worker=w, issue=issue)
+        s.packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(wt, s.n, s.a, s.size, s.hint, matched))
+        if why := h.hf.cannot_match(s.packet):   # (a miss that waited from before the harness knew to skip it)
+            raise RuntimeError('%s: not tried: %s' % (s.a, why))
         s.s, flags = search.Search({}), s.r.get('flags') or '/O2'
         s.s.add(s.r['src'], s.r['sym'], flags, "the earlier model's best", h.compile_text(wt, s.r['src'], s.a, s.r['sym'], flags), counts=False)
         if not s.s.best:
             raise RuntimeError('%s: its best source gave no listing' % s.a)
         if h.score(s.s.best.out)[2]:
             s.exact = s.s.best
-        s.packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(wt, s.n, s.a, s.size, s.hint, matched))
         tried = s.r.get('tried') or []
         s.text = '### %s\n%s\n\n%s%s' % (s.a, s.packet, search.shown(s.s.best, 'The best source so far'),
                                          "\n\nThe earlier model's last experiments, none EXACT:\n" + '\n'.join('- ' + t for t in tried) if tried else '')

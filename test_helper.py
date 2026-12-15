@@ -186,7 +186,8 @@ class Line(unittest.TestCase):
     def test_which(t):
         b = t.ag.batches[0]
         for r, want in ((miss('A'), True), (miss('A', '3/9'), False), (miss('A', '4/9'), True), (miss('A', early=True), False), (miss('A', '0/0'), False),
-                        (miss('A', '9/9', exact=True), False), (miss('A', src=None), False), (miss('A', error=True), False)):
+                        (miss('A', '9/9', exact=True), False), (miss('A', src=None), False), (miss('A', error=True), False),
+                        (miss('A', skipped='its code at 82000010 reads r30, which only the function around it sets'), False)):
             b.update(line={}, running={})
             t.assertEqual(helper.wait_for(t.ag, b, r), want, r)
             t.assertEqual((set(b['line']), b['running']), ({'A'}, {'A': 'big'}) if want else (set(), {}))
@@ -369,6 +370,16 @@ class Line(unittest.TestCase):
 
 class Talk(unittest.TestCase):
     """One conversation, with a pretend model and compiler."""
+    def test_cannot_match(t):   # a miss in line from before the harness skipped such rows: no compile, no model call
+        keep = harness.compile_text, harness.packet
+        harness.compile_text = lambda *a: t.fail('compiled')
+        harness.packet = lambda *a: "PACKET\n82000010  01010104  .long 0x01010104 \n82000014  02010104  .long 0x02010104 "
+        try:
+            with t.assertRaisesRegex(RuntimeError, '82000010: not tried: .*no PowerPC instruction'):
+                helper.Row('big', '', ('-', '82000010', 16, ''), dict(r=miss('82000010', '2/4')), '100', {})
+        finally:
+            harness.compile_text, harness.packet = keep
+
     def test_talk(t):
         a, b, c = '82000010', '82000020', '82000030'
         keep = {m: {k: getattr(m, k) for k in ks} for m, ks in ((harness, ('compile_text', 'packet', 'ask', 'log_event', 'TOOLS', 'RULES')), (fleet, ('log', 'helper_note')),
