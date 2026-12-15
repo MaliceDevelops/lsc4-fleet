@@ -282,6 +282,18 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
 | 4 | **Readability**: rename cryptic globals, replace changelog comments with why-comments, wrap long lines, module docstrings, `CONTRIBUTING.md`, `CODEOWNERS` | no |
 | 5 | **Fixes**, each its own PR with a test: one batch-sizing mode; overnight mode not tied to the name `muse`; state store that doesn't rewrite 74 MB per row; no `getsource` into the picker; picker options in `nextbatch.py` instead of text patches (needs the tools owners) | yes |
 
+**Status (12-15, branch `refactor-audit`, not merged):**
+
+- Phase 1 done: Overview and Workers pages removed (their cards moved as decided in section 9), the Groq, xAI and
+  Mistral presets removed, stale docs removed, PR links use the configured repo. Moved to phase 3: Settings stops
+  loading `agents.js` (the tier controls share its data, busy state and polling loop, so Settings needs its own).
+- Phase 2 done: every test in `tests/`, one command runs all (`python -m unittest discover -s tests`), including each
+  module's `--selftest` (`tests/test_selftests.py`); `.github/workflows/tests.yml` runs it on Windows for each PR. The
+  tests run offline: checked on a clean copy with no gh login and no git name. The inline selftests move into test
+  files in phase 3, module by module.
+- Phase 4 started: `CONTRIBUTING.md`.
+- Phase 3 waits for phase 0: every big module is changed by at least one open PR.
+
 The live Muse fleet keeps running `main` as it is until its free period ends (12-16, 01:59 local) or a quiet gap,
 and is restarted onto new code only after its tests pass.
 
@@ -306,10 +318,9 @@ Decided (12-15):
 
 Still open:
 
-3. **Batch sizing:** which one of `rolling`, overnight refill and `ramp` stays? (Explained to the user 12-15; waiting
-   for a pick.)
-4. **Presets:** the team uses the Claude, Codex, OpenCode and Antigravity CLIs and the DeepSeek, Gemini and Muse
-   presets, and OpenRouter as Muse's helper. Remove Groq, xAI and Mistral (and the OpenAI API preset?) once
-   confirmed.
+3. **Batch sizing:** `rolling` stays as an opt-in setting (off by default, ignored in overnight mode) until the team
+   says whether anyone runs it. The startup `ramp` is not a sizing mode and stays.
+4. **Presets:** Groq, xAI and Mistral removed (12-15). The team uses the Claude, Codex, OpenCode and Antigravity CLIs and the DeepSeek, Gemini and Muse
+   presets, and OpenRouter as Muse's helper. Open: does anyone use the OpenAI API preset?
 5. **Timing:** land or close #23, #24, #25, #28, #29, #30 first, then freeze `fleet.py`, `config.py` and
    `portal/server.py` while phase 3 runs?
