@@ -5,7 +5,7 @@ of docs/AUDIT_REFACTOR_PLAN.md moves the others out too."""
 import os, subprocess, sys, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODULES = ['holders.py', 'sandbox.py']
+MODULES = ['scripts/holders.py', 'scripts/sandbox.py']
 CHECKS = ['tests/config_checks.py', 'tests/fleet_checks.py', 'tests/harness_checks.py', 'tests/report_checks.py',
           'tests/server_checks.py', 'tests/worker_view_checks.py']
 

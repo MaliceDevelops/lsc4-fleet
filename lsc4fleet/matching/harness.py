@@ -103,8 +103,8 @@ def parse_reply(text):
 
 def packet(wt, n, addr, size, hint, matched, row_pin=None):
     pin_args=['--row-pin',*row_pin] if row_pin else []
-    gx = subprocess.run([PY, '-I', HERE + '/gx.py', addr, '--no-ghidra',*pin_args], capture_output=True, text=True,
-                        creationflags=config.NOWIN).stdout
+    gx = subprocess.run([PY, '-I', HERE + '/scripts/gx.py', addr, '--no-ghidra',*pin_args], capture_output=True,
+                        text=True, creationflags=config.NOWIN).stdout
     a0, end = int(addr, 16), int(addr, 16) + size
     words = [l for l in gx.splitlines() if re.match(r'[0-9A-F]{8} ', l) and a0 <= int(l[:8], 16) < end]
     if not words:   # without the game's code the model can only guess

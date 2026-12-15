@@ -2,7 +2,7 @@
 
 The code is lsc4fleet/portal/server.py; the pages it serves are in portal/. `fleet.py --portal` starts it."""
 import os, sys
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the app's folder (-I leaves it off)
 from lsc4fleet.portal import server
 
 if __name__ == '__main__':

@@ -96,7 +96,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path.startswith('/js/') and portal_build.stale():   # never old code: the page's note says how to build it
             return self.send_error(503, 'The portal scripts are older than portal-src: run start.cmd again, or npm run build')
         if path == '/lock-ai-settings.cmd':   # the admin's step, as text to read here first (the page never runs it)
-            b = open(config.HERE + '/lock-ai-settings.cmd', 'rb').read()
+            b = open(config.HERE + '/scripts/lock-ai-settings.cmd', 'rb').read()
             self.send_response(200)
             self.send_header('Content-Type', 'text/plain; charset=utf-8')
             self.send_header('X-Content-Type-Options', 'nosniff')

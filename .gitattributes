@@ -2,4 +2,4 @@
 sandbox/sandbox.sh text eol=lf
 # macOS: bash reads these
 start.command text eol=lf
-xbox-cl.sh text eol=lf
+scripts/xbox-cl.sh text eol=lf

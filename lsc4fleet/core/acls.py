@@ -57,7 +57,7 @@ def guarded():
             + [config.STATE + '/' + f for f in ('map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json', 'acl_ok.json')]
             + [d + s for d in (config.CPP_CLONE, config.RUST_CLONE) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')]
             + sorted(p.replace('\\', '/') for g in ('*.py', 'lsc4fleet/*.py', 'lsc4fleet/*/*.py', '*.cmd', '*.sh',
-                                                    'sandbox/*', 'requirements.txt', 'portal/*',
+                                                    'scripts/*', 'sandbox/*', 'requirements.txt', 'portal/*',
                                                     'portal/css/*', 'portal/logos/*', 'portal/js/*',
                                                     'portal/js/*/*.js', 'portal-src/*', 'portal-src/*/*.ts',
                                                     'package.json', 'package-lock.json',   # the pages' code, and what builds it
@@ -179,9 +179,10 @@ NAMES = {'codex': 'Codex', 'opencode': 'OpenCode', 'agy': 'The Antigravity CLI'}
 OBEYS = {'codex': 'other model providers, a gateway, even a program it runs for each request',
          'opencode': "MCP servers it starts, its agents' prompts, its permissions",
          'agy': 'MCP servers it starts, a gateway, its permissions'}
-# The admin's step: a file in this folder anyone can read first, never a line to paste from a page (the way scams go)
-FIX = ("Only if you use Codex, OpenCode or the Antigravity CLI: an admin runs lock-ai-settings.cmd, in this app's folder, once (right-click it > "
-       "Run as administrator). It renames any old folder there aside, never deletes one, and makes each anew, admins only.")
+# The admin's step: a file in this app anyone can read first, never a line to paste from a page (the way scams go)
+FIX = ("Only if you use Codex, OpenCode or the Antigravity CLI: an admin runs lock-ai-settings.cmd, in this app's "
+       "scripts folder, once (right-click it > Run as administrator). It renames any old folder there aside, never "
+       "deletes one, and makes each anew, admins only.")
 
 
 def pdir(n):

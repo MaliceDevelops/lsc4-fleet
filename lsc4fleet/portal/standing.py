@@ -67,7 +67,8 @@ def holders():
         from lsc4fleet.batches import claiming
         try:
             with common.RUST_CLONE_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE), tools_hold.rust_stage() as (root, env, _):
-                HELD['v'] = json.loads(page_state.run([config.PY, '-I', config.HERE + '/holders.py', root], timeout=300, env=env))
+                HELD['v'] = json.loads(page_state.run([config.PY, '-I', config.HERE + '/scripts/holders.py', root],
+                                                      timeout=300, env=env))
             with page_state.LOCK:
                 page_state.LATEST['err'].pop('holders', None)
         except Exception as e:   # by size goes on without it; the page says why until a read works

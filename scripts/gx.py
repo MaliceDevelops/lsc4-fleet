@@ -6,7 +6,7 @@ and the C++ repo's matches.csv, and lis+lo pairs resolved to absolute addresses.
 """
 import csv, json, os, struct, sys, urllib.request
 import capstone
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the app's folder
 from lsc4fleet.core import config
 from lsc4fleet.batches import tools_hold
 import types

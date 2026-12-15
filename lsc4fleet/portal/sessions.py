@@ -247,7 +247,8 @@ def agents():
         ev += jsonl(follow('%s/%s/harness/events.jsonl' % (page_state.STATE_DIR, w)))
         del ev[:-20000]
         mine = lambda r, f: (config.HERE + '/' + f) in (r.get('CommandLine') or '').replace('\\', '/')   # this folder's, not another copy's
-        run_ = next((r for r in procs if mine(r, 'harness.py') and re.search(r'--worker\s+%s\b' % w, r['CommandLine'])), None)
+        run_ = next((r for r in procs if mine(r, 'scripts/harness.py') and re.search(r'--worker\s+%s\b' % w,
+                                                                                     r['CommandLine'])), None)
         fl = None if run_ else next((r for r in procs if mine(r, 'fleet.py') and re.search(r'[=,]%s\b' % w, r['CommandLine'])), None)
         helper = not run_ and not fl and ws[w].get('helps')
         if helper:   # a helper claims nothing: it runs inside the fleet of the agent it helps

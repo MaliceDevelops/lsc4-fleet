@@ -106,7 +106,8 @@ def compile_env(s=None):
              PATH=pinning.safe_path(), **dict.fromkeys(('TMP', 'TEMP'), cl_tmp()))
     if os.name != 'nt':   # macOS/Linux: cl.exe is a Windows program: xbox-cl.sh runs that same copy under Wine
         w, bottle = wine()
-        e.update(XBOX_CL=config.HERE + '/xbox-cl.sh', LSC4_CL=c + '/bin/win32/cl.exe', LSC4_WINE=w, LSC4_BOTTLE=bottle)
+        e.update(XBOX_CL=config.HERE + '/scripts/xbox-cl.sh', LSC4_CL=c + '/bin/win32/cl.exe', LSC4_WINE=w,
+                 LSC4_BOTTLE=bottle)
     return e
 
 

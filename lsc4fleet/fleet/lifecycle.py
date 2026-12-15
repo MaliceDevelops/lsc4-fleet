@@ -33,7 +33,7 @@ def fleets():
 
 
 KEEP_PORTAL = False
-PORTAL = (config.HERE + '/server.py', int(common.SETTINGS['portal_port']))
+PORTAL = (config.HERE + '/scripts/server.py', int(common.SETTINGS['portal_port']))
 
 
 launch = runner.launch

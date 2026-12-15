@@ -48,7 +48,7 @@ def selftest_r10():
     assert os.environ['NoDefaultCurrentDirectoryInExePath'] == '1'
     env = {k: v for k, v in os.environ.items() if k.lower() != 'nodefaultcurrentdirectoryinexepath'}   # (Git Bash sets it too)
     r = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, %r); import config, os; '
-                        'print(os.environ.get("NoDefaultCurrentDirectoryInExePath"))' % cfg.HERE],
+                        'print(os.environ.get("NoDefaultCurrentDirectoryInExePath"))' % (cfg.HERE + '/scripts')],
                        env=env, cwd=tempfile.gettempdir(), capture_output=True, text=True)
     assert r.stdout.strip() == '1', r.stderr[-300:]   # importing config sets it, whatever started the app
     d, cwd, kp = tempfile.mkdtemp(), os.getcwd(), cfg.FIND_PATH
@@ -146,7 +146,8 @@ def selftest_r11():
     r = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, %r); import config, os, subprocess\n'
                         'print(%r in os.environ["PATH"], os.environ["LSC4_FIND_PATH"].split(os.pathsep)[0] == %r)\n'
                         'try:\n print(subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip())\n'
-                        'except FileNotFoundError:\n print("no git")' % (cfg.HERE, fake, fake)], env=env, cwd=tempfile.gettempdir(),
+                        'except FileNotFoundError:\n print("no git")' % (cfg.HERE + '/scripts', fake, fake)], env=env,
+                       cwd=tempfile.gettempdir(),
                        capture_output=True, text=True)
     assert r.stdout.split('\n')[0] == 'False True' and socket.gethostname() not in r.stdout, (r.stdout, r.stderr[-300:])
     # start.cmd: Windows' folders only, before it runs anything by name; your PATH kept apart for config.py
@@ -609,7 +610,7 @@ def selftest_lock():
     if os.name != 'nt':
         return
     import ctypes
-    t = open(cfg.HERE + '/lock-ai-settings.cmd', 'rb').read()
+    t = open(cfg.HERE + '/scripts/lock-ai-settings.cmd', 'rb').read()
     assert b'\n' not in t.replace(b'\r\n', b'') and t.isascii()   # (cmd misreads a file with bare LFs)
     code = [l for l in t.decode().split('\r\n') if l.strip() and not re.match(r'(?i)\s*rem\b', l)]
     assert not [l for l in code if re.search(r'(?i)\b(rd|rmdir|del|erase|move|takeown)\b', l)], code   # never deletes
@@ -619,7 +620,7 @@ def selftest_lock():
                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, creationflags=cfg.NOWIN)
     try:
         if not ctypes.windll.shell32.IsUserAnAdmin():   # (as tests run: refused, nothing made, not even a file a rem line names)
-            r = run(cfg.HERE.replace('/', '\\') + '\\lock-ai-settings.cmd')
+            r = run(cfg.HERE.replace('/', '\\') + '\\scripts\\lock-ai-settings.cmd')
             assert r.returncode == 1 and 'Not run as administrator' in r.stdout and os.listdir(pd) == [], (r.returncode, r.stdout, os.listdir(pd))
         os.makedirs(pd + '/OpenAI/Codex'); open(pd + '/OpenAI/Codex/requirements.toml', 'w').write('x\n')
         open(pd + '/dry.cmd', 'wb').write(t.replace(b'"%SYS%\\fltmc.exe"', b'ver').replace(b'"%SYS%\\icacls.exe"', b'echo ICACLS'))
@@ -697,7 +698,7 @@ def selftest():
         finally:
             acls.other = ko
         g = acls.guarded()
-        for p in (cfg.HERE, cfg.KEYS_FILE, cfg.HERE + '/config.py', cfg.HERE + '/lsc4fleet/core/config.py',
+        for p in (cfg.HERE, cfg.KEYS_FILE, cfg.HERE + '/scripts/config.py', cfg.HERE + '/lsc4fleet/core/config.py',
                   cfg.HERE + '/lsc4fleet', cfg.STATE + '/map_key.json'):
             assert p in g, p
         g = acls.guarded()   # the review's ACL case: state/, settings.json and the Python it runs on too

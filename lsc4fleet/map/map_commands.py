@@ -133,8 +133,8 @@ def browse(field):
     if not PICKING.acquire(blocking=False):
         raise ValueError('a picker is already open on your PC')
     try:
-        p = subprocess.run([config.PY, '-I', config.HERE + '/report.py', '--pick', field], capture_output=True, text=True, encoding='utf-8',
-                           timeout=180).stdout.strip().replace('\\', '/')
+        p = subprocess.run([config.PY, '-I', config.HERE + '/scripts/report.py', '--pick', field], capture_output=True,
+                           text=True, encoding='utf-8', timeout=180).stdout.strip().replace('\\', '/')
     except subprocess.TimeoutExpired:
         return 'nothing picked: nobody answered the picker on your PC within 3 minutes', None
     finally:

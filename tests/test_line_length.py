@@ -11,7 +11,8 @@ MAX = 160
 
 def too_long(limit=MAX):
     files = (glob.glob(HERE + '/lsc4fleet/**/*.py', recursive=True) + glob.glob(HERE + '/sandbox/*.py')
-             + glob.glob(HERE + '/*.py') + glob.glob(HERE + '/portal-src/**/*.ts', recursive=True))
+             + glob.glob(HERE + '/*.py') + glob.glob(HERE + '/scripts/*.py')
+             + glob.glob(HERE + '/portal-src/**/*.ts', recursive=True))
     return files, ['%s:%d is %d characters' % (os.path.relpath(f, HERE), i, len(line)) for f in files
                    for i, line in enumerate(open(f, encoding='utf-8').read().split('\n'), 1) if len(line) > limit]
 
