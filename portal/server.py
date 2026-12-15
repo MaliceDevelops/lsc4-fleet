@@ -171,6 +171,17 @@ def pr_changes(seen, key, prs):
     return out
 
 
+def held(p, me):
+    """The newest comment on an open PR from someone else since its last commit, or None: the checker's hold or a
+    reviewer's question, which the agents never read, so the page and a toast tell you."""
+    since = max((c.get('committedDate') or '' for c in p.get('commits') or []), default='')
+    later = [c for c in p.get('comments') or [] if (c.get('author') or {}).get('login') != me and c['createdAt'] > since]
+    if not later:
+        return None
+    c = later[-1]
+    return {'by': c['author']['login'], 'text': c['body'].strip().split('\n')[0][:300], 'url': c.get('url') or p.get('url')}
+
+
 TOAST = r'''
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
 $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
@@ -201,7 +212,7 @@ def alert(kind, repo, title, n=None, url=None):
         S['alerts'].append({'id': NEXT_ID[0], 'kind': kind, 'repo': repo, 'n': n, 'title': title, 'url': url,
                             't': time.time()})
         del S['alerts'][:-30]
-    head = {'merged': 'PR merged', 'closed': 'PR closed without merging'}.get(kind, kind)
+    head = {'merged': 'PR merged', 'closed': 'PR closed without merging', 'held': 'PR held: read the comment'}.get(kind, kind)
     toast('%s: %s #%s' % (head, repo, n) if n else head, title)
 
 
@@ -220,6 +231,13 @@ def prs():
         rows.sort(key=lambda r: r['createdAt'], reverse=True)
         for kind, p in pr_changes(SEEN, key, rows):
             alert(kind, key, p['title'], p['number'], p['url'])
+        mine = {p['number']: p for p in json.loads(run(['gh', 'pr', 'list', '-R', repo, '--author', ME, '--state', 'open',
+                                                        '--limit', '30', '--json', 'number,url,comments,commits']))}
+        for r in rows:
+            h = r['held'] = held(mine[r['number']], ME) if r['number'] in mine else None
+            if h and 'held:' + h['url'] not in SEEN:   # once per comment (again after a restart: it still waits on you)
+                SEEN['held:' + h['url']] = 1
+                alert('held', key, h['text'], r['number'], h['url'])
         claims = json.loads(run(['gh', 'issue', 'list', '-R', repo, '--assignee', ME, '--state', 'open', '--limit', '20',
                                  '--json', 'number,title,updatedAt,url']))
         out[key] = {'repo': repo, 'prs': rows, 'claims': claims}
@@ -1355,6 +1373,12 @@ def selftest():
     ch = pr_changes(seen, 'cpp', [{'number': 1, 'state': 'MERGED'}, {'number': 2, 'state': 'MERGED'}])
     assert [(k, p['number']) for k, p in ch] == [('merged', 2)]
     assert pr_changes(seen, 'cpp', [{'number': 2, 'state': 'MERGED'}]) == []
+    p = {'url': 'u', 'commits': [{'committedDate': '2026-12-15T05:00:00Z'}], 'comments': [
+        {'author': {'login': 'me'}, 'createdAt': '2026-12-15T06:00:00Z', 'body': 'Note: #3 opens', 'url': 'a'},
+        {'author': {'login': 'PVCPC'}, 'createdAt': '2026-12-15T04:00:00Z', 'body': 'fixed since', 'url': 'b'}]}
+    assert held(p, 'me') is None   # your own note, and one older than your last push: nothing waits on you
+    p['comments'].append({'author': {'login': 'PVCPC'}, 'createdAt': '2026-12-15T06:30:00Z', 'body': 'Two rows are refused\nmore', 'url': 'c'})
+    assert held(p, 'me') == {'by': 'PVCPC', 'text': 'Two rows are refused', 'url': 'c'}
     import urllib.error   # the pass: a new one each start, kept where only this user can read it; /api/* needs it
     td, kt = tempfile.mkdtemp(), config.token_file
     config.token_file = lambda port: td + '/lsc4-fleet/portal-%d.token' % port
