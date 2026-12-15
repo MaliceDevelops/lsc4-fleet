@@ -23,9 +23,6 @@ def as_text(build, d):
 
 
 class Tests(unittest.TestCase):
-    def test_existing(self):
-        h.selftest()
-
     def test_local_branches(self):
         for i, mine, game in [(0, '0xc', '0x82000008'), (3, '0xfffffffffffffff4', '0x82000004')]:
             lines = ['li r3, 1', 'mr r4, r3', 'li r4, 1', 'blr']

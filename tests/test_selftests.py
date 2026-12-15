@@ -5,8 +5,9 @@ of AUDIT_REFACTOR_PLAN.md moves the others out too."""
 import os, subprocess, sys, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODULES = ['harness.py', 'holders.py', 'report.py', 'sandbox.py']
-CHECKS = ['tests/config_checks.py', 'tests/fleet_checks.py', 'tests/server_checks.py', 'tests/worker_view_checks.py']
+MODULES = ['holders.py', 'sandbox.py']
+CHECKS = ['tests/config_checks.py', 'tests/fleet_checks.py', 'tests/harness_checks.py', 'tests/report_checks.py',
+          'tests/server_checks.py', 'tests/worker_view_checks.py']
 
 
 class SelfTests(unittest.TestCase):

@@ -288,7 +288,7 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
   to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Then the
   portal's code moved out of `portal/` (which served it) into `lsc4fleet/server.py` and `worker_view.py`, their checks
   into `tests/`. Then `server.py` split into 8 files of 40 to 316
-  lines. Next: `harness.py`, `report.py`. The open PRs that change these files get ported onto the new layout when they land.
+  lines. `harness.py`'s and `report.py`'s checks moved to `tests/`; next, split those two. The open PRs that change these files get ported onto the new layout when they land.
 
 The live Muse fleet keeps running `main` as it is until its free period ends (12-16, 01:59 local) or a quiet gap,
 and is restarted onto new code only after its tests pass.
