@@ -1114,7 +1114,8 @@ def fleet_cmd(*args):
 
 
 TOKEN = ['']   # this start's pass (main() makes it); every /api/* call carries it
-NOPASS = "this page has no pass yet: open it once from a link in the fleet window (start.cmd); after that it keeps working"
+NOPASS = ("Open this page from the LSC4 Fleet window instead: Ctrl+click Your dashboard there. Its links carry the key that "
+          "lets this page talk to the fleet program (start.cmd opens that window). One click is enough; after that every tab works.")
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):

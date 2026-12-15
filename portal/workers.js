@@ -142,6 +142,5 @@ $('#body').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preven
 $('#find').oninput = $('#agent').onchange = draw;
 $('#pause').onclick = () => { paused = !paused; $('#pause').setAttribute('aria-pressed', paused); $('#pause').textContent = paused ? 'Resume' : 'Pause'; status(); poll(); };
 document.addEventListener('visibilitychange', poll);
-fetch('walls/walls.json').then(r => r.ok ? r.json() : []).then(w => { if (w.length) $('#bg').style.backgroundImage = `url("walls/${encodeURI(w[+(localStorage.getItem('portal-wall') || 0) % w.length])}")`; }).catch(() => {});
 poll();
 setInterval(poll, 3000);
