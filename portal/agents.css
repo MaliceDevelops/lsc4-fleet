@@ -117,6 +117,7 @@ tbody tr:hover{background:#20262e}
 .opus{color:#c6afff;background:#352e48}
 .worker>div{flex:1;min-width:0}
 .worker .muted{display:block;overflow-wrap:anywhere}
+.worker .consent{display:block;margin-top:6px}
 #bars{padding:0 20px 4px}
 .bar{justify-content:space-between;font-size:13px;gap:4px 10px;flex-wrap:wrap}
 .meter{height:7px;background:#30353d;overflow:hidden;border-radius:4px;margin:8px 0 5px}

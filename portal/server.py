@@ -1185,6 +1185,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 except overnight.sqlite3.Error:
                     result={'error':'Control database busy. Check the current setting and retry.'}
                 return self.send_json(result)
+            if path == '/api/agents/confirm':   # the Agents page's OK: paid usage credits are off on this PC's Claude account
+                import overnight
+                try:
+                    return self.send_json({'plan': overnight.confirm_account()})
+                except RuntimeError as e:   # (config.exe: claude isn't among the programs OK'd, or changed since)
+                    error = str(e)
+                except overnight.sqlite3.Error:
+                    error = 'Control database busy. Press it again in a moment.'
+                except (OSError, ValueError, subprocess.SubprocessError) as e:
+                    error = ("Claude Code isn't signed in to a Claude Pro or Max account on this PC: run claude and sign in, then press this again."
+                             if type(e) is ValueError else "Couldn't ask Claude Code which account is signed in: check claude runs in a terminal, then press this again.")
+                return self.send_json({'error': error})
             if path == '/api/settings':
                 save_settings(body)
                 return self.send_json(settings_view())

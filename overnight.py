@@ -193,6 +193,7 @@ def confirm_account():
     setval('plan', plan)
     setval('account_hold', '')
     event('Subscription-only use confirmed for this account')
+    return plan
 
 
 def refresh_windows():

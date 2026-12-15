@@ -71,6 +71,22 @@ async function change(key,value){
   catch(e){failure=e.message;}
   finally{busy=false;render();if(failure)notice(failure);}
 }
+// Sonnet and Opus wait until this PC's owner confirms the signed-in Claude account has paid usage credits off.
+async function confirmUse(){
+  if(!data||busy||frozen||!confirm('Confirm subscription-only use?\n\nOnly press OK if paid usage credits (extra usage) are turned off '+
+    'for the Claude account signed in to Claude Code on this PC. The fleet will then run Sonnet and Opus on that account\'s '+
+    'subscription limits.\n\nIf a different account signs in later, Sonnet and Opus stop until you confirm again.'))return;
+  busy=true;
+  for(const b of document.querySelectorAll('[data-consent]')){b.disabled=true;b.textContent='Checking the signed-in account…';}
+  let said;
+  try{
+    const r=await api({},'/api/agents/confirm');
+    said='Confirmed for this PC\'s Claude '+cap(r.plan)+' account. Sonnet and Opus can take work now.';
+    data=await api();received=performance.now();
+  }
+  catch(e){said=e.message;}
+  finally{busy=false;render();alert(said);}
+}
 const symbols={
   muse:'<path d="M2 15C2 9 5 5 7 5c5 0 8 14 12 14 5 0 3-14-2-14S8 19 5 19q-3 0-3-4Z"/>',
   sonnet:'<path d="M12 1v22M1 12h22M4 4l16 16M4 20 20 4M7 2l10 20M2 17l20-10M2 7l20 10M7 22 17 2"/>',
@@ -86,7 +102,9 @@ function model(m){
     active.length?fmt(active.length)+' function'+(active.length===1?'':'s')+' in progress':
     sharedBusy?'Waiting for Claude slot':data.policy.mode==='pause'?'Paused':'Ready for work';
   const key=m==='opus'?'opus':provider;
-  return '<div class="worker"><span class="icon '+m+'"><svg viewBox="0 0 24 24" aria-hidden="true">'+symbols[m]+'</svg></span><div><strong>'+cap(m)+'</strong><span class="muted">'+esc(state)+'</span>'+alive(m)+'</div>'+
+  const ask=['Confirm subscription-only usage','Account changed. Confirm usage credits are off'].includes(gate[0])?
+    '<button class="primary consent" data-consent="1">Confirm subscription-only use</button>':'';
+  return '<div class="worker"><span class="icon '+m+'"><svg viewBox="0 0 24 24" aria-hidden="true">'+symbols[m]+'</svg></span><div><strong>'+cap(m)+'</strong><span class="muted">'+esc(state)+'</span>'+alive(m)+ask+'</div>'+
     '<button data-key="'+key+'" aria-label="Toggle '+cap(key)+'">'+(data.policy[key]?'Pause':'Resume')+(m==='sonnet'?' Claude':'')+'</button></div>';
 }
 // Is each worker alive: health from the fleet (overnight.health). Muse lists its keys, so a dead one has a name.
@@ -383,7 +401,7 @@ $('progress').onclick=e=>{
 $('facets').oninput=()=>{renderJobs();document.querySelector('.scroll').scrollTop=0;};
 $('reset').onclick=()=>{for(const f of filters)$(f).value='';renderJobs();document.querySelector('.scroll').scrollTop=0;};
 setInterval(tick,1000);
-$('models').onclick=e=>{const key=e.target.dataset.key;if(key)change(key,!data.policy[key]);};
+$('models').onclick=e=>{const key=e.target.dataset.key;if(key)change(key,!data.policy[key]);if(e.target.dataset.consent)confirmUse();};
 $('toggle').onclick=()=>data&&change('mode',data.policy.mode==='run'&&(data.delayed||data.heartbeat&&data.now-data.heartbeat<25)?'pause':'run');
 $('drain').onclick=()=>change('mode','drain');
 $('freeze').onclick=()=>{
