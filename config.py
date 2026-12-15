@@ -1062,12 +1062,18 @@ def git(*a, cwd=None, timeout=1800):
 
 
 def setup_repos(say=print):
-    """Clone what the fleet works in (once): the C++ repo, and the two folders of the Rust repo nextbatch needs."""
+    """Clone what the fleet works in (once; a clean main of the C++ clone is brought up to the newest main): the C++ repo, and the two folders of the Rust repo nextbatch needs."""
     s = load()
     os.makedirs(STATE, exist_ok=True)
     if not os.path.exists(WT + '/.git'):
         say('cloning %s into state/cpp (a few minutes)' % s['cpp_repo'])
         git('clone', '-q', '--filter=blob:none', 'https://github.com/%s' % s['cpp_repo'], WT)
+    elif git('branch', '--show-current', cwd=WT).strip() == 'main' and not git('status', '--porcelain', '-uno', cwd=WT).strip():
+        # a clone made earlier stays at the main of that day, and the setup check compiles from it: bring it up to
+        # today's main (only when it sits on a clean main: a batch's own checkout is the fleet's to move)
+        say('updating state/cpp to the newest main')
+        git('fetch', '-q', 'origin', 'main', cwd=WT)
+        git('merge', '-q', '--ff-only', 'origin/main', cwd=WT)
     if not os.path.exists(RN + '/.git'):
         say('cloning the parts of %s that nextbatch needs into state/rust' % s['rust_repo'])
         git('clone', '-q', '--depth', '1', '--filter=blob:none', '--sparse', 'https://github.com/%s' % s['rust_repo'], RN)
