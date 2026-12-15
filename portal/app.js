@@ -42,7 +42,7 @@ function playNext() {
   if (playing || !queue.length || document.hidden) return;  // a hidden tab draws no frames: wait until it is looked at
   playing = true;
   const a = queue.shift(), ok = a.kind === 'merged';
-  const head = ok ? 'Merged' : a.kind === 'gaveup' ? 'Row given up' : a.kind === 'held' ? 'PR held: read the comment' : 'Closed without merging';
+  const head = ok ? 'Merged' : a.kind === 'gaveup' ? 'Row given up' : 'Closed without merging';
   $('#ov-text').innerHTML = `${head}<small>${a.n ? esc((REPO[a.repo] || '') + ' #' + a.n + ' · ') : ''}${esc(a.title)}</small>`;
   $('#overlay').dataset.kind = ok ? 'pass' : 'fail';
   $('#overlay').hidden = false;
@@ -62,7 +62,7 @@ function playNext() {
 }
 function raise(a) {
   queue.push(a);
-  if (notifyOn() && document.hidden) new Notification(a.kind === 'merged' ? 'PR merged' : a.kind === 'gaveup' ? 'Row given up' : a.kind === 'held' ? 'PR held: read the comment' : 'PR closed',
+  if (notifyOn() && document.hidden) new Notification(a.kind === 'merged' ? 'PR merged' : a.kind === 'gaveup' ? 'Row given up' : 'PR closed',
     { body: (a.n ? `${REPO[a.repo] || ''} #${a.n}: ` : '') + a.title, icon: 'claude-code.svg' });
   playNext();
 }
@@ -282,7 +282,7 @@ function drawPRs(P, gates) {
     const g = key === 'rust' && gates?.[p.number];
     return `<div class="slot"><div><a href="${esc(p.url)}" target="_blank" rel="noopener">#${p.number}</a> ${p.isDraft ? '<span class="chip mid">draft</span>' : ''}</div>
       <div class="t">${esc(p.title)}</div>
-      ${p.held ? `<div class="bad small">Held by ${esc(p.held.by)}: ${esc(p.held.text)} <a href="${esc(p.held.url)}" target="_blank" rel="noopener">Read it</a></div>` : ''}
+      ${p.held ? `<div class="bad small">Needs a fix before it can merge (<a href="${esc(p.held.url)}" target="_blank" rel="noopener">on GitHub</a>):</div><div class="oddrows small">${esc(p.held.text)}</div>` : ''}
       <div class="chips">${p.issues.map(i => `<span class="chip">#${i}</span>`).join('')}</div>
       <div class="muted small">open ${ago(p.createdAt)}${g ? ` · gate: ${esc(g[1])} ${ago(g[0])}` : ''}</div></div>`;
   };
