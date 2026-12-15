@@ -25,9 +25,10 @@ every batch and claim no more.
 """
 import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
-import config, harness, provider
+import config, harness, helper, provider
 
 T, PY = harness.TOOLS, harness.PY
+helper.F = sys.modules[__name__]   # (this one, also as __main__)
 SETTINGS = config.load()
 CPP = SETTINGS['cpp_repo']
 RN = config.RN   # a sparse clone of the Rust repo, for tools/nextbatch.py
@@ -65,6 +66,30 @@ def doing(ag, text):
 
 def git(*a, **k):
     return sh(['git', '-C', WT, *a], **k)
+
+
+FORK = ''   # login/repo: your own fork of the C++ repo when you can't push there (Triage); main sets it. '' pushes to origin
+
+
+def fork():
+    """At start: '' when your gh account can push to the C++ repo, else your fork of it (made once). Main and claims still
+    come from the C++ repo itself: a claim is an issue comment, which Triage may post."""
+    if config.can_push(CPP):
+        return ''
+    mine = '%s/%s' % (config.me(), CPP.split('/')[1])
+    if sh(['gh', 'api', 'repos/' + mine, '--jq', '.parent.full_name'], ok=(0, 1)).strip().lower() != CPP.lower():   # (404: none yet)
+        sh(['gh', 'repo', 'fork', CPP, '--clone=false', '--default-branch-only'])
+    return mine
+
+
+def remote():
+    """Where batch branches are pushed: origin, or your fork."""
+    return 'https://github.com/%s' % FORK if FORK else 'origin'
+
+
+def head(b):
+    """The batch's branch as `gh pr create --head` names it: owner:branch when it is on your fork."""
+    return '%s:%s' % (FORK.split('/')[0], b['branch']) if FORK else b['branch']
 
 
 def hist(runs):
@@ -150,7 +175,7 @@ def helper_note(h, text):
 def rescue(ag, key, a, guide, matched, row, r):
     """One more conversation on a row ag just missed, by the agent whose settings say `helps: <ag>` (a bigger model with
     a small daily allowance), from the best source so far. While it is busy or resting, misses go out as before."""
-    h = next((w for w, i in harness.BACKENDS.items() if i.get('helps') == ag.name), None)
+    h = next((w for w, i in harness.BACKENDS.items() if i.get('helps') == ag.name and not i.get('close')), None)   # (`close`: helper.py)
     if not h or time.time() < HELP_REST.get(h, 0) or not HELP_LOCK.acquire(blocking=False):
         return r
     hb, idle = harness.BACKENDS[h], 'waiting for a row %s misses' % ag.name.capitalize()
@@ -284,7 +309,8 @@ def start_proxy(k):
 
 def services():
     """name -> (port, how to start it): every LiteLLM proxy this fleet's keys use, and the portal."""
-    out = {k: (harness.BACKENDS[k]['port'], lambda k=k: start_proxy(k)) for ag in AGENTS for k in ag.keys if harness.BACKENDS[k]['port']}
+    out = {k: (harness.BACKENDS[k]['port'], lambda k=k: start_proxy(k)) for ag in AGENTS for k in [*ag.keys, *helper.helpers(ag.name)]
+           if harness.BACKENDS[k]['port']}
     if KEEP_PORTAL:
         out['portal'] = (PORTAL[1], revive_portal)
     return out
@@ -451,10 +477,12 @@ def load():
     for a in AGENTS:
         a.batches = old.get(a.name, [])
         for b in a.batches:   # rows that were running when the fleet stopped go back in the queue
+            line = helper.restore(a, b)   # (misses that wait for a helper are no work for the agent's own keys)
+            b['running'] = {x: k for x, k in b['running'].items() if x not in line}
             b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results'] and x not in b.get('released', [])]
             if b['running']:
                 b['used'] = dict(b.get('used', {}), **compiled(a, b))
-            b['running'] = {}
+            b['running'] = line
 
 
 def compiled(ag, b):
@@ -574,7 +602,9 @@ def worker(ag, key):
             fails = b.setdefault('fails', {})
             # a down proxy is not the row's fault, nor is a key whose calls keep failing (an expired aws login, a dead key)
             fails[addr] = fails.get(addr, 0) + (r is None and proxy_up(key) and STREAK[key] <= 1)
-            if r:
+            if r and helper.wait_for(ag, b, r):
+                pass
+            elif r:
                 b['results'][addr] = r
             elif fails[addr] < 3:
                 b['queue'].append(addr)
@@ -828,7 +858,7 @@ def share(ag, b):
         return
     tip = git('commit-tree', git('write-tree', env=env).strip(), '-p', b['tip'], '-m',
               '%s: keep %d near misses (%s/)\n\nAgent: %s' % (b['issue'], len(kept), harness.NEAR_DIR, ag.line)).strip()
-    git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
+    git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))
     with LOCK:
         b['tip'], b['near'] = tip, len(kept)
         for r in kept:
@@ -904,7 +934,7 @@ def pr_body(ag, b):
         won = [r['addr'] for r in ex if r.get('helper')]
         out += ['', '**One more try:** %d rows that missed on %s got one more conversation on %s, from the best source so '
                 'far; %d matched%s, and their commits carry its Agent line. Their Runs count both. It used %.2fM input and '
-                '%.2fM output tokens.' % (len(helped), ag.model, helped[0]['helped'], len(won), ' (%s)' % ' '.join('`%s`' % x for x in won)
+                '%.2fM output tokens.' % (len(helped), ag.model, ' or '.join(sorted({m for r in helped for m in r['helped'].split(' and ')})), len(won), ' (%s)' % ' '.join('`%s`' % x for x in won)
                                          if won else '', sum(r['helper_tokens'][0] for r in helped) / 1e6,
                                          sum(r['helper_tokens'][1] for r in helped) / 1e6)]
     hard = [r for r in ex if r['runs'] > 15]
@@ -974,7 +1004,7 @@ def open_pr(ag, b, ex):
     tip, kept = build(ag, b['base'], ex)
     if not kept:
         return False
-    names = git(*CRED, 'ls-remote', '--heads', 'origin')
+    names = git(*CRED, 'ls-remote', '--heads', remote())
     while True:
         b['branch'] = 'work-%s-rolling-batch-%d-%s-%s' % (b['issue'], b['num'], config.me().lower(), ag.name)
         if '/' + b['branch'] + '\n' not in names + '\n':
@@ -983,11 +1013,11 @@ def open_pr(ag, b, ex):
     with flock('fleet-pr', 300):   # both fleets: count and open as one step, so two can't make it four
         if open_prs() >= MAX_PRS:
             return 'full'
-        git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
+        git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))
         b['tip'], b['pushed'] = tip, [r['addr'] for r in kept]
         with LOCK:   # rows still running: a draft, which can't merge and leave them held in no open PR (settle marks it ready)
             b['draft'] = bool(b['running'] or b['queue'])
-        url = gh_body(['pr', 'create', '-R', CPP, '--head', b['branch'], '--base', 'main', '--title',
+        url = gh_body(['pr', 'create', '-R', CPP, '--head', head(b), '--base', 'main', '--title',
                        pr_title(ag, b),
                        *(['--draft'] if b['draft'] else [])], pr_body(ag, b))
     b['pr'] = int(url.rstrip('/').split('/')[-1])
@@ -1073,7 +1103,7 @@ def push_late(ag, b):
                 b['pushing'] = {'tip': tip, 'rows': [r['addr'] for r in kept]}
                 save()
             try:
-                git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
+                git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))
                 break
             except RuntimeError as e:
                 if 'non-fast-forward' not in str(e) or attempt == 2 or not adopt_remote(ag, b):
@@ -1148,7 +1178,7 @@ def merge_main(ag, b):
     if more := files(main, tree) - mine | {f for f in files(tip, tree) & mine if f not in LISTS and not f.startswith(near)}:
         raise RuntimeError('the merge would also change %s' % ', '.join(sorted(more)[:3]))
     new = git('commit-tree', tree, '-p', tip, '-p', main, '-m', "%s: merge main, keeping both sides' rows\n\nAgent: %s" % (b['issue'], ag.line)).strip()
-    git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (new, b['branch']))   # (refused if anyone else pushed there)
+    git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (new, b['branch']))   # (refused if anyone else pushed there)
     with LOCK:
         b['tip'] = new
         save()
@@ -1187,19 +1217,19 @@ def adopt_remote(ag, b):
     """The branch on GitHub as this batch's own, when it is b['tip'] or comes after it: a run stopped between its push and
     its save (a Restart mid-push) left it ahead. Its matches.csv rows past b['tip'] count as pushed. True when it took it;
     False for anything else (someone else's commits): the push's refusal then stands. Clears b['pushing'] either way."""
-    git(*CRED, 'fetch', '-q', 'origin', 'refs/heads/%s' % b['branch'])
-    remote = git('rev-parse', 'FETCH_HEAD').strip()
+    git(*CRED, 'fetch', '-q', remote(), 'refs/heads/%s' % b['branch'])   # (your fork, when it pushes there)
+    there = git('rev-parse', 'FETCH_HEAD').strip()
     try:
-        git('merge-base', '--is-ancestor', b['tip'], remote)
+        git('merge-base', '--is-ancestor', b['tip'], there)
     except RuntimeError:
         with LOCK:
             b.pop('pushing', None)
             save()
         return False
-    added = [a for a in re.findall(r'^\+([0-9A-F]{8}),', git('diff', b['tip'], remote, '--', 'matches.csv'), re.M)
+    added = [a for a in re.findall(r'^\+([0-9A-F]{8}),', git('diff', b['tip'], there, '--', 'matches.csv'), re.M)
              if a in b['results']]   # (only this batch's: a merge of main, merge_main, brings main's rows too)
     with LOCK:
-        b['tip'] = remote
+        b['tip'] = there
         b['pushed'] += [a for a in added if a not in b['pushed']]
         b.pop('pushing', None)
         save()
@@ -1347,8 +1377,9 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
 def claim_wait(out):
     """Seconds before claiming again after nextbatch posted no claim. Its pick losing rows to another agent's claim
     while it ran (several fleets share the small-row pool) is a race: the next tick's fresh read
-    skips those rows. Anything else (PR limit, held rows) waits 10 minutes."""
-    return 60 if 'were claimed while this ran' in out else 600
+    skips those rows. So are misses of yours not handed back yet: the next tick does. Anything else (the PR limit, say)
+    waits 10 minutes."""
+    return 60 if 'were claimed while this ran' in out else 120 if 'that are unmatched and in no open pull request' in out else 600
 
 
 def claim_rows(ag):
@@ -1460,7 +1491,7 @@ def split(ag, b, new=()):
     with LOCK:
         gone = set(b['pushed']) | set(b['released'])
         done = dict(b, rows=[r for r in b['rows'] if r[1] in gone], results={a: r for a, r in b['results'].items() if a in gone},
-                    running={}, queue=[], final=True, settled=not new)   # (without new its PR was closed or merged by hand)
+                    running={}, queue=[], line={}, final=True, settled=not new)   # (without new its PR was closed or merged by hand)
         b.update({k: nxt[k] for k in ('num', 'pushed', 'released', 'release_urls', 'pr', 'branch', 'tip', 'base', 'carried', 'told', 'draft')},
                  check=nxt.get('check'), rows=[r for r in b['rows'] if r[1] not in gone],
                  results={a: r for a, r in b['results'].items() if a not in gone})
@@ -1510,6 +1541,9 @@ def advance(ag, b):
     if b['pr']:
         tell(ag, b)
         if room:
+            with LOCK:   # misses that ended while this ran (a push takes a minute or two): nextbatch refuses a claim over one
+                since = [r for r in b['results'].values() if not r['exact'] and r['addr'] not in b['released']]
+            release(ag, b, since)
             claim(ag)
     with LOCK:
         save()
@@ -1619,6 +1653,7 @@ def tick(ag):
     with LOCK:
         # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
         ready = b and not b['queue'] and 2 * sum(max(0, slots(ag, k) - ag.busy[k]) for k in ag.keys) >= sum(slots(ag, k) for k in ag.keys)
+    helper.sweep(ag)
     if b and one_batch(ag):
         advance(ag, b)
     elif ready:
@@ -1984,6 +2019,7 @@ def selftest():
     # a pick that lost rows to someone else's claim mid-run is tried again at the next tick; other refusals wait 10 min
     assert claim_wait('8299AF40 822DB7E8 were claimed while this ran: run it again') == 60
     assert claim_wait('REFUSED: MaliceDevelops has 3 open C++ pull requests (3 count: one draft is free)') == 600
+    assert claim_wait('REFUSED: agent muse of x still holds 2 claimed row(s) on C++ #100 that are unmatched and in no open pull request of yours (8282ABE8 82878B48)') == 120
     harness.BACKENDS['muse']['max_tokens'] = 64000   # the PR states the agent's own reply cap (settings: max_tokens)
     assert 'a 64,000-token reply budget' in pr_body(ag, b)
     del harness.BACKENDS['muse']['max_tokens']
@@ -2245,9 +2281,12 @@ def main():
         return restart(a.restart)
     if a.stop is not None:
         return stop(a.stop or None)
-    global STATE, KEEP_PORTAL
+    global STATE, KEEP_PORTAL, FORK
     WT, KEEP_PORTAL = a.wt.replace('\\', '/'), a.keep_portal
     assert 'noreply.github.com' in git('config', 'user.email'), 'commits need your GitHub noreply address: press "Set up repos"'
+    FORK = fork()
+    if FORK:
+        log("you can't push to %s: batch branches go to your fork %s" % (CPP, FORK))
     AGENTS.extend(Agent(s) for s in a.fleet)
     STATE = '%s/fleet-state-%s.json' % (T, '-'.join(g.name for g in AGENTS))
     load()
@@ -2255,7 +2294,7 @@ def main():
         hand_back(ag)
     for i in harness.BACKENDS.values():   # a helper of one of these agents waits for its first miss
         if any(i.get('helps') == g.name for g in AGENTS):
-            ACTIVITY[i['agent']] = ['waiting for a row %s misses' % i['helps'].capitalize(), time.time()]
+            ACTIVITY[i['agent']] = [('waiting for a close miss of %s' if i.get('close') else 'waiting for a row %s misses') % i['helps'].capitalize(), time.time()]
     current_guide()   # a worktree with no guide fails here, at start, not on every row
     HARNESS = fleet_version()
     for ag in AGENTS:
@@ -2265,6 +2304,9 @@ def main():
             p = provider.pace(harness.BACKENDS[k])
             for _ in range(type(p).MOST + type(p).MOST // 4 if p else ag.jobs):   # (an adaptive key's threads mostly wait for their turn)
                 threading.Thread(target=worker, args=(ag, k), daemon=True).start()
+        for w in helper.helpers(ag.name):
+            os.makedirs('%s/%s/harness' % (T, w), exist_ok=True)
+            threading.Thread(target=helper.run, args=(ag, w), daemon=True).start()
     threading.Thread(target=base, daemon=True).start()   # the first full check runs while the first batch does
     threading.Thread(target=keepup, daemon=True).start()
     if SETTINGS['sandbox']:

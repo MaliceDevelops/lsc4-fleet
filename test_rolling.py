@@ -120,6 +120,24 @@ class Rolling(unittest.TestCase):
         harness.BACKENDS.clear(); harness.BACKENDS.update(t.backends)
         fleet.config.ME[:] = t.me
 
+    def test_miss_while_pushing(t):
+        """A row misses while its batch's matches are pushed (that takes a minute or two): the claim after it is not refused."""
+        w = t.rows(t.world(seed=3, jobs=40))
+        build = w.build
+
+        def slow(ag, parent, rows):
+            b = w.ag.cur()
+            if b and b['pr'] and (mine := [(a, k) for a, k in b['running'].items() if a not in (b.get('line') or {})]):
+                a, k = mine[0]   # (not one that waits for a helper: test_helper.py runs this too)
+                del b['running'][a]
+                w.ag.busy[k] -= 1
+                b['results'][a] = dict(addr=a, exact=False, score='3/9', runs=5, tokens=[1, 1], key=k, size=64, src='int f();', diff=[], sym='f', flags='/O2', loop='search')
+            return build(ag, parent, rows)
+        fleet.build = w.build = slow
+        t.run_minutes(w, 200, merge=5)
+        t.assertEqual(w.refused, [])
+        t.finish(w)
+
     def test_tries_are_kept_over_a_restart(t):
         for k, ev in (('muse', [('A', 'compile', 9), ('A', 'done', 0), ('A', 'start', 0), ('A', 'compile', 3), ('B', 'compile', 7)]), ('muse2', [('A', 'compile', 4)])):
             os.makedirs('%s/%s/harness' % (t.d, k))
