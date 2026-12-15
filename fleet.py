@@ -2897,10 +2897,14 @@ def main():
         ag.night = ag.name == 'muse' and harness.BACKENDS[ag.keys[0]].get('overnight') is True   # (settings: Overnight mode)
         if routed(ag):
             night.buffer_telemetry()
-            import msvcrt
             ag.instance=open(T+'/overnight-muse.lock','a+b')
             ag.instance.seek(0)
-            msvcrt.locking(ag.instance.fileno(),msvcrt.LK_NBLCK,1)
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(ag.instance.fileno(),msvcrt.LK_NBLCK,1)
+            else:   # (macOS/Linux)
+                import fcntl
+                fcntl.flock(ag.instance, fcntl.LOCK_EX | fcntl.LOCK_NB)
     load()
     for ag in AGENTS:
         hand_back(ag)
