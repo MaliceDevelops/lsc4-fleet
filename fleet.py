@@ -401,6 +401,46 @@ def up():
     print('each starts its proxies that are down within 30 s (the first also the portal); python -I fleet.py --status to look')
 
 
+BANNER = """
+██╗     ███████╗ ██████╗██╗  ██╗    ███████╗██╗     ███████╗███████╗████████╗
+██║     ██╔════╝██╔════╝██║  ██║    ██╔════╝██║     ██╔════╝██╔════╝╚══██╔══╝
+██║     ███████╗██║     ███████║    █████╗  ██║     █████╗  █████╗     ██║
+██║     ╚════██║██║     ╚════██║    ██╔══╝  ██║     ██╔══╝  ██╔══╝     ██║
+███████╗███████║╚██████╗     ██║    ██║     ███████╗███████╗███████╗   ██║
+╚══════╝╚══════╝ ╚═════╝     ╚═╝    ╚═╝     ╚══════╝╚══════╝╚══════╝   ╚═╝
+"""
+
+
+def show_links(url, t, s):
+    """start.cmd's window (billy 12-15): the banner in a border, then each page as a link. Windows Terminal, iTerm2, VS Code
+    and WezTerm show a page's name as the link (OSC 8); Apple's Terminal and the old Windows console get the whole address
+    to Ctrl+click (Cmd+double-click on a Mac). Each of this PC's links carries the pass after '#' (never logged)."""
+    if os.name == 'nt':
+        os.system('')   # the old Windows console: turn colour codes on
+    with contextlib.suppress(AttributeError, ValueError):
+        sys.stdout.reconfigure(errors='replace')
+    osc = bool(os.environ.get('WT_SESSION')) or os.environ.get('TERM_PROGRAM') in ('iTerm.app', 'vscode', 'WezTerm')
+    red, green, dim, bold, off = '\x1b[38;2;224;72;62m', '\x1b[38;2;143;220;120m', '\x1b[2m', '\x1b[1m', '\x1b[0m'
+    link = lambda href, text: '\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\' % (href, text) if osc else text
+    art = BANNER.strip('\n').splitlines()
+    w = max(len(l) for l in art)
+    print('\n' + dim + '\u256d' + '\u2500' * (w + 6) + '\u256e' + off)
+    for l, c in [('', '')] + [(l, red + bold) for l in art] + [('', ''), ('agent fleet  \u00b7  running on this PC'.center(w), dim), ('', '')]:
+        print(dim + '\u2502   ' + off + c + l.ljust(w) + off + dim + '   \u2502' + off)
+    print(dim + '\u2570' + '\u2500' * (w + 6) + '\u256f' + off)
+    host = url.split('//', 1)[-1]
+    groups = [('This PC', [(n, '%s/%s#%s' % (url, page, t), '%s/%s' % (host, page)) for n, page in
+                           (('Your dashboard', 'index.html'), ('Settings', 'settings.html'), ('Agents', 'agents.html'), ('Workers', 'workers.html'))])]
+    if s.get('map_url'):
+        groups.append(('Team', [('LSC4 map fleet', s['map_url'] + '#fleet', s['map_url'].split('//', 1)[-1] + '#fleet')]))
+    for head, rows in groups:
+        print('\n  ' + bold + head + off)
+        for name, href, short in rows:
+            print('   %s\u25b8%s %s%s%s  %s' % (red, off, green + bold, link(href, name.ljust(16)), off, link(href, short) if osc else href))
+    print('\n  ' + dim + ('Ctrl+click a link to open it.' if os.name == 'nt' else 'Cmd+click a link to open it.') +
+          ' Closing this window leaves the app running: start it again for these links.' + off + '\n')
+
+
 def portal(open_page=False):
     url = 'http://127.0.0.1:%d' % PORTAL[1]
     if port_up(PORTAL[1]):
@@ -417,15 +457,8 @@ def portal(open_page=False):
         sys.exit("port %d on this PC doesn't answer as this app's own settings page: another program (maybe another account's) "
                  "has it, or the page didn't start (state/portal.log). Nothing was opened. Stop that program, or set another "
                  "portal_port in settings.json, then run start.cmd again." % PORTAL[1])
-    if open_page:   # billy 12-15: the links, in the window start.cmd leaves open, never a browser opened by itself;
-        s, t = config.load(), config.portal_token(PORTAL[1])   # each page link carries the pass after '#' (never logged)
-        print("\nCtrl+click a link to open it:")
-        for name, page in (('Your dashboard', 'index.html'), ('Settings', 'settings.html'), ('Agents', 'agents.html'),
-                           ('Workers', 'workers.html')):
-            print('  %-15s %s/%s#%s' % (name, url, page, t))
-        if s.get('map_url'):
-            print('  %-15s %s#fleet' % ('LSC4 map fleet', s['map_url']))
-        print('Closing this window leaves the app running: start it again for these links.\n')
+    if open_page:   # billy 12-15: the links, in the window start.cmd leaves open, never a browser opened by itself
+        show_links(url, config.portal_token(PORTAL[1]), config.load())
 
 
 def restart(name):
