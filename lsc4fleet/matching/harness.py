@@ -3,7 +3,7 @@ only the verdict and the words that differ, for up to --rounds rounds. The model
 prompt carries the game's words (gx.py, call targets named) and up to two relevant matched sources. Functions run in
 parallel (--jobs), and each conversation stays a few short turns, so it costs a few thousand tokens, not millions.
 
-  python -I harness.py --rows <tsv> --worker <worker from settings> --wt <worktree>
+  python -I scripts/harness.py --rows <tsv> --worker <worker from settings> --wt <worktree>
                        [--issue 105] [--rounds 8] [--jobs 3] [--commit] [--seed] [--passes N] [--max-tokens N]
   python -I tests/harness_checks.py   its checks
   python -I tests/test_harness.py   (offline, stub worker configuration)
@@ -405,5 +405,5 @@ def main():
 
 
 def cli():
-    """The command line: the launcher harness.py in the app's folder runs this."""
+    """The command line: scripts/harness.py runs this."""
     main()

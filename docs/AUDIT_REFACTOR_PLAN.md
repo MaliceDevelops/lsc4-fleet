@@ -231,8 +231,8 @@ Python packages and plain JS modules: no new dependencies and no build step.
 ```
 lsc4-fleet/
   start.cmd, start.command        unchanged (people double-click these)
-  fleet.py, harness.py, ...       launchers: each starts the module of the same name, so the documented commands
-                                  keep working
+  fleet.py                        the one command at the top: --up, --stop, --status, --portal
+  scripts/                        the other commands (config.py, harness.py ...), each starts the module of its name
   lsc4fleet/                      one job per file, in six folders: core/ matching/ batches/ fleet/ portal/ map/
                                   (CONTRIBUTING.md has the tables)
   sandbox/                        sandbox_worker.py, sandbox.sh: what runs inside the Docker container
@@ -307,6 +307,9 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
 - Repo layout (12-15): `lsc4fleet/` in six folders by job (`core/`, `matching/`, `batches/`, `fleet/`, `portal/`,
   `map/`), the two sandbox files in `sandbox/`, this plan in `docs/`. Only imports and paths changed; the launchers
   in the top folder stay. Section 2 is the inventory as it was at the audit.
+- Top folder (12-15): only `start.cmd`, `start.command`, `fleet.py`, `README.md` and the two requirements files;
+  the other commands (and `lock-ai-settings.cmd`, `xbox-cl.sh`) in `scripts/`, the npm files in `portal-src/`,
+  `SETUP-AGENT.md` and `CONTRIBUTING.md` in `docs/`.
 - Phase 3 under way, without a freeze (decision 5): `fleet.py`'s self-checks moved to `tests/fleet_checks.py`, then
   `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Then `config.py`'s self-checks moved
   to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Then the

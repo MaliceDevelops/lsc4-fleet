@@ -1,6 +1,6 @@
 """Agent portal: a local page that shows what your agents are doing, and the settings page that sets them up.
 
-  python -I server.py [--port 8787]    serve http://127.0.0.1:8787 (settings: /settings.html)
+  python -I scripts/server.py [--port 8787]    serve http://127.0.0.1:8787 (settings: /settings.html)
   python -I tests/server_checks.py   its checks
 
 This file is the HTTP side: the pass, the routes (Handler) and main(), which starts the collector threads. They fill

@@ -7,8 +7,8 @@ is one more wall, never instead of one. No network, and the clone, the XDK and t
 idle one closes. An EXACT from an open container never counts by itself: a new container compiles the source again and
 its answer is the one returned. Whatever goes wrong with an open container, a new one does the job.
 
-  python -I sandbox.py --selftest
-  python -I sandbox.py --compare <ADDR> [<ADDR> ..]   matched rows of the C++ clone: both ways must print the same"""
+  python -I scripts/sandbox.py --selftest
+  python -I scripts/sandbox.py --compare <ADDR> [<ADDR> ..]   matched rows of the C++ clone: both ways print the same"""
 import ctypes, itertools, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
 from lsc4fleet.core import config
 from lsc4fleet.core import pinning, runner
@@ -400,7 +400,7 @@ def compare(addrs):
 
 
 def cli():
-    """The command line: the launcher sandbox.py in the app's folder runs this."""
+    """The command line: scripts/sandbox.py runs this."""
     if sys.argv[1:2] == ['--selftest']:
         with config.scratch():
             selftest()

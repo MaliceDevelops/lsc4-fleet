@@ -526,7 +526,7 @@ def scratch():
 
 
 def cli():
-    """The command line: the launcher config.py in the app's folder runs this."""
+    """The command line: scripts/config.py runs this."""
     if sys.argv[1:] == ['--gh-login']:   # start.cmd
         sys.exit(gh_login())
     elif sys.argv[1:] == ['--build-portal']:   # start.cmd: the portal's pages, when their TypeScript changed

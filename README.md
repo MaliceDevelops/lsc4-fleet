@@ -27,8 +27,9 @@ It works with:
 
 ## The easy way: let your agent do it
 
-Open this folder in Claude Code or Codex and say **"set this up for me"**. It reads [SETUP-AGENT.md](SETUP-AGENT.md),
-checks and installs what's missing (with your OK), and does the setup. It starts the fleet once you say OK. Your part:
+Open this folder in Claude Code or Codex and say **"set this up for me"**. It reads
+[SETUP-AGENT.md](docs/SETUP-AGENT.md), checks and installs what's missing (with your OK), and does the setup. It starts
+the fleet once you say OK. Your part:
 - sign in to GitHub in your browser;
 - tell it where your XDK and game image are;
 - paste your API keys into the settings page.
@@ -67,7 +68,7 @@ checks and installs what's missing (with your OK), and does the setup. It starts
    each request), and OpenCode what's in `%ProgramData%\opencode` (`opencode.json`: MCP servers it starts, its agents'
    prompts), over all their other settings. Those folders aren't there on most PCs and any account may make them, so
    the fleet runs each only once an admin has made its folder, owned by Administrators and read-only for everyone
-   else. Only if you use Codex or OpenCode: an admin right-clicks `lock-ai-settings.cmd` in this folder > Run as
+   else. Only if you use Codex or OpenCode: an admin right-clicks `lock-ai-settings.cmd` in `scripts\` > Run as
    administrator, once (read it first: each line says what it does; the settings page links its text, and never asks you
    to paste a command). It renames any old `OpenAI` or `opencode` folder in `%ProgramData%` aside
    (`<name>.old-<number>`: look in it, then delete it; nothing is deleted), makes a new empty one, makes Administrators
@@ -82,9 +83,9 @@ checks and installs what's missing (with your OK), and does the setup. It starts
    this is recorded, can't be read, the fleet runs none of them until you OK again.
 1. Double-click `start.cmd`. It installs what Python needs (wheels only, from PyPI, each checked against
    `requirements.txt`'s hashes, with no pip config file or `PIP_` variable read), builds the portal's pages with
-   Node.js when they changed (`npm ci` installs only what `package-lock.json` pins), and opens the settings page,
-   http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start and
-   answers only calls that carry it, so other programs and other users of this PC can't drive it. If something else
+   Node.js when they changed (`npm ci` installs only what `portal-src/package-lock.json` pins), and opens the settings
+   page, http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start
+   and answers only calls that carry it, so other programs and other users of this PC can't drive it. If something else
    holds the port and can't prove it's this app's page, start.cmd stops and opens nothing.
    With **Show my board on the LSC4 map** on, pair this PC once: sign in on the map's Fleet tab, press **Pair a PC**,
    and type the code it shows on this page. After that start.cmd opens the map's Fleet tab, and every step below works
@@ -100,10 +101,10 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 ## Optional
 
 - **On a Mac:** double-click `start.command` instead of `start.cmd` (it opens in Terminal and does the same steps). The
-  XDK's `cl.exe` is a Windows program, so every compile runs it under Wine: `xbox-cl.sh` uses CrossOver's Wine if it's in
-  `/Applications`, in a bottle of its own (`lsc4-xdk`, made at the first compile), else a `wine` on your PATH, else
-  set `LSC4_WINE`. The settings page's Browse button is Windows-only: type the paths. A full check of main takes about an
-  hour there, against about 10 minutes on Windows.
+  XDK's `cl.exe` is a Windows program, so every compile runs it under Wine: `scripts/xbox-cl.sh` uses CrossOver's Wine
+  if it's in `/Applications`, in a bottle of its own (`lsc4-xdk`, made at the first compile), else a `wine` on your
+  PATH, else set `LSC4_WINE`. The settings page's Browse button is Windows-only: type the paths. A full check of main
+  takes about an hour there, against about 10 minutes on Windows.
 - [Compile inside Docker](docs/DOCKER.md): neither the compiler nor a model's code runs on your PC, and containers kept
   open compile in about 0.4 s.
 - [Close-miss helpers](docs/HELPERS.md): a second agent that finishes what your main one nearly matched.
@@ -193,4 +194,4 @@ checks and installs what's missing (with your OK), and does the setup. It starts
 
 ## Changing the fleet
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md): how to run the tests, and how several people work on this repo at once.
+Read [CONTRIBUTING.md](docs/CONTRIBUTING.md): how to run the tests, and how several people work on this repo at once.

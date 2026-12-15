@@ -41,8 +41,8 @@ source), and its modules import each other as they go. Stop it, update, then sta
 
 The portal's pages run TypeScript from `portal-src/`, compiled to `portal/js/`, which isn't in the repo: `start.cmd`
 builds it with Node.js when a `.ts` file changed, and the portal serves no script while the build is older than its
-source. While you work on one: `npm ci` once, then `npm run build` after each change (or `npx tsc -p portal-src
---watch`), and reload the page. Commit only the `.ts`. GitHub fails a PR with a type error.
+source. While you work on one, in `portal-src/`: `npm ci` once, then `npm run build` after each change (or `npx tsc
+-p . --watch`), and reload the page. Commit only the `.ts`. GitHub fails a PR with a type error.
 
 The types are strict (`portal-src/tsconfig.json`): no `any`, no `@ts-` comments, and no casts of page elements. Look
 an element up with `dom.ts`'s `byId` or `query`, which check its type. What the portal's API answers is typed once,
@@ -138,5 +138,5 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 The portal's pages are in `portal/`, and it serves nothing else: the two pages, `css/` (`base.css`, the look both
 pages share; `agents.css` and `settings.css`, each page's own; `tiers.css`, the tier panel on both), `logos/` (the
 providers' logos) and `js/` (built). Their scripts' TypeScript is in `portal-src/`.
-The files in the repo's top folder (`fleet.py`, `harness.py` ...) only start the module of the same name, so the
-commands in the docs keep working.
+`fleet.py` in the top folder and the commands in `scripts/` (`config.py`, `harness.py` ...) only start the module of
+the same name; `scripts/` also holds `lock-ai-settings.cmd` and `xbox-cl.sh`.

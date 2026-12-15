@@ -334,5 +334,5 @@ def main():
 
 
 def cli():
-    """The command line: the launcher fleet.py in the app's folder runs this."""
+    """The command line: fleet.py in the app's folder runs this."""
     main()

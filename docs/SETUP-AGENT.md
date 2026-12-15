@@ -11,8 +11,9 @@ When you're done, their agents are matching rows, and they know how to see it, s
 - `fleet.py` runs one process per agent they set up. Each one claims a batch of C++ rows with the Rust repo's
   `tools/nextbatch.py --cpp` and asks its model for C++ that the Xbox 360 compiler turns into the game's exact bytes
   (`harness.py`). It then opens one PR per batch, with one commit per matched row, and releases the misses.
-- `server.py` (code in `lsc4fleet/portal/server.py`, pages in `portal/`) serves the portal (http://127.0.0.1:8787),
-  its Agents page (the home page: every row of the current batch, live) and its settings page (`/settings.html`).
+- `scripts/server.py` (code in `lsc4fleet/portal/server.py`, pages in `portal/`) serves the portal
+  (http://127.0.0.1:8787), its Agents page (the home page: every row of the current batch, live) and its settings page
+  (`/settings.html`).
 - `config.py` reads every path and agent from `settings.json`, and the keys from `keys.json`. Both files, and the
   fleet's own clones and logs in `state/`, are theirs and gitignored.
 
@@ -48,13 +49,13 @@ When you're done, their agents are matching rows, and they know how to see it, s
 
 ## How you drive it
 
-From a terminal in this folder. On Windows, `python` below means `.venv\Scripts\python.exe` (from Git Bash:
+From a terminal in the app's folder. On Windows, `python` below means `.venv\Scripts\python.exe` (from Git Bash:
 `.venv/Scripts/python.exe`).
 
 | Do | Command |
 |---|---|
-| Setup checklist | `python -I config.py` (one line per item: `ok` or `NO`, with the fix) |
-| Clone the repos | `python -I config.py --setup` |
+| Setup checklist | `python -I scripts/config.py` (one line per item: `ok` or `NO`, with the fix) |
+| Clone the repos | `python -I scripts/config.py --setup` |
 | Start every enabled agent | `python -I fleet.py --up` |
 | Look | `python -I fleet.py --status` |
 | Stop all, or one | `python -I fleet.py --stop`, or `--stop <agent>` |
@@ -117,10 +118,10 @@ You can't download these. Both come from things they own, and neither may be sha
 
 ## Step 3: start the portal and fill in the paths
 
-0. If this folder isn't under their own profile (`C:\Users\<them>\...`), tell them other accounts on the PC may be able
-   to change it, and offer to move it there first (with their OK). The settings page says so too, and Start waits until
-   it's fixed or they OK it there once. It also lists their XDK, game image and the programs the fleet starts from PATH
-   (git, gh, claude, codex, opencode) when other accounts can change those, each folder above them that other
+0. If the app's folder isn't under their own profile (`C:\Users\<them>\...`), tell them other accounts on the PC may be
+   able to change it, and offer to move it there first (with their OK). The settings page says so too, and Start waits
+   until it's fixed or they OK it there once. It also lists their XDK, game image and the programs the fleet starts from
+   PATH (git, gh, claude, codex, opencode) when other accounts can change those, each folder above them that other
    accounts may rename, and any of git, gh, powershell, taskkill, the fleet's copies of claude, codex and opencode,
    or the copy of the XDK compiler and headers, that changed since they OK'd it (until then the fleet won't run that
    one), and each of those whose installed files aren't what they OK'd, or that's installed but not OK'd yet. Their OK
@@ -128,12 +129,12 @@ You can't download these. Both come from things they own, and neither may be sha
    update or install Git, Claude Code, Codex, OpenCode or the XDK, tell them to press OK at the top of the settings
    page. Claude Code, Codex and OpenCode must be signed by their publishers: one the page says isn't signed so, its OK
    won't take; tell them to reinstall it from its publisher. If the page says Codex or OpenCode won't run until an
-   admin does a step, tell them about `lock-ai-settings.cmd` in this folder: they read it, then right-click it > Run as
+   admin does a step, tell them about `lock-ai-settings.cmd` in `scripts/`: they read it, then right-click it > Run as
    administrator; never run it yourself, it's theirs to decide. If it says files in Codex's or OpenCode's
    settings folder aren't OK'd, ask them whether they or their admin wrote them; only then may they OK them on the page. Never change any
    permissions yourself: that's theirs to decide.
-1. Run `start.cmd` in this folder. It makes `.venv`, installs `requirements.txt` (uv among it, which LiteLLM's install
-   uses), starts the portal with no window,
+1. Run `start.cmd` in the app's folder. It makes `.venv`, installs `requirements.txt` (uv among it, which LiteLLM's
+   install uses), starts the portal with no window,
    and opens http://127.0.0.1:8787/settings.html in their browser.
 2. Save the paths:
    `Send-Portal /api/settings @{ xdk = 'C:\...\XDK'; image = 'C:\...\image.bin' } | Out-Null`

@@ -39,5 +39,5 @@ to the disk: its Wine prefix and its temporary files are in RAM, about 1.3 GB ea
 
 Full checks, the settings page and `fleet.py`'s own tests always use new containers.
 
-`python -I sandbox.py --compare 82172778 82A137C0` compiles matched rows of your clone both ways, as they are and with an
-error in them, and stops at the first difference.
+`python -I scripts/sandbox.py --compare 82172778 82A137C0` compiles matched rows of your clone both ways, as they are
+and with an error in them, and stops at the first difference.

@@ -1,4 +1,4 @@
-"""The portal: python -I server.py [--port 8787] serves http://127.0.0.1:8787 (settings: /settings.html).
+"""The portal: python -I scripts/server.py [--port 8787] serves http://127.0.0.1:8787 (settings: /settings.html).
 
 The code is lsc4fleet/portal/server.py; the pages it serves are in portal/. `fleet.py --portal` starts it."""
 import os, sys

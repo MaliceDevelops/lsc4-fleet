@@ -94,5 +94,5 @@ def selftest():
 
 
 def cli():
-    """The command line: the launcher holders.py in the app's folder runs this."""
+    """The command line: scripts/holders.py runs this."""
     selftest() if sys.argv[1:] == ['--selftest'] else main()

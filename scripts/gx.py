@@ -2,7 +2,7 @@
 decompile, then the game's words from image.bin (.pdata length) with call targets named from LSC4's functions.csv
 and the C++ repo's matches.csv, and lis+lo pairs resolved to absolute addresses. Paths come from config.py.
 
-  python -I gx.py <addr> [--no-ghidra]
+  python -I scripts/gx.py <addr> [--no-ghidra]
 """
 import csv, json, os, struct, sys, urllib.request
 import capstone
