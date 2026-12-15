@@ -1,8 +1,8 @@
 """Builds the portal's scripts: portal-src/**/*.ts compiles to portal/js/ (npm ci, then npm run build).
 
-start.cmd and start.command run this (scripts/config.py --build-portal) before they start the portal, and it builds only when
-the build is missing or older than what it is built from. The portal serves no /js/ file while it is (server.py), so
-a page never runs code older than its source: it shows how to build instead.
+start.cmd and start.command run this (scripts/config.py --build-portal) before they start the portal, and it builds
+only when the build is missing or older than what it is built from. The portal serves no /js/ file while it is
+(server.py), so a page never runs code older than its source: it shows how to build instead.
 
 npm is found on your own PATH (config.FIND_PATH), as start.cmd finds Python. It installs only what package-lock.json
 pins (npm ci checks each package's hash) and runs no package's install scripts. Both npm files are in portal-src/,
@@ -19,7 +19,7 @@ NO_NODE = ('The portal\'s pages are built with Node.js, and none was found: inst
 
 
 def _files(folder, endings):
-    """Every file under `folder` whose name ends with one of `endings`, outside node_modules/ (what npm installs)."""
+    """Every file under `folder` whose name ends with one of `endings`, outside node_modules/ (npm's installs)."""
     for root, folders, names in os.walk(folder):
         folders[:] = [f for f in folders if f != 'node_modules']
         for name in names:

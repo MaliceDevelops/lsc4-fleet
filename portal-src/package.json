@@ -1,6 +1,6 @@
 {
   "private": true,
-  "description": "Builds the portal's scripts: the .ts files here compile to ../portal/js/ (npm run build; start.cmd runs it when they changed).",
+  "description": "Builds the portal's scripts: the .ts files here compile to ../portal/js/ (npm run build).",
   "scripts": {
     "build": "tsc -p ."
   },
