@@ -100,6 +100,7 @@ Check each one. Install only what's missing, and only once they say OK.
 | AWS CLI, signed in (Bedrock only) | `aws sts get-caller-identity` | `winget install Amazon.AWSCLI`, then **them**: `aws login` |
 | `claude` CLI (Claude subscription only) | `claude --version` | Claude Code, signed in |
 | `codex` CLI (ChatGPT subscription only) | `codex --version` | Codex, then `codex login` |
+| `agy` CLI (Google AI subscription only) | `agy --version` | the Antigravity CLI, then **them**: `agy login` |
 
 ## Step 2: their compiler and image
 
@@ -174,6 +175,7 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | AWS credits | `bedrock` | no key: **them**, `aws login` |
 | A Claude subscription | `claude-cli` | no key: the signed-in `claude`. Uses their plan's limits |
 | A ChatGPT subscription | `codex-cli` | no key: the signed-in `codex`. Uses their plan's limits |
+| A Google AI subscription | `agy-cli` | no key: the signed-in `agy`. Uses their plan's limits |
 | The OpenCode app, and wants its free models | `opencode-free` | no key: the app's own CLI (on PATH as `opencode`, or the one the desktop app installs). Uses OpenCode's daily free limit. **Tell them first:** OpenCode serves free models only to its own agent, which can run commands and edit files on this PC. The fleet runs it in an empty folder and tells it to use no tools, but it is not sandboxed. Only add it if they say yes |
 
 **Create the agent.** Send the whole agent list back; an agent left out is removed. Keys stay with their agent by name.
@@ -193,6 +195,8 @@ Send-Portal /api/settings @{ agents = @($v.settings.agents) + @($new) } | Out-Nu
   conversation on this one's model, from the best source so far, one row at a time. A match goes in the other agent's
   PR with this agent's own Agent line on its commit. When its calls fail (a daily limit ran out) it rests an hour and
   misses go out as usual. Use it for a big model with a small allowance, so it isn't spent on rows the main one can do.
+- `close`: optional, with `helps`: it takes only misses at most this many instructions short (5 is a good start), a few per
+  conversation, and keeps part of the subscription's quota. The other settings: docs/HELPERS.md.
 
 **Add the key.** Either way, you never see it:
 - **Them:** on that agent's card in the settings page, paste the key into "Paste an API key" and press **Add key**.

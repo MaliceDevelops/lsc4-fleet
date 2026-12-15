@@ -38,7 +38,7 @@ DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'Sup
 
 # What the settings page offers. connect: direct (OpenAI-format chat completions, key sent to base_url), litellm (a local
 # LiteLLM proxy translates; for providers that don't speak that format), claude-cli / codex-cli (your subscription),
-# opencode-cli (OpenCode's free models, through the OpenCode app).
+# opencode-cli (OpenCode's free models, through the OpenCode app), agy-cli (your Google AI subscription).
 PRESETS = {
     'muse': dict(label='Meta Muse', connect='direct', base_url='https://api.meta.ai/v1', api_model='muse-ember-1.1', logo='meta.svg'),
     'deepseek': dict(label='DeepSeek', connect='direct', base_url='https://api.deepseek.com/v1', api_model='deepseek-chat'),
@@ -68,6 +68,7 @@ PRESETS = {
     'claude-cli': dict(label='Claude subscription (claude CLI)', connect='claude-cli', api_model='claude-opus-5-5', nokey=True,
                        logo='claude-code.svg'),
     'codex-cli': dict(label='ChatGPT subscription (codex CLI)', connect='codex-cli', api_model='', nokey=True, logo='openai.svg'),
+    'agy-cli': dict(label='Google AI subscription (Antigravity CLI)', connect='agy-cli', api_model='gemini-4-neon-high', nokey=True),
 }
 
 
@@ -261,6 +262,8 @@ def workers(s=None):
                      rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # fleet.advance
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
                      share_near=a.get('share_near') is True,   # fleet.share
+                     close=int(a.get('close') or 0), group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),   # helper.py
+                     keep=int(a.get('keep', 20)), keep_week=int(a.get('keep_week', 10)),
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
                      # (asked with the key, so only while the calls go to the preset's own address)
                      usage_url=p.get('usage_url') if a.get('base_url', '').rstrip('/') == p.get('base_url') else None, line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
@@ -467,11 +470,12 @@ PINS = STATE + '/pins.json'   # what you OK'd (or what was first used): each pro
 RUN = STATE + '/run'   # the copies it runs: made at your OK (or first use), where only this app's folder's accounts may write
 EXES = ('git', 'gh', 'powershell', 'taskkill')   # run where they're installed (Program Files, Windows: admins only there)
 DOCKER = ('docker',)   # one of EXES while compiles run in the sandbox (exes)
-COPY = ('claude', 'codex', 'opencode')   # run from a copy (copy_in): where these are installed (.local\bin, ...)
-SIGNERS = {'claude': 'Anthropic, PBC', 'codex': 'OpenAI OpCo, LLC', 'opencode': 'Anomaly Innovations, Inc https://anoma.ly/'}   # (each
+COPY = ('claude', 'codex', 'opencode', 'agy')   # run from a copy (copy_in): where these are installed (.local\bin, ...)
+SIGNERS = {'claude': 'Anthropic, PBC', 'codex': 'OpenAI OpCo, LLC', 'opencode': 'Anomaly Innovations, Inc https://anoma.ly/',
+           'agy': 'Google LLC'}   # (each
 # .exe of theirs: whom Windows names as its signer, a signature it checks out; another, or none, isn't run)
 SIGNED = {}   # a file's sha256 -> its signer's name ('' for none that checks out): signers
-SETTINGS = {'codex': 'codex settings', 'opencode': 'opencode settings'}   # the record's names for the files in each one's
+SETTINGS = {'codex': 'codex settings', 'opencode': 'opencode settings', 'agy': 'agy settings'}   # the record's names for the files in each one's
 SETTING_OF = {v: k for k, v in SETTINGS.items()}   # machine-wide settings folder, as you OK'd them (policy)
 # others may write, and a program loads a DLL from its own folder first, so the program's own hash would not be enough
 CL_FILES = ('cl.exe', 'cl.exe.manifest', 'c1.dll', 'c1xx.dll', 'c2.dll', 'mspdb80.dll', 'mspdbcore.dll', 'msobj80.dll', 'tlbref.dll',
@@ -545,6 +549,12 @@ def exes(s=None):
     return EXES + (DOCKER if boxed(s) else ())
 
 
+def copies(s=None):
+    """COPY, and the Antigravity CLI (agy) only while an agent uses it: a PC that merely has it installed is asked nothing."""
+    uses = any(a.get('connect') == 'agy-cli' and a.get('enabled', True) for a in (s or load()).get('agents') or [])
+    return tuple(n for n in COPY if n != 'agy' or uses)
+
+
 def find(name):
     """Where Windows finds name on the PATH this started with (never in the working folder: see the top); opencode, else
     as the OpenCode desktop app ships it. Git for Windows' own mingw64/bin/git.exe, first on PATH in Git Bash, gives way to
@@ -553,7 +563,8 @@ def find(name):
     if name == 'git' and p and (m := re.fullmatch(r'(.+)[\\/](?:mingw64|clangarm64|usr)[\\/]bin[\\/]git\.exe', p, re.I)) and os.path.isfile(m[1] + '/cmd/git.exe'):
         p = m[1] + '/cmd/git.exe'
     oc = os.path.expandvars(r'%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe')
-    return (p or (oc if name == 'opencode' and os.path.isfile(oc) else '')).replace('\\', '/')
+    ag = os.path.expandvars(r'%LOCALAPPDATA%\agy\bin\agy.exe')   # (where its installer puts it, on PATH or not)
+    return (p or next((f for n, f in (('opencode', oc), ('agy', ag)) if n == name and os.path.isfile(f)), '')).replace('\\', '/')
 
 
 def files(w):
@@ -692,7 +703,7 @@ def unlike(p, w, seen=None, fast=False):
                   and sha(f, seen) != p['sha'].get(f))
 
 
-def pin(names=EXES + COPY, cl=True, fresh=True, s=None, want=None):
+def pin(names=EXES + tuple(n for n in COPY if n != 'agy'), cl=True, fresh=True, s=None, want=None):
     """Record where each named program is (find), copying those of COPY and with cl the XDK's compiler and headers
     (copy_in), with every file's hash and NTFS change number (usn): all of it anew when the record can't be read and you
     OK (fresh), else only what's named, keeping the rest as it was. At first use that's each as found then; at your OK
@@ -849,7 +860,7 @@ def changes(p, s=None):
     for n, w in [(n, os.path.dirname(e)) for n, e in p['exe'].items() if e and n in COPY] + ([('cl', p['cl'])] if p['cl'] else []):
         out += [(f, "(gone since you OK'd it)" if not os.path.exists(f) else "(added since you OK'd it)" if f not in p['sha']
                  else "(changed since you OK'd it)", n, None) for f in unlike(p, w, SEEN)]
-    for n in list(dict.fromkeys([*p['exe'], *exes(s), *COPY])) + (['cl'] if p['cl'] and p['xdk'] == xdk(s) else []):
+    for n in list(dict.fromkeys([*(n for n in p['exe'] if n not in COPY or n in copies(s)), *exes(s), *copies(s)])) + (['cl'] if p['cl'] and p['xdk'] == xdk(s) else []):
         base, fs = source(n, s)
         inst = n not in COPY and n != 'cl'   # (run where it's installed, as EXES)
         if not fs:
@@ -863,7 +874,7 @@ def changes(p, s=None):
                 "installed, not OK'd yet" if new else "changed where it's installed since you OK'd it",
                 why + ", so the OK won't take it" if why else 'the OK records it' if new else 'the OK takes it as it is now',
                 h, ', signed by ' + SIGNERS[n] if n in SIGNERS and not why else ''), n, '!' if why else h))
-    for n, k in SETTINGS.items():   # (one that can't be read isn't listed: it can't be OK'd as it is; policy says so)
+    for n, k in ((n, k) for n, k in SETTINGS.items() if n in copies(s)):   # (one that can't be read isn't listed: it can't be OK'd as it is; policy says so)
         if find(n) and (h := settings_sha(n, SEEN))[1] and h[1] != p['set'].get(k):
             out.append((pdir(n)[0], "(%s's machine-wide settings, which it must obey over its others (%s): %s. %s isn't run until "
                                     "you OK them as they are. If neither you nor your admin wrote them, don't)" % (
@@ -888,7 +899,7 @@ def pin_ok(seen, s=None):
     try:
         p = pins()
     except RuntimeError:
-        return pin([n for n in exes(s) + COPY if not unsigned(n, *source(n, s))], s=s) if (
+        return pin([n for n in exes(s) + copies(s) if not unsigned(n, *source(n, s))], s=s) if (
             PINS, "(can't be read: OK records the programs again)") in shown else None
     want, cur = {}, changes(p, s)
     if {(f, w) for f, w in shown if w.startswith('(')} - {(f, why) for f, why, _, _ in cur}:
@@ -1108,6 +1119,8 @@ CODEX_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('\\'
 # requirements.toml here; the folder isn't there on most PCs, and ProgramData lets every account make one
 OPENCODE_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('\\', '/') + '/opencode'   # OpenCode's
 # managedConfigDir: its opencode.json there goes over every other config of OpenCode's, and any account may make the folder
+AGY_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('\\', '/') + '/Antigravity'   # the Antigravity CLI's
+# admin_settings.json: over the settings the fleet gives it (harness.cli_cmd), and any account may make the folder
 CLAUDE_POLICY = (os.environ.get('ProgramFiles') or 'C:\\Program Files').replace('\\', '/') + '/ClaudeCode/managed-settings.json'
 ACL_OK = STATE + '/acl_ok.json'   # you OK'd running the fleet from a folder others can change (once)
 
@@ -1117,7 +1130,7 @@ def programs():
     folder searched before it: whoever can write one of those can put a program of their own in its place."""
     dirs, out = [d for d in FIND_PATH.split(os.pathsep) if d], []   # (where your OK finds them: find)
     key = lambda p: os.path.normcase(os.path.abspath(p))
-    for p in [find(n) for n in exes() + COPY]:
+    for p in [find(n) for n in exes() + copies()]:
         if p and os.path.exists(p):
             k = next((i for i, d in enumerate(dirs) if key(d) == key(os.path.dirname(p))), 0)
             out += dirs[:k] + [os.path.dirname(p), p]
@@ -1254,17 +1267,18 @@ def acl_open(paths=None):
     return out + (changed() if paths is None else [])
 
 
-NAMES = {'codex': 'Codex', 'opencode': 'OpenCode'}
+NAMES = {'codex': 'Codex', 'opencode': 'OpenCode', 'agy': 'The Antigravity CLI'}
 OBEYS = {'codex': 'other model providers, a gateway, even a program it runs for each request',
-         'opencode': "MCP servers it starts, its agents' prompts, its permissions"}
+         'opencode': "MCP servers it starts, its agents' prompts, its permissions",
+         'agy': 'MCP servers it starts, a gateway, its permissions'}
 # The admin's step: a file in this folder anyone can read first, never a line to paste from a page (the way scams go)
-FIX = ("Only if you use Codex or OpenCode: an admin runs lock-ai-settings.cmd, in this app's folder, once (right-click it > "
+FIX = ("Only if you use Codex, OpenCode or the Antigravity CLI: an admin runs lock-ai-settings.cmd, in this app's folder, once (right-click it > "
        "Run as administrator). It renames any old folder there aside, never deletes one, and makes each anew, admins only.")
 
 
 def pdir(n):
-    """(n's machine-wide settings folder, the folder an admin makes for it): Codex's in OpenAI's, OpenCode's its own."""
-    return (CODEX_POLICY, os.path.dirname(CODEX_POLICY)) if n == 'codex' else (OPENCODE_POLICY, OPENCODE_POLICY)
+    """(n's machine-wide settings folder, the folder an admin makes for it): Codex's in OpenAI's, the others' their own."""
+    return {'codex': (CODEX_POLICY, os.path.dirname(CODEX_POLICY)), 'opencode': (OPENCODE_POLICY, OPENCODE_POLICY), 'agy': (AGY_POLICY, AGY_POLICY)}[n]
 
 
 def settings_sha(n, seen=None):
@@ -1288,7 +1302,7 @@ def folder_why(n):
 
 
 def policy(n):
-    """'' when n (codex or opencode) may run: its machine-wide settings folder is there, an admin's, and changeable by no
+    """'' when n (codex, opencode or agy) may run: its machine-wide settings folder is there, an admin's, and changeable by no
     other account (folder_why), and the files in it, if any, are as you OK'd them, by their hashes (settings_sha: the
     settings page lists them, changes); else why it isn't run, and what fixes it. Each obeys what's there over all its
     other settings (OBEYS: Codex's requirements.toml, OpenCode's opencode.json). The folder isn't there on most PCs and
@@ -1388,6 +1402,8 @@ def check(on=None):
         add('codex CLI', find('codex'), '', 'install Codex and sign in: codex login')
     if 'opencode-cli' in conns:
         add('OpenCode CLI', find('opencode'), find('opencode'), 'install the OpenCode app (opencode.ai/download)')
+    if 'agy-cli' in conns:
+        add('Antigravity CLI', find('agy'), '', 'install the Antigravity CLI (antigravity.google) and sign in: agy login')
     return out
 
 
@@ -2047,7 +2063,7 @@ def selftest_lock():
     assert b'\n' not in t.replace(b'\r\n', b'') and t.isascii()   # (cmd misreads a file with bare LFs)
     code = [l for l in t.decode().split('\r\n') if l.strip() and not re.match(r'(?i)\s*rem\b', l)]
     assert not [l for l in code if re.search(r'(?i)\b(rd|rmdir|del|erase|move|takeown)\b', l)], code   # never deletes
-    assert pdir('codex')[0].lower().endswith('/openai/codex') and pdir('opencode')[0].lower().endswith('/opencode')
+    assert [pdir(n)[0].lower().rsplit('programdata', 1)[-1] for n in ('codex', 'opencode', 'agy')] == ['/openai/codex', '/opencode', '/antigravity']
     pd = tempfile.mkdtemp()
     run = lambda f: subprocess.run([WINDIR + '\\System32\\cmd.exe', '/d', '/c', f], env=dict(os.environ, ProgramData=pd), cwd=pd,
                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, creationflags=NOWIN)
@@ -2061,11 +2077,24 @@ def selftest_lock():
         assert r.returncode == 0, r.stdout + r.stderr
         old = [n for n in os.listdir(pd) if n.startswith('OpenAI.old-')]
         assert len(old) == 1 and open('%s/%s/Codex/requirements.toml' % (pd, old[0])).read() == 'x\n', os.listdir(pd)   # aside, as it was
-        assert os.listdir(pd + '/OpenAI') == ['Codex'] and os.listdir(pd + '/OpenAI/Codex') == [] == os.listdir(pd + '/opencode')
-        want = [w % (pd, f) for f in ('OpenAI', 'opencode') for w in (
+        assert os.listdir(pd + '/OpenAI') == ['Codex'] and os.listdir(pd + '/OpenAI/Codex') == [] == os.listdir(pd + '/opencode') == os.listdir(pd + '/Antigravity')
+        want = [w % (pd, f) for f in ('OpenAI', 'opencode', 'Antigravity') for w in (
             'ICACLS "%s\\%s" /setowner *S-1-5-32-544 /T /Q',
             'ICACLS "%s\\%s" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /Q')]
         assert [l.strip() for l in r.stdout.splitlines() if l.startswith('ICACLS')] == want, r.stdout
+        # run again: a folder that's an admin's already (here: yours) stays, with what's in it; one somebody else may change doesn't
+        open(pd + '/OpenAI/Codex/requirements.toml', 'w').write('y\n')
+        me = subprocess.run([WINDIR + '\\System32\\whoami.exe', '/user', '/fo', 'csv', '/nh'], capture_output=True, text=True, creationflags=NOWIN).stdout.strip().split('"')[-2]
+        dry = open(pd + '/dry.cmd', 'rb').read()
+        assert dry.count(b"$ok = 'S-1-5-32-544',") == 1
+        open(pd + '/dry.cmd', 'wb').write(dry.replace(b"$ok = 'S-1-5-32-544',", b"$ok = '%s', 'S-1-5-32-544'," % me.encode()))
+        subprocess.run([WINDIR + '\\System32\\icacls.exe', pd + '\\opencode', '/grant', '*S-1-5-32-545:(OI)(CI)M', '/Q'], capture_output=True, creationflags=NOWIN)
+        for f in ('OpenAI', 'Antigravity'):   # (a temp folder may let other accounts in: CodexSandboxUsers)
+            subprocess.run([WINDIR + '\\System32\\icacls.exe', pd + '\\' + f, '/inheritance:r', '/grant', '*%s:(OI)(CI)F' % me, '/Q'], capture_output=True, creationflags=NOWIN)
+        r = run(pd + '\\dry.cmd')
+        assert r.returncode == 0 and r.stdout.count('left as it is') == 2, r.stdout + r.stderr
+        assert open(pd + '/OpenAI/Codex/requirements.toml').read() == 'y\n' and len([n for n in os.listdir(pd) if n.startswith('opencode.old-')]) == 1 == len([
+            n for n in os.listdir(pd) if n.startswith('OpenAI.old-')]), os.listdir(pd)
     finally:
         shutil.rmtree(pd, ignore_errors=True)
 

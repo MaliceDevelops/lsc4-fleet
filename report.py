@@ -236,7 +236,7 @@ def unseal(k, ct):
 
 # ---- what the board shows of the settings ---------------------------------------------------------------------------
 
-CONNECTS = ('direct', 'litellm', 'claude-cli', 'codex-cli', 'opencode-cli')
+CONNECTS = ('direct', 'litellm', 'claude-cli', 'codex-cli', 'opencode-cli', 'agy-cli')
 FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'max_tokens', 'jobs', 'batch', 'enabled', 'helps')
 route = lambda a: str(a.get('litellm_model') or a.get('api_model') or '') if a.get('connect') == 'litellm' else ''   # as config.litellm_config
 model = lambda a: route(a) or str(a.get('api_model') or '')   # the model a key is used with
