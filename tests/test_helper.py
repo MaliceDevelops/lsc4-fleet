@@ -1,9 +1,11 @@
-"""Close-miss helpers (helper.py): the rows they take, one conversation, and fleet.advance's whole pretend GitHub again with
+"""Close-miss helpers (helper.py): the rows they take, one conversation, and rolling_claims.advance's whole pretend GitHub again with
 helpers on.   python -I tests/test_helper.py"""
 import json, os, random, sys, types, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet import fleet, harness, helper
+from lsc4fleet import common, holds, lifecycle
 import test_rolling as R
+from tests import fleetparts
 
 ROW = '%s 82000010  %-36s | %s'
 
@@ -62,20 +64,20 @@ class Helped(R.Rolling):
     """Every test of test_rolling.py again, with helpers on: no row is lost, doubled or left behind."""
     def setUp(t):
         super().setUp()
-        t.kept = {k: getattr(helper, k) for k in ('time', 'talk', 'too_little')}, harness.config.line, fleet.helper_note, fleet.on_hold, fleet.current_guide
+        t.kept = {k: getattr(helper, k) for k in ('time', 'talk', 'too_little')}, harness.config.line, common.helper_note, holds.on_hold, holds.current_guide
         helper.REST.clear(); helper.FAILS.clear()
         for w, close in (('astra', 5), ('neon', 2)):
             os.makedirs('%s/%s/harness' % (t.d, w))
             open('%s/%s/harness/events.jsonl' % (t.d, w), 'w').close()
             harness.BACKENDS[w] = dict(agent=w, model='gpt', helps='muse', close=close, group=5, turns=10, keep=20, keep_week=10, connect='codex-cli')
-        fleet.helper_note, fleet.on_hold, fleet.current_guide = (lambda *a: None), (lambda: []), (lambda: '')
+        common.helper_note, holds.on_hold, holds.current_guide = (lambda *a: None), (lambda: []), (lambda: '')
         t.low = None
 
     def tearDown(t):
         for k, v in t.kept[0].items():
             setattr(helper, k, v)
-        _, harness.config.line, fleet.helper_note, fleet.on_hold, fleet.current_guide = t.kept
-        helper.REST.clear(); helper.FAILS.clear(); fleet.ACTIVITY.clear()
+        _, harness.config.line, common.helper_note, holds.on_hold, holds.current_guide = t.kept
+        helper.REST.clear(); helper.FAILS.clear(); common.ACTIVITY.clear()
         super().tearDown()
 
     def world(t, **k):
@@ -160,13 +162,12 @@ class Helped(R.Rolling):
 class Line(unittest.TestCase):
     """Which rows wait, for whom, and for how long."""
     def setUp(t):
-        t.b, t.keep, t.fl = dict(harness.BACKENDS), {k: getattr(fleet, k) for k in ('save', 'log', 'helper_note', 'on_hold', 'current_guide')}, (
-            helper.talk, harness.quota, helper.time)
+        t.b, t.fl = dict(harness.BACKENDS), (helper.talk, harness.quota, helper.time)
         harness.BACKENDS.clear()
         harness.BACKENDS.update(muse=dict(agent='muse', litellm=None), big=dict(agent='big', model='m1', helps='muse', close=5, group=2, turns=3, keep=20, keep_week=10, connect='codex-cli'),
                                 other=dict(agent='other', model='m2', helps='ergo', close=5), old=dict(agent='old', model='m3', helps='muse'))
-        fleet.save, fleet.log, fleet.helper_note, fleet.on_hold, fleet.current_guide = (lambda: None), (lambda *a: None), (
-            lambda w, s: fleet.ACTIVITY.__setitem__(harness.BACKENDS[w]['agent'], [s, 0])), (lambda: []), (lambda: '')
+        t.keep = fleetparts.swap(save=lambda: None, log=lambda *a: None, on_hold=lambda: [], current_guide=lambda: '',
+                                 helper_note=lambda w, s: common.ACTIVITY.__setitem__(harness.BACKENDS[w]['agent'], [s, 0]))
         harness.quota = lambda i: dict(five=50, week=50, resets=0, week_resets=0)
         helper.REST.clear(); helper.FAILS.clear()
         t.now = 1e9
@@ -175,10 +176,9 @@ class Line(unittest.TestCase):
 
     def tearDown(t):
         harness.BACKENDS.clear(); harness.BACKENDS.update(t.b)
-        for k, v in t.keep.items():
-            setattr(fleet, k, v)
+        fleetparts.put_back(t.keep)
         helper.talk, harness.quota, helper.time = t.fl
-        helper.REST.clear(); helper.FAILS.clear(); fleet.ACTIVITY.clear()
+        helper.REST.clear(); helper.FAILS.clear(); common.ACTIVITY.clear()
 
     def batch(t, rows):
         return dict(num=1, rows=[['-', a, 8, ''] for a in rows], queue=[], running={}, results={}, released=[], issue='100', pr=5, final=False)
@@ -289,14 +289,14 @@ class Line(unittest.TestCase):
 
     def test_real_start(t):
         """fleet.load itself, with a row in line and one that ran; then without a helper."""
-        d, keep = R.tempfile.mkdtemp(), (fleet.STATE, fleet.T, list(fleet.AGENTS))
+        d, keep = R.tempfile.mkdtemp(), (common.STATE, common.T, list(common.AGENTS))
         os.makedirs(d + '/muse/harness')
         b = dict(t.batch('ABC'), running={'A': 'big', 'B': 'muse'}, queue=['C'], line={'A': dict(r=miss('A'), since=t.now, tried=[], by='big', at=t.now)})
         ag = types.SimpleNamespace(name='muse', keys=['muse'], batches=[])
         try:
-            fleet.T, fleet.STATE, fleet.AGENTS[:] = d, d + '/fleet-state-muse.json', [ag]
+            common.T, common.STATE, common.AGENTS[:] = d, d + '/fleet-state-muse.json', [ag]
             for here in (True, False):
-                json.dump({'muse': [b]}, open(fleet.STATE, 'w'))
+                json.dump({'muse': [b]}, open(common.STATE, 'w'))
                 if not here:
                     del harness.BACKENDS['big']
                 fleet.load()
@@ -304,7 +304,7 @@ class Line(unittest.TestCase):
                 t.assertEqual((got['queue'], got['used']), (['C', 'B'], {}))
                 t.assertEqual((got['running'], set(got['line']), set(got['results'])), ({'A': 'big'}, {'A'}, set()) if here else ({}, set(), {'A'}))
         finally:
-            fleet.STATE, fleet.T, fleet.AGENTS[:] = keep
+            common.STATE, common.T, common.AGENTS[:] = keep
 
     def test_real_worker(t):
         """fleet.worker itself: a close miss goes in line and frees its slot, another is a result."""
@@ -318,14 +318,14 @@ class Line(unittest.TestCase):
             if not left:
                 raise Stop
             return left.pop(0)
-        keep, up = harness.work, fleet.proxy_up
+        keep, up = harness.work, lifecycle.proxy_up
         harness.work = work
-        fleet.proxy_up = lambda k: bool(b['queue']) or (_ for _ in ()).throw(Stop())
+        lifecycle.proxy_up = lambda k: bool(b['queue']) or (_ for _ in ()).throw(Stop())
         try:
             with t.assertRaises(Stop):
                 fleet.worker(ag, 'muse')
         finally:
-            harness.work, fleet.proxy_up = keep, up
+            harness.work, lifecycle.proxy_up = keep, up
         t.assertEqual((ag.busy['muse'], b['running'], set(b['line']), set(b['results'])), (0, {'A': 'big'}, {'A'}, {'B'}))
 
     def test_quota(t):
@@ -339,7 +339,7 @@ class Line(unittest.TestCase):
             helper.wait_for(t.ag, b, miss('A'))
             helper.step(t.ag, 'big'); helper.step(t.ag, 'big')
             t.assertEqual((called, 'A' in b['results']), ([], gone), q)
-            t.assertIn('is kept', fleet.ACTIVITY['big'][0])
+            t.assertIn('is kept', common.ACTIVITY['big'][0])
         helper.REST.clear(); helper.FAILS.clear(); b.update(line={}, running={}, results={})
 
         def broken(i):
@@ -382,7 +382,7 @@ class Talk(unittest.TestCase):
 
     def test_talk(t):
         a, b, c = '82000010', '82000020', '82000030'
-        keep = {m: {k: getattr(m, k) for k in ks} for m, ks in ((harness, ('compile_text', 'packet', 'ask', 'log_event', 'TOOLS', 'RULES')), (fleet, ('log', 'helper_note')),
+        keep = {m: {k: getattr(m, k) for k in ks} for m, ks in ((harness, ('compile_text', 'packet', 'ask', 'log_event', 'TOOLS', 'RULES')), (common, ('log', 'helper_note')),
                                                                (harness.config, ('line',)))}
         ws, sent, won, d = dict(harness.BACKENDS), [], [], R.tempfile.mkdtemp()
         os.makedirs(d + '/big/harness')
@@ -404,7 +404,7 @@ class Talk(unittest.TestCase):
             n = [int(x) for x in R.re.findall(r'return (\d)', s)]
             return listing(n[0] if n else 7, 9)
         harness.compile_text, harness.packet, harness.ask, harness.TOOLS = compile_text, (lambda *x: 'PACKET'), ask, d
-        harness.log_event, fleet.log, fleet.helper_note, harness.config.line = (lambda *x, **k: None), (lambda *x: None), (lambda *x: None), (lambda w, i: 'u/big (m1)')
+        harness.log_event, common.log, common.helper_note, harness.config.line = (lambda *x, **k: None), (lambda *x: None), (lambda *x: None), (lambda w, i: 'u/big (m1)')
         sleep, helper.time.sleep = helper.time.sleep, lambda s: None
         try:
             picked = [(x, ('-', x, 36, ''), dict(r=miss(x, tried=['1. x: 7 of 9']), since=0, tried=[]), '100') for x in (a, b, c)]

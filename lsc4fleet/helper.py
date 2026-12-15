@@ -4,18 +4,18 @@ close with more left), several per conversation (`group`), for up to `turns`
 replies, while the claim is still held. Made for a strong model on a subscription: it stops while less than `keep` % of the
 5-hour limit or `keep_week` % of the weekly one is left (harness.quota; a connection that can't say is never asked).
 
-A row that waits here stays in its batch's `running`, so every part of fleet.py (the draft PR that names it, the claim, the
+A row that waits here stays in its batch's `running`, so every part of the fleet (the draft PR that names it, the claim, the
 batch's end) sees a row still at work. Its miss waits beside it in the batch's `line`, saved with the rest: a restart loses
 at most the conversation that ran. Whatever goes wrong here, the row ends as the miss it already was: no helper, or all of
 them resting; waiting longer than WAIT; a batch that has nothing else left to wait for.
 
-fleet.py starts one run() per helper worker, and is F here (it runs as __main__).   Tests: python -I tests/test_helper.py"""
+fleet.py starts one run() per helper worker.   Tests: python -m unittest tests.test_helper"""
 import concurrent.futures as cf, json, os, re, sys, time, types
 from lsc4fleet import config
 from lsc4fleet import harness as h
 from lsc4fleet import search
+from lsc4fleet import common, holds   # the running fleet's lock, log and state
 
-F = None   # the running fleet.py
 SOURCES = 5                # per function and reply: the whole file and up to four variants
 STALL = 4                  # this many replies in a row with no function closer: the conversation ends
 GATHER, WAIT = 900, 7200   # seconds: how long the first rows wait for a full group, and the most any row waits for a helper
@@ -100,7 +100,7 @@ def sweep(ag):
     """Rows no helper will take any more end as the misses they were. fleet.tick calls it too, each minute: a helper in a
     conversation, or one that hangs, can't. A match that comes after its row ended is kept in the helper's harness folder
     (Row.keep), where the function's next try starts."""
-    with F.LOCK:
+    with common.LOCK:
         n = 0
         for b in ag.batches:
             if not only_line(b):
@@ -112,8 +112,8 @@ def sweep(ag):
                     end(b, a, x['r'])
                     n += 1
         if n:
-            F.save()
-            F.LOCK.notify_all()
+            common.save()
+            common.LOCK.notify_all()
     return n
 
 
@@ -141,7 +141,7 @@ def pick(ag, w, take=True):
     """Up to `group` rows for helper w, those that hold up their batch (only_line) first, then untried and closest first:
     [(address, its row, its place in line, issue)]; [] while a fuller group may still come. take=False only looks."""
     me, want = h.BACKENDS[w]['agent'], h.BACKENDS[w]['group']
-    with F.LOCK:
+    with common.LOCK:
         free = [(not only_line(b), len(x['tried']), short(x['r']), a, b, x) for b in ag.batches for a, x in (b.get('line') or {}).items()
                 if not x.get('by') and me not in x['tried'] and a not in b.get('released', []) and takes(w, x['r'])]
         if not free:
@@ -156,7 +156,7 @@ def pick(ag, w, take=True):
                 b['running'][a] = w
             got.append((a, next(tuple(r) for r in b['rows'] if r[1] == a), x, b['issue']))
         if take:
-            F.save()
+            common.save()
         return got
 
 
@@ -170,7 +170,7 @@ def too_little(w):
             q = h.quota(i)
             break
         except Exception as e:
-            F.log('%s: its quota could not be read (%d): %s' % (w, go + 1, config.scrub(config.paths(str(e)))[:200]))
+            common.log('%s: its quota could not be read (%d): %s' % (w, go + 1, config.scrub(config.paths(str(e)))[:200]))
             if go == 2:
                 return failed(w), "its quota can't be read"   # (longer each time: then no row waits for it)
             time.sleep(10)
@@ -180,7 +180,7 @@ def too_little(w):
         keep = i['keep_week' if k == 'week' else 'keep']
         if q[k] <= keep:
             return max(q[at] + 60 if q[at] else time.time() + 3600, time.time() + 300), '%d%% of its %s limit is left, and %d%% is kept' % (q[k], name, keep)
-    F.log('%s: %d%% of its 5-hour limit and %d%% of its weekly one left' % (w, q['five'], q['week']))
+    common.log('%s: %d%% of its 5-hour limit and %d%% of its weekly one left' % (w, q['five'], q['week']))
     return None
 
 
@@ -198,9 +198,9 @@ def failed(w):
 
 def note(w, text):
     """The helper's line on the portal, and in the log when it changes."""
-    if F.ACTIVITY.get(h.BACKENDS[w]['agent'], [''])[0] != text:
-        F.log('%s: %s' % (w, text))
-        F.helper_note(w, text)
+    if common.ACTIVITY.get(h.BACKENDS[w]['agent'], [''])[0] != text:
+        common.log('%s: %s' % (w, text))
+        common.helper_note(w, text)
 
 
 # ---- one conversation ------------------------------------------------------------------------------------------------
@@ -291,7 +291,7 @@ def ask(w, msgs, usage):
     try:
         return h.ask(w, msgs, usage)
     except Exception as e:
-        F.log('%s: a call failed: %s' % (w, config.scrub(config.paths(str(e)))[:200]))
+        common.log('%s: a call failed: %s' % (w, config.scrub(config.paths(str(e)))[:200]))
         if LIMIT.search(str(e)):
             raise
     time.sleep(30)
@@ -307,7 +307,7 @@ def talk(w, wt, picked, guide, matched, won):
             try:
                 xs.append(f.result())
             except Exception as e:
-                F.log('%s: left out: %s' % (w, config.scrub(config.paths(str(e)))[:200]))
+                common.log('%s: left out: %s' % (w, config.scrub(config.paths(str(e)))[:200]))
         if not xs:
             return [], None
         share = lambda: [u // len(xs) for u in usage]
@@ -320,7 +320,7 @@ def talk(w, wt, picked, guide, matched, won):
             open_ = [x for x in xs if not x.exact]
             if not open_ or stall >= STALL or time.time() - t0 > TALK:
                 break
-            F.helper_note(w, 'reply %d of %d on %s' % (turn, i['turns'], ' '.join(x.a for x in open_)))
+            common.helper_note(w, 'reply %d of %d on %s' % (turn, i['turns'], ' '.join(x.a for x in open_)))
             h.CALLER.addr = open_[0].a   # (log_call: the Agents page's live view)
             try:
                 reply = ask(w, msgs, usage)
@@ -340,7 +340,7 @@ def talk(w, wt, picked, guide, matched, won):
                 if x.exact:
                     won(x, share())
             stall = 0 if any(x.exact or x.s.best.rank > was[x.a][0] for x in open_) else stall + 1
-            F.log('%s reply %d: %s' % (w, turn, ', '.join('%s %s' % (x.a, 'EXACT' if x.exact else x.s.short(x.s.best)) for x in open_)))
+            common.log('%s reply %d: %s' % (w, turn, ', '.join('%s %s' % (x.a, 'EXACT' if x.exact else x.s.short(x.s.best)) for x in open_)))
             now = [x for x in open_ if not x.exact]
             msgs += [{'role': 'assistant', 'content': reply}, {'role': 'user', 'content': '\n\n'.join(
                 ['### %s\n%s' % (x.a, notes[x.a]) for x in now] +
@@ -358,12 +358,12 @@ def talk(w, wt, picked, guide, matched, won):
 
 def deliver(ag, x, r):
     """Row x's result where its batch is now (a PR sent out meanwhile moves running rows to a new number, not to a new dict)."""
-    with F.LOCK:
+    with common.LOCK:
         b = next((b for b in ag.batches if (b.get('line') or {}).get(r['addr']) is x), None)
         if b:
             end(b, r['addr'], r)
-            F.save()
-            F.LOCK.notify_all()
+            common.save()
+            common.LOCK.notify_all()
 
 
 def step(ag, w):
@@ -373,7 +373,7 @@ def step(ag, w):
         return 30
     if REST.pop(w, None):
         note(w, 'waiting for a close miss of %s' % ag.name.capitalize())
-    if F.on_hold() or not pick(ag, w, take=False):
+    if holds.on_hold() or not pick(ag, w, take=False):
         return 15
     if low := too_little(w):
         rest(w, *low)
@@ -381,26 +381,26 @@ def step(ag, w):
     picked, me, why = pick(ag, w), h.BACKENDS[w]['agent'], 'it stopped on an error'
     if not picked:   # (another helper took them meanwhile)
         return 15
-    F.log('%s takes %s' % (w, ' '.join('%s (%s)' % (a, x['r']['score']) for a, _, x, _ in picked)))
+    common.log('%s takes %s' % (w, ' '.join('%s (%s)' % (a, x['r']['score']) for a, _, x, _ in picked)))
 
     def won(row, usage):
-        F.log('%s %s EXACT in %s compiles' % (w, row.a, row.s.runs))
+        common.log('%s %s EXACT in %s compiles' % (w, row.a, row.s.runs))
         deliver(ag, row.x, row.result(w, usage))
     try:
-        rows, why = talk(w, F.WT, picked, F.current_guide(), ag.matched, won)
-        with F.LOCK:
+        rows, why = talk(w, common.WT, picked, holds.current_guide(), ag.matched, won)
+        with common.LOCK:
             for row in rows:
                 if not row.exact:   # the next helper, if any, goes on from the better source
                     row.x['r'] = row.result(w, row.usage)
-        F.log('%s: %d of %d matched' % (w, sum(bool(r.exact) for r in rows), len(picked)))
+        common.log('%s: %d of %d matched' % (w, sum(bool(r.exact) for r in rows), len(picked)))
     finally:
-        with F.LOCK:
+        with common.LOCK:
             for _, _, x, _ in picked:
                 x.pop('by', None), x.pop('at', None)
                 if not why:   # (one it stopped on keeps its place: WAIT counts from when it came)
                     x['since'] = time.time()
                     x['tried'].append(me)
-            F.save()
+            common.save()
     if why:
         m, until = re.search(r'\[reset (\d{10,13})\]', why), 0
         if m:
@@ -424,7 +424,7 @@ def look(ag, w):
     try:
         return step(ag, w)
     except Exception as e:
-        F.log('%s error: %s' % (w, config.scrub(config.paths(str(e)))[:300]))
+        common.log('%s error: %s' % (w, config.scrub(config.paths(str(e)))[:300]))
         REST[w] = failed(w)
         return 30
 

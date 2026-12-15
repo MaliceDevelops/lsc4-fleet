@@ -286,11 +286,11 @@ def workers(s=None):
             d = dict(agent=a['name'], model=model, connect=a['connect'], api_model=a.get('api_model', ''), port=None,
                      key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), loop=a.get('loop', ''),
                      runs=int(a.get('runs') or 0), early_stop=int(a.get('early_stop') or 0), local_tries=int(a.get('local_tries', 0)),
-                     rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # fleet.advance
+                     rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # rolling_claims.advance
                      ramp=int(a['ramp']) if str(a.get('ramp', '')).strip() else RAMP,   # fleet.ramp_slots: minutes; 0 off
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
-                     share_near=a.get('share_near') is True, near_pct=int(a.get('near_pct') or 0),   # fleet.share; near_pct 0: fleet.NEAR (80)
-                     overnight=a.get('overnight') is True,   # fleet.routed: a muse agent's overnight mode (overnight.py, the Agents page)
+                     share_near=a.get('share_near') is True, near_pct=int(a.get('near_pct') or 0),   # near_share.share; near_pct 0: near_share.NEAR (80)
+                     overnight=a.get('overnight') is True,   # common.routed: a muse agent's overnight mode (overnight.py, the Agents page)
                      close=int(a.get('close') or 0), close_pct=int(a.get('close_pct', 95)), group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),   # helper.py (PCT)
                      keep=int(a.get('keep', 20)), keep_week=int(a.get('keep_week', 10)),
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
@@ -470,7 +470,7 @@ def boxed(s=None):
 
 def match(wt, args, secs, cwd=HERE, s=None):
     """wt's tools/match.py with args, ended past secs: on this PC, or inside the sandbox (sandbox.py). Whoever calls it has
-    checked the sources it compiles and the flags it reads (harness.compile_bytes, smoke, fleet.full_check)."""
+    checked the sources it compiles and the flags it reads (harness.compile_bytes, smoke, checks.full_check)."""
     s = s or load()
     if boxed(s):
         from lsc4fleet import sandbox

@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 from lsc4fleet import config
 from lsc4fleet import overnight as o
 from lsc4fleet import fleet as f
+from lsc4fleet import claiming, common, holds, night_routes, pull_requests, releases
 
 
 class TestNight(unittest.TestCase):
@@ -16,15 +17,15 @@ class TestNight(unittest.TestCase):
     def test_work_time_and_legacy_batch(self):
         b=dict(num=7,rows=[['-',a,128,''] for a in 'ABCD'],queue=['A','D'],released=['B'],
                pushed=['C'],running={},results={'B':dict(secs=40),'C':dict(exact=True,secs=7)})
-        f.recover_clocks(b,dict(rows=[dict(batch=7,addr='A',seconds=12),dict(batch=6,addr='A',seconds=200)]))
-        a,released,exact,waiting=f.batch_view(b,300)
+        night_routes.recover_clocks(b,dict(rows=[dict(batch=7,addr='A',seconds=12),dict(batch=6,addr='A',seconds=200)]))
+        a,released,exact,waiting=night_routes.batch_view(b,300)
         self.assertEqual((a['seconds'],released['seconds'],exact['seconds'],waiting['seconds']),(12,40,7,None))
         self.assertTrue(exact['pushed'])
         self.assertEqual(released['status'],'Released')
         b['timing']['A']=500
         b['running']['A']='muse2'
         b['queue'].remove('A')
-        a=next(f.batch_view(b,510))
+        a=next(night_routes.batch_view(b,510))
         self.assertEqual((a['status'],a['seconds']),('Active',22))
 
     def setUp(self):
@@ -155,7 +156,7 @@ def fit(rows, count):
 def post():
     run('gh', 'issue', 'comment', n, '-R', CPP, '--body', comment)
 """
-        raw=f.tier_picker(f.guard_picker(src,set()),p,path,o.database(),path.parent/'stop')
+        raw=claiming.tier_picker(claiming.guard_picker(src,set()),p,path,o.database(),path.parent/'stop')
         ns={}
         exec(raw,ns)
         self.assertEqual(ns['fit'](['82000000','82000010'],1),['82000010'])
@@ -165,13 +166,13 @@ def post():
         with self.assertRaises(SystemExit): ns['_check_control']()
         ns['_reader'][1].close()
         with self.assertRaises(ValueError):
-            f.tier_picker(src.replace('comment)','new_format)'),p,path,o.database(),path.parent/'stop')
+            claiming.tier_picker(src.replace('comment)','new_format)'),p,path,o.database(),path.parent/'stop')
 
     def test_drain_keeps_held_rows_and_requires_muse(self):
         p=o.control(dict(key='tiers',value=[],revision=0))
         p=o.control(dict(key='mode',value='drain',revision=p['revision']))
         ag=types.SimpleNamespace(batches=[dict(queue=['a'],tiers={'a':(4,'VMX')},handoffs={},preferred={})])
-        self.assertEqual(f.take_row(ag,False,p,[])[2],'muse')
+        self.assertEqual(night_routes.take_row(ag,False,p,[])[2],'muse')
         with self.assertRaises(ValueError):
             o.control(dict(key='muse',value=False,revision=p['revision']))
         p=o.control(dict(key='mode',value='run',revision=p['revision']))
@@ -181,7 +182,7 @@ def post():
 
     def test_no_new_claims_on_drain_or_empty_tiers(self):
         ag=types.SimpleNamespace(name='muse',night=True,batches=[],cur=lambda:None,wait_until=0)
-        with patch.object(f,'claim') as claim,patch.object(f,'on_hold',return_value=[]),patch.object(f,'past_stop',return_value=False):
+        with patch.object(claiming,'claim') as claim,patch.object(holds,'on_hold',return_value=[]),patch.object(claiming,'past_stop',return_value=False):
             o.control(dict(key='tiers',value=[],revision=0))
             f.tick(ag)
             o.control(dict(key='mode',value='drain',revision=1))
@@ -197,13 +198,13 @@ def post():
         b=dict(num=76,final=True,settled=False,queue=[],running={},results={},pr=940,released=[],pushed=[])
         ag=types.SimpleNamespace(name='muse',night=True,batches=[b],cur=lambda:None,wait_until=0,
                                  count=432,keys=['muse'],jobs=432,busy={'muse':0})
-        with patch.object(f,'settle') as settle,patch.object(f,'claim'),patch.object(f,'release'),\
-             patch.object(f,'release_notes'),patch.object(f,'past_stop',return_value=False):
-            with patch.object(f,'on_hold',return_value=['rust']):
+        with patch.object(pull_requests,'settle') as settle,patch.object(claiming,'claim'),patch.object(releases,'release'),\
+             patch.object(releases,'release_notes'),patch.object(claiming,'past_stop',return_value=False):
+            with patch.object(holds,'on_hold',return_value=['rust']):
                 f.tick(ag)
             settle.assert_called_once_with(ag,b)
             settle.reset_mock()
-            with patch.object(f,'on_hold',return_value=['cpp']):   # the C++ repo's tools run in every compile
+            with patch.object(holds,'on_hold',return_value=['cpp']):   # the C++ repo's tools run in every compile
                 f.tick(ag)
             settle.assert_not_called()
 
@@ -314,15 +315,15 @@ def post():
         b=dict(num=75,final=True,settled=False,queue=[],running={'a':'muse'},results={},pr=933,released=[],pushed=[])
         ag=types.SimpleNamespace(name='muse',night=True,batches=[b],cur=lambda:None,wait_until=0,
                                  count=432,keys=['muse'],jobs=432,busy={'muse':5})
-        with patch.object(f,'slots',return_value=432),patch.object(f,'claim') as claim,patch.object(f,'on_hold',return_value=[]),patch.object(f,'past_stop',return_value=False):
-            self.assertEqual(f.refill_capacity(ag),427)
+        with patch.object(common,'slots',return_value=432),patch.object(claiming,'claim') as claim,patch.object(holds,'on_hold',return_value=[]),patch.object(claiming,'past_stop',return_value=False):
+            self.assertEqual(claiming.refill_capacity(ag),427)
             f.tick(ag)
             claim.assert_called_once_with(ag)
             claim.reset_mock()
             ag.busy['muse']=217
             f.tick(ag)
             ag.busy['muse']=216
-            self.assertEqual(f.refill_capacity(ag),216)
+            self.assertEqual(claiming.refill_capacity(ag),216)
             b['pr']=None
             f.tick(ag)
             b['pr']=933
@@ -338,7 +339,7 @@ def post():
             ag.batches.pop()
             b2=dict(num=77,final=False,settled=False,queue=[],running={'x':'muse'},results={},pr=None,released=[],pushed=[])
             ag.batches.append(b2); ag.cur=lambda:b2   # a new batch opens its PR while batch 75's last row still runs
-            with patch.object(f,'finalize') as fin:
+            with patch.object(pull_requests,'finalize') as fin:
                 f.tick(ag)
             fin.assert_called_once_with(ag,b2)
             claim.reset_mock()
@@ -347,12 +348,12 @@ def post():
             f.tick(ag)
             claim.assert_not_called()
             b['results']['c']=dict(addr='c',exact=True)
-            self.assertEqual(f.refill_capacity(ag),0)
+            self.assertEqual(claiming.refill_capacity(ag),0)
             b['pushed'].append('c')
             b['results']['d']=dict(addr='d',exact=False)
-            self.assertEqual(f.refill_capacity(ag),0)
+            self.assertEqual(claiming.refill_capacity(ag),0)
             b['released'].append('d')
-            self.assertEqual(f.refill_capacity(ag),216)
+            self.assertEqual(claiming.refill_capacity(ag),216)
 
     def test_claim_before_settle(self):
         # 12-15: a published batch with no rows left claims the next one before settling: settle's near-miss push waits
@@ -362,10 +363,10 @@ def post():
         ag=types.SimpleNamespace(name='muse',night=True,batches=[b],cur=lambda:None,wait_until=0,
                                  count=432,keys=['muse'],jobs=432,busy={'muse':0})
         order=[]
-        with patch.object(f,'slots',return_value=432),patch.object(f,'on_hold',return_value=[]),\
-             patch.object(f,'past_stop',return_value=False),patch.object(f,'claim',side_effect=lambda a:order.append('claim')),\
-             patch.object(f,'settle',side_effect=lambda a,x:order.append('settle')):
-            self.assertEqual(f.refill_capacity(ag),432)
+        with patch.object(common,'slots',return_value=432),patch.object(holds,'on_hold',return_value=[]),\
+             patch.object(claiming,'past_stop',return_value=False),patch.object(claiming,'claim',side_effect=lambda a:order.append('claim')),\
+             patch.object(pull_requests,'settle',side_effect=lambda a,x:order.append('settle')):
+            self.assertEqual(claiming.refill_capacity(ag),432)
             f.tick(ag)
         self.assertEqual(order,['claim','settle'])
 
@@ -373,21 +374,21 @@ def post():
         a='821B7A58'
         b=dict(queue=[a],handoffs={},tiers={a:(4,'VMX')},preferred={a:self.t})
         ag=types.SimpleNamespace(batches=[b])
-        self.assertEqual(f.take_row(ag,True,o.DEFAULT,o.MODELS)[2],'opus')
-        self.assertEqual(f.take_row(ag,True,o.DEFAULT,['sonnet'])[2],'sonnet')
-        self.assertEqual(f.take_row(ag,False,o.DEFAULT,[])[2],'muse')
-        self.assertFalse(f.take_row(ag,True,dict(o.DEFAULT,mode='pause'),o.MODELS))
+        self.assertEqual(night_routes.take_row(ag,True,o.DEFAULT,o.MODELS)[2],'opus')
+        self.assertEqual(night_routes.take_row(ag,True,o.DEFAULT,['sonnet'])[2],'sonnet')
+        self.assertEqual(night_routes.take_row(ag,False,o.DEFAULT,[])[2],'muse')
+        self.assertFalse(night_routes.take_row(ag,True,dict(o.DEFAULT,mode='pause'),o.MODELS))
 
     def test_checkpoint_cannot_block_handoff(self):
         a='82198590'
         b=dict(queue=[a],handoffs={},tiers={a:(4,'VMX')},preferred={},results={},cleanup={a:dict(path=['muse'])})
         ag=types.SimpleNamespace(batches=[b])
-        self.assertFalse(f.take_row(ag,True,o.DEFAULT,o.MODELS))
+        self.assertFalse(night_routes.take_row(ag,True,o.DEFAULT,o.MODELS))
         b['handoffs'][a]=dict(best=dict(score='12/59'),since=time.time())
-        self.assertFalse(f.take_row(ag,False,o.DEFAULT,o.MODELS))
-        self.assertEqual(f.take_row(ag,True,o.DEFAULT,o.MODELS)[2],'opus')
-        with patch.object(f,'save'):
-            self.assertFalse(f.take_row(ag,True,o.DEFAULT,[]))
+        self.assertFalse(night_routes.take_row(ag,False,o.DEFAULT,o.MODELS))
+        self.assertEqual(night_routes.take_row(ag,True,o.DEFAULT,o.MODELS)[2],'opus')
+        with patch.object(common,'save'):
+            self.assertFalse(night_routes.take_row(ag,True,o.DEFAULT,[]))
         self.assertEqual(b['results'][a]['score'],'12/59')
         self.assertNotIn(a,b['cleanup'])
 
@@ -397,7 +398,7 @@ def post():
         a=['82000004','82000008','8200000C','82000010']   # 12-14: 217 import thunks, made by the linker (0 of 246 ever matched), ran 40 builds each
         b=dict(queue=a.copy(),running={},rows=[['-',x,128,''] for x in a],results={},row_pin=['-','-'])
         with patch.object(config,'batch_index',lambda pin: io.StringIO(index)),patch.object(o,'classify_batch',return_value={a[1]:(3,'math')}):
-            f.prepare_routes(types.SimpleNamespace(keys=['muse']),b)
+            night_routes.prepare_routes(types.SimpleNamespace(keys=['muse']),b)
         self.assertEqual(b['queue'],[a[1]])
         self.assertTrue(b['results'][a[2]]['untried'])
         self.assertTrue(b['results'][a[0]]['excluded'])

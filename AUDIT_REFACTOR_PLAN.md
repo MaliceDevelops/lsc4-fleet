@@ -230,41 +230,29 @@ Python packages and plain JS modules: no new dependencies and no build step.
 ```
 lsc4-fleet/
   start.cmd, start.command        unchanged (people double-click these)
-  fleet.py                        thin shim: python -I fleet.py --up keeps working
-  lsc4fleet/
-    cli.py                        --up/--stop/--restart/--status/--portal
-    settings/                     settings.json + keys.json: load, save, presets, migrations of old keys
-    security/                     program pinning, folder ACLs, tools-OK hold (moved as is from config.py)
-    repos/                        git and gh wrappers, clones, fork, Rust staging
-    claims/                       picker run and patch, claim sizing (one mode), hand-back, release
-    batches/                      batch lifecycle (queue, finalize, settle) and the state store
-    prs/                          open, push, late matches, merge main, near-miss sharing
-    workers/                      the per-key worker loop, overnight routing
-    harness/                      one row: prompt, compile, feedback, search loop, gx
-    providers/                    HTTP and CLI model backends, quotas, pacing
-    overnight/                    control-plane DB, policy, Claude admission, telemetry
-    helpers/                      close-miss helpers
-    sandbox/                      Docker compiles (+ xbox-cl.sh, sandbox.sh, sandbox_worker.py)
-    mapboard/                     report.py, split into pairing, payload and commands
+  fleet.py, harness.py, ...       launchers: each starts lsc4fleet/<the same name>, so the documented commands keep working
+  lsc4fleet/                      one job per file, flat (CONTRIBUTING.md has the table)
+    fleet.py                      command line, workers, the loop (tick)                           split: done
+    common.py lifecycle.py claiming.py rolling_claims.py checks.py commits.py pull_requests.py
+    pr_text.py releases.py near_share.py holds.py night_routes.py                                  from fleet.py
+    config.py                     next: settings, presets, setup checks, program pinning and ACLs, tools-OK hold
+    harness.py, report.py         then: one row's prompt/compile/feedback; the map board's pairing, payload, commands
+    search.py helper.py provider.py overnight.py holders.py sandbox.py harness_feedback.py   already one job each
   portal/
-    server/                       app.py (handler, auth), one routes_*.py per area, collectors/*.py
-    web/
-      shared/                     api.js (token, fetch), nav.js, format.js, base.css
-      agents/                     index.html, data.js, render.js, controls.js, agents.css
-      settings/                   index.html, settings.js, tiers.js
-      workers/                    (if kept)
-  tests/                          every test, one command: python -m unittest discover tests
+    server.py                     next after config.py: handler and auth, one file per area of routes, collectors
+    *.html *.js *.css             agents.js splits so Settings loads only what it uses (tiers)
+  tests/                          every test, one command: python -m unittest discover -s tests
   docs/
-  CONTRIBUTING.md                 how to run, test, and which folder owns what
-  .github/CODEOWNERS              a reviewer per folder
+  CONTRIBUTING.md                 how to run, test, and which file owns what
 ```
 
 Rules for the new code:
 
 - One job per module; the module's docstring says what it owns and what it must never do.
-- No circular imports. `settings` and `repos` import nothing of ours; `cli` imports everything.
-- No module-level mutable globals swapped by tests. Pass the state folder and clones in, or keep them on one
-  `Paths` object.
+- Import order: `common` imports no other part of the fleet; `fleet` imports the rest. Parts import each other's
+  modules (never names out of them), so a stub set on a module is the one every caller sees.
+- Tests swap a module's names only through `patch.object(<its module>, ...)` or `tests/fleetparts.py`. Later (phase 5):
+  pass the state folder and clones in, so fewer globals need swapping at all.
 - Comments say *why* (an invariant, a GitHub quirk, a security reason), not when or who. History stays in git.
 - Names say what they are: `state_dir`, `rust_clone`, `cpp_worktree`, `overnight` (no `night`, `T`, `RN`, `WT`).
 - The PR, release and security behaviour moves byte for byte first; it only changes in a later, separate PR.
@@ -275,7 +263,7 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
 
 | Phase | What | Changes behaviour? |
 |---|---|---|
-| 0 | Team agrees on this doc and section 5's decisions. The 6 open PRs land or close. Short freeze on the big files while phase 3 runs. | no |
+| 0 | The team says how the bots should behave (section 9: rolling claims, the OpenAI preset). No freeze: open PRs are ported as they land. | no |
 | 1 | **Strip**: remove the Overview page (after porting chosen cards), serve Agents at `/`, remove stale docs and unused presets, Settings stops loading `agents.js` | yes, the portal only |
 | 2 | **Tests**: move every inline `selftest` into `tests/`, one command runs all, add a GitHub Actions run on Windows | no |
 | 3 | **Move**: split one module per PR into the layout above: `config.py`, then `fleet.py`, `portal/server.py`, `harness.py`, `report.py`. Cut and paste, fix imports, run all tests. | no |
@@ -292,7 +280,9 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
   tests run offline: checked on a clean copy with no gh login and no git name. The inline selftests move into test
   files in phase 3, module by module.
 - Phase 4 started: `CONTRIBUTING.md`.
-- Phase 3 waits for phase 0: every big module is changed by at least one open PR.
+- Phase 3 under way, without a freeze (decision 5): `fleet.py`'s self-checks moved to `tests/fleet_checks.py`, then
+  `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Next: `config.py`, `portal/server.py`,
+  `harness.py`, `report.py`. The open PRs that change these files get ported onto the new layout when they land.
 
 The live Muse fleet keeps running `main` as it is until its free period ends (12-16, 01:59 local) or a quiet gap,
 and is restarted onto new code only after its tests pass.
@@ -303,8 +293,9 @@ and is restarted onto new code only after its tests pass.
 - Unused functions *inside* the JS files and inside long Python functions.
 - Behaviour on macOS (`start.command`): not run here.
 - The team's `tools/nextbatch.py` in the Rust repo, which the picker patch depends on.
-- `test_near.Near.test_shared_and_read_back` failed once in a full run (12-15: `git write-tree` in its temp repo named
-  an object it doesn't have, `examples/EXAMPLE_WORKFLOW.md`) and passed in the next full run and twice alone. Cause not found.
+- (Found 12-15: `test_near` failing now and then was the live fleet. `build`, `share` and `merge_main` kept their git
+  index in the system temp folder under the agent's name only, so the tests' agent "muse" and the live Muse wrote one
+  file. It broke two of the live fleet's PR builds, retried a minute later. Fixed: the index is in the checkout's state/.)
 
 ## 9. Decisions
 
@@ -322,5 +313,8 @@ Still open:
    says whether anyone runs it. The startup `ramp` is not a sizing mode and stays.
 4. **Presets:** Groq, xAI and Mistral removed (12-15). The team uses the Claude, Codex, OpenCode and Antigravity CLIs and the DeepSeek, Gemini and Muse
    presets, and OpenRouter as Muse's helper. Open: does anyone use the OpenAI API preset?
-5. **Timing:** land or close #23, #24, #25, #28, #29, #30 first, then freeze `fleet.py`, `config.py` and
-   `portal/server.py` while phase 3 runs?
+
+Decided later (12-15):
+
+5. **Timing:** no freeze. We do the whole refactor ourselves; the open PRs are ported onto the new layout as they land.
+   The team only weighs in on how the bots behave (decisions 3 and 4).

@@ -565,7 +565,7 @@ class Pacing(unittest.TestCase):
     def test_ask_and_slots(self):
         """harness.ask() tells the Pace what came back, and the fleet takes as many rows as it says."""
         import io
-        from lsc4fleet import fleet
+        from lsc4fleet import claiming, common
         m = provider.Pace(self.file)
         m.spacing = 0
         answers = [h.urllib.error.HTTPError('u', 502, 'bad gateway', {}, io.BytesIO(b'')), None,
@@ -586,8 +586,8 @@ class Pacing(unittest.TestCase):
             self.assertEqual((len(m.events), m.active), (2, 0))   # a refused key says nothing about how many calls it takes
             ag = types.SimpleNamespace(jobs=3, keys=['a', 'b'], count=1)
             m.limit = 16
-            self.assertEqual([fleet.slots(ag, k) for k in ag.keys], [20, 3])
-            self.assertEqual(fleet.claim_budget(ag)[1], 23)
+            self.assertEqual([common.slots(ag, k) for k in ag.keys], [20, 3])
+            self.assertEqual(claiming.claim_budget(ag)[1], 23)
         self.assertIsNone(provider.pace(dict(w, adaptive=False)))
 
     def test_agents(self):

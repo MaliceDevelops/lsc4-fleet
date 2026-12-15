@@ -1,8 +1,9 @@
-"""Shared near misses (fleet.share, harness.near_shared) in a real git repo of its own.   python -I tests/test_near.py"""
+"""Shared near misses (near_share.share, harness.near_shared) in a real git repo of its own.   python -I tests/test_near.py"""
 import os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import fleet, harness
+from lsc4fleet import harness
+from lsc4fleet import commits, common, near_share
 
 
 def row(a, score, exact=False, **k):
@@ -30,8 +31,8 @@ class Near(unittest.TestCase):
         t.ag.batches = [t.b]
         out = harness.Run('x'); out.verdict = (1, 1, True)
         env = {k: 't' for k in ('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL')}
-        t.on = [patch.object(fleet, 'WT', t.wt), patch.object(fleet, 'T', t.d),   # T: state/, where the git index is
-                patch.object(fleet, 'save', lambda: None), patch.object(fleet, 'log', lambda *a: None),
+        t.on = [patch.object(common, 'WT', t.wt), patch.object(common, 'T', t.d),   # T: state/, where the git index is
+                patch.object(common, 'save', lambda: None), patch.object(common, 'log', lambda *a: None),
                 patch.dict(harness.BACKENDS, {'muse': dict(share_near=True, runs=200)}, clear=True), patch.object(harness, 'compile_text', lambda *a: out),
                 patch.dict(os.environ, env)]
         [p.start() for p in t.on]
@@ -50,7 +51,7 @@ class Near(unittest.TestCase):
         t.miss(row('82000040', '39/40', tried=['/O2 swap a and b \\: 39 of 40 lined up', 'C:\\Users\\jane\\x.cpp(3): no']), row('82000050', '31/40'), dict(row('82000080', '39/40'), runs=199),
                row('82000020', '38/40'), row('82000030', '38/40'), row('82000010', '39/40'), row('82000060', '0/0'))
         t.b['results']['82000070'] = row('82000070', '39/40')   # not released: not for others yet
-        fleet.share(t.ag, t.b)
+        near_share.share(t.ag, t.b)
         t.assertEqual(t.g('diff', '--name-status', t.main, t.b['tip']).split(), ['M', 'near-misses/82000020.cpp', 'A', 'near-misses/82000040.cpp'])
         t.assertEqual((t.b['near'], t.g('rev-parse', 'work', at=t.d + '/o.git').strip()), (2, t.b['tip']))
         t.g('update-ref', 'refs/remotes/origin/main', t.b['tip'])   # merged
@@ -59,33 +60,33 @@ class Near(unittest.TestCase):
         t.assertTrue(src.startswith('// 0x82000040: adds\nint Sub_82000040()'), src)
         t.assertFalse([x for x in tried if '\\' in x or 'jane' in x], tried)
         tip = t.b['tip']
-        fleet.share(t.ag, t.b)   # once a PR
-        t.b.pop('near'); fleet.share(t.ag, t.b)   # and nothing twice
+        near_share.share(t.ag, t.b)   # once a PR
+        t.b.pop('near'); near_share.share(t.ag, t.b)   # and nothing twice
         t.assertEqual(t.b['tip'], tip)
 
     def test_index_is_this_checkouts_own(t):   # in the system temp folder it was shared with every other checkout's 'muse':
         # a test run there broke the live fleet's PR commits (12-15, 13:09 and 14:00: write-tree saw the test's near misses)
-        t.miss(row('82000040', '39/40')); fleet.share(t.ag, t.b)
+        t.miss(row('82000040', '39/40')); near_share.share(t.ag, t.b)
         t.assertTrue(os.path.exists(t.d + '/fleet-muse.idx'))
 
     def test_own_percent(t):   # the agent's near_pct (Share near misses at or above): a 55% miss is shared at 50, not at 80
         t.miss(row('82000040', '22/40'))
-        harness.BACKENDS['muse']['near_pct'] = 80; fleet.share(t.ag, t.b)
+        harness.BACKENDS['muse']['near_pct'] = 80; near_share.share(t.ag, t.b)
         t.assertEqual(t.b['tip'], t.main)
-        harness.BACKENDS['muse']['near_pct'] = 50; fleet.share(t.ag, t.b)
+        harness.BACKENDS['muse']['near_pct'] = 50; near_share.share(t.ag, t.b)
         t.assertEqual(t.g('diff', '--name-only', t.main, t.b['tip']).split(), ['near-misses/82000040.cpp'])
 
     def test_off(t):
         harness.BACKENDS['muse']['share_near'] = False
-        t.miss(row('82000040', '39/40')); fleet.share(t.ag, t.b)
+        t.miss(row('82000040', '39/40')); near_share.share(t.ag, t.b)
         t.assertEqual(t.b['tip'], t.main)
 
     def test_at_most_fifty(t):   # from 80% on; the rest go with the next PR
-        t.miss(*[row('8200%02d00' % i, '32/40') for i in range(1, 55)]); fleet.share(t.ag, t.b)
+        t.miss(*[row('8200%02d00' % i, '32/40') for i in range(1, 55)]); near_share.share(t.ag, t.b)
         t.assertEqual((t.b['near'], len(t.files(t.b['tip'])) - len(t.files(t.main))), (50, 50))
 
     def test_match_removes_it(t):
-        tip, kept = fleet.build(t.ag, t.main, [row('82000020', '40/40', exact=True)])
+        tip, kept = commits.build(t.ag, t.main, [row('82000020', '40/40', exact=True)])
         t.assertEqual(len(kept), 1)
         t.assertNotIn('near-misses/82000020.cpp', t.files(tip)); t.assertIn('near-misses/82000030.cpp', t.files(tip)); t.assertIn('src/82000020.cpp', t.files(tip))
 

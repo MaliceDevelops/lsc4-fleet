@@ -637,9 +637,9 @@ def holders():
             HELD['v'] = None
             return None
         HELD['t'] = time.time()
-        from lsc4fleet import fleet
+        from lsc4fleet import claiming, common
         try:
-            with fleet.RN_LOCK, fleet.flock('fleet-rn', fleet.CLAIM_STALE), config.rust_stage() as (root, env, _):
+            with common.RN_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE), config.rust_stage() as (root, env, _):
                 HELD['v'] = json.loads(run([config.PY, '-I', os.path.dirname(HERE) + '/holders.py', root], timeout=300, env=env))
             with LOCK:
                 S['err'].pop('holders', None)
@@ -855,7 +855,7 @@ def settings_view():
         me = config.me()
     except Exception as e:
         me = None
-    try:   # where the fleet pushes batch branches (fleet.fork): '' the C++ repo, else your fork; None: gh didn't say
+    try:   # where the fleet pushes batch branches (common.fork): '' the C++ repo, else your fork; None: gh didn't say
         push = '' if config.can_push(s['cpp_repo']) else '%s/%s' % (me, s['cpp_repo'].split('/')[-1])
     except Exception:
         push = None
@@ -1077,10 +1077,10 @@ def dry_run(name, say):
     i = next((i for i in config.workers().values() if i['agent'] == name), None)
     if not i:
         raise RuntimeError('%s is not enabled' % name)
-    from lsc4fleet import fleet   # the Rust clone is the fleets' too: a claim's fetch and checkout never run while this one does
-    if os.path.exists(fleet.T + '/fleet-rn.lock'):
+    from lsc4fleet import claiming, common   # the Rust clone is the fleets' too: a claim's fetch and checkout never run while this one does
+    if os.path.exists(common.T + '/fleet-rn.lock'):
         say("waiting for the fleet's claim to finish (it holds the Rust repo's clone)")
-    with fleet.RN_LOCK, fleet.flock('fleet-rn', fleet.CLAIM_STALE):
+    with common.RN_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE):
         say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (about a minute)')
         config.git('fetch', '-q', 'origin', 'main', cwd=config.RN)
         if held := config.tools_held():   # the team changed tools/: none of it runs until you OK it on this page
@@ -1090,7 +1090,7 @@ def dry_run(name, say):
         config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)
         r = subprocess.run([config.PY, '-I', config.RN + '/tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model=' + i['model'],
                             '--dry-run'], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                           timeout=1200, creationflags=NOWIN, env=config.tool_env())   # (gh and git by name: see fleet.claim_rows)
+                           timeout=1200, creationflags=NOWIN, env=config.tool_env())   # (gh and git by name: see claiming.claim_rows)
     for l in (r.stdout + r.stderr).strip().splitlines()[-40:]:
         say(l)
     return r.returncode == 0
@@ -1746,14 +1746,14 @@ def selftest():
         subprocess.run = lambda *a, **k: gits.append(a + (k.get('cwd'),) + ((k['env']['PATH'],) if k.get('env') else ())) or types.SimpleNamespace(stdout='', stderr='', returncode=0)
         try:
             assert dry_run('muse', said.append) is False and gits == [('fetch', '-q', 'origin', 'main')] and "OK them at the top" in said[-1], said
-            from lsc4fleet import fleet   # the review's race: Dry run's fetch and checkout wait while a fleet claim holds the Rust clone
+            from lsc4fleet import common   # the review's race: Dry run's fetch and checkout wait while a fleet claim holds the Rust clone
             said[:], gits[:] = [], []
-            with fleet.flock('fleet-rn', 60):
+            with common.flock('fleet-rn', 60):
                 th = threading.Thread(target=dry_run, args=('muse', said.append))
                 th.start(); time.sleep(1)
                 assert gits == [] and "waiting for the fleet's claim" in said[0], (gits, said)
             th.join(30)
-            assert gits[0] == ('fetch', '-q', 'origin', 'main') and not os.path.exists(fleet.T + '/fleet-rn.lock')
+            assert gits[0] == ('fetch', '-q', 'origin', 'main') and not os.path.exists(common.T + '/fleet-rn.lock')
             config.tools_held, gits[:] = (lambda: []), []   # the review's case: nextbatch runs from this app's folder, not the clone
             dry_run('muse', said.append)
             nb = [x for x in gits if isinstance(x[0], list)]
@@ -1771,7 +1771,7 @@ def selftest():
             config.tools_held = lambda: []   # once you OK the tools, the next refresh runs it: no 15-minute wait for the hold
             assert holders() == {'82000000': 'open'} and ran[0][0][-2].endswith('/holders.py') and ran[0][0][-1] == 'SNAP'
             assert ran[0][1] == config.safe_path() and staged == [1]
-            with fleet.flock('fleet-rn', 60):
+            with common.flock('fleet-rn', 60):
                 HELD['t'], th = 0, threading.Thread(target=holders)
                 th.start(); time.sleep(1)
                 assert len(ran) == 1   # waits while a claim holds the clone

@@ -1,8 +1,9 @@
-"""A PR that conflicts with main (fleet.merge_main, fleet.unblock) in a real git repo of its own.   python -I tests/test_merge.py"""
+"""A PR that conflicts with main (commits.merge_main, pull_requests.unblock) in a real git repo of its own.   python -I tests/test_merge.py"""
 import json, os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import fleet, harness
+from lsc4fleet import harness
+from lsc4fleet import commits, common, pull_requests
 
 HEAD = {'matches.csv': 'address,symbol,flags\n', 'README.md': '# Matches\n\n| Address | What | Flags |\n|---|---|---|\n'}
 ROW = {'matches.csv': '%s,Sub_%s,/O2\n', 'README.md': '| %s | does %s | /O2 |\n'}
@@ -19,8 +20,8 @@ class Merge(unittest.TestCase):
         t.ag = types.SimpleNamespace(name='muse', keys=['muse'], model='m', line='tester/muse (m)', batches=[])
         env = {k: 't' for k in ('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL')}
         import contextlib
-        t.on = [patch.object(fleet, 'WT', t.wt), patch.object(fleet, 'save', lambda: None), patch.object(fleet, 'log', lambda *a: t.logged.append(' '.join(map(str, a)))),
-                patch.object(fleet, 'flock', lambda *a: contextlib.nullcontext()), patch.dict(fleet.LOOKED, {}, clear=True), patch.dict(os.environ, env)]
+        t.on = [patch.object(common, 'WT', t.wt), patch.object(common, 'save', lambda: None), patch.object(common, 'log', lambda *a: t.logged.append(' '.join(map(str, a)))),
+                patch.object(common, 'flock', lambda *a: contextlib.nullcontext()), patch.dict(pull_requests.LOOKED, {}, clear=True), patch.dict(os.environ, env)]
         [p.start() for p in t.on]
 
     def tearDown(t):
@@ -61,7 +62,7 @@ class Merge(unittest.TestCase):
         main = t.commit(t.old, t.rows + ['82000020', '82000054', '820000A0'], {'src/82000054.cpp': 'm', 'near-misses/82000060.cpp': 'a\nb\nmain\n', 'near-misses/82000030.cpp': 'a\nmain\nc\n'}, '\nmain adds a note\n')
         tip = t.commit(t.old, t.rows + ['82000052', '82000030', '82000058', '820000B0'], {'src/82000030.cpp': 'a\nb\nc\n', 'near-misses/82000030.cpp': None, 'near-misses/82000060.cpp': 'a\nb\nours\n'})
         b = t.pr(main, tip)
-        t.assertTrue(fleet.merge_main(t.ag, b))
+        t.assertTrue(commits.merge_main(t.ag, b))
         new = b['tip']
         t.assertEqual((t.at(), t.g('rev-parse', new + '^1', new + '^2').split()), (new, [tip, main]))
         want = sorted(t.rows + ['82000020', '82000054', '820000A0', '82000052', '82000030', '82000058', '820000B0'])
@@ -70,17 +71,17 @@ class Merge(unittest.TestCase):
         t.assertEqual(t.g('ls-tree', '-r', '--name-only', new).split(), ['README.md', 'matches.csv', 'near-misses/82000060.cpp', 'near-misses/82000070.cpp', 'src/82000030.cpp', 'src/82000054.cpp'])
         t.assertEqual(t.show(new, 'near-misses/82000060.cpp'), 'a\nb\nmain\n')
         t.assertEqual(t.show(new, 'src/82000030.cpp'), 'a\nb\nc\n')
-        t.assertFalse(fleet.merge_main(t.ag, b))   # no conflict now: nothing more is pushed
+        t.assertFalse(commits.merge_main(t.ag, b))   # no conflict now: nothing more is pushed
         t.assertEqual(t.at(), new)
         # main moves on again, and it merges again from there
         main = t.commit(main, t.rows + ['82000020', '82000054', '820000A0', '82000053'], {})
         t.g('push', '-q', 'origin', main + ':refs/heads/main')
-        t.assertTrue(fleet.merge_main(t.ag, b))
+        t.assertTrue(commits.merge_main(t.ag, b))
         t.assertEqual(t.show(b['tip'], 'matches.csv').split('\n')[1:-1], [(ROW['matches.csv'] % (a, a)).strip() for a in sorted(want + ['82000053'])])
 
     def test_no_conflict_no_push(t):
         b = t.pr(t.commit(t.old, t.rows, {'docs.md': 'x'}), tip := t.commit(t.old, t.rows + ['82000052'], {}))
-        t.assertFalse(fleet.merge_main(t.ag, b))
+        t.assertFalse(commits.merge_main(t.ag, b))
         t.assertEqual((b['tip'], t.at()), (tip, tip))
 
     def test_a_person_decides(t):
@@ -93,26 +94,26 @@ class Merge(unittest.TestCase):
             b = t.pr('+' + main, '+' + tip)
             b['tip'] = tip
             with t.assertRaisesRegex(RuntimeError, why):
-                fleet.merge_main(t.ag, b)
+                commits.merge_main(t.ag, b)
             t.assertEqual((b['tip'], t.at()), (tip, tip))
 
     def test_no_source_changes(t):
         """A git that takes a matched near miss for a renamed file would put main's edit of it in the source: refused."""
         main = t.commit(t.old, t.rows + ['82000032'], {'near-misses/82000030.cpp': 'a\nmain\nc\n'})
         tip = t.commit(t.old, t.rows + ['82000030'], {'src/82000030.cpp': 'a\nb\nc\n', 'near-misses/82000030.cpp': None})
-        b, git = t.pr(main, tip), fleet.git
-        with patch.object(fleet, 'git', lambda *a, **k: git(*(x for x in a if x not in ('-c', 'merge.renames=false')), **k) if 'merge-tree' in a else git(*a, **k)):
+        b, git = t.pr(main, tip), common.git
+        with patch.object(common, 'git', lambda *a, **k: git(*(x for x in a if x not in ('-c', 'merge.renames=false')), **k) if 'merge-tree' in a else git(*a, **k)):
             with t.assertRaisesRegex(RuntimeError, 'also change src/82000030.cpp'):
-                fleet.merge_main(t.ag, b)
+                commits.merge_main(t.ag, b)
         t.assertEqual((b['tip'], t.at()), (tip, tip))
-        t.assertTrue(fleet.merge_main(t.ag, b))
+        t.assertTrue(commits.merge_main(t.ag, b))
 
     def test_someone_else_pushed(t):
         main, tip = t.commit(t.old, t.rows + ['82000054'], {}), t.commit(t.old, t.rows + ['82000052'], {})
         b = t.pr(main, tip)
         theirs = t.commit(tip, t.rows + ['82000052'], {'fix.md': 'x'})
         t.g('push', '-q', 'origin', theirs + ':refs/heads/work')
-        fleet.unblock_one(t.ag, b); fleet.unblock_one(t.ag, b)
+        pull_requests.unblock_one(t.ag, b); pull_requests.unblock_one(t.ag, b)
         t.assertEqual((b['tip'], t.at(), len(t.logged)), (tip, theirs, 1))   # said once, nothing overwritten
 
     def test_which_prs(t):
@@ -120,11 +121,11 @@ class Merge(unittest.TestCase):
         seen, pr = [], lambda n, **k: dict(dict(number=n, isDraft=False, mergeable='CONFLICTING', headRefOid='t%d' % n), **k)
         t.ag.batches = [dict(num=n, pr=n, tip='t%d' % n, issue='100', branch='w') for n in range(1, 6)] + [dict(num=6, pr=6, tip='t6', draft=True), dict(num=7, pr=None)]
         said = json.dumps([pr(1), pr(2, isDraft=True), pr(3, mergeable='UNKNOWN'), pr(4, headRefOid='x'), pr(6), pr(8)])
-        with patch.object(fleet, 'sh', lambda cmd, **k: said), patch.object(fleet, 'merge_main', lambda ag, b: seen.append(b['pr'])):
-            fleet.unblock(t.ag); fleet.unblock(t.ag)
+        with patch.object(common, 'sh', lambda cmd, **k: said), patch.object(commits, 'merge_main', lambda ag, b: seen.append(b['pr'])):
+            pull_requests.unblock(t.ag); pull_requests.unblock(t.ag)
             t.assertEqual(seen, [1])
-            fleet.LOOKED['muse'] -= fleet.LOOK_SECS
-            fleet.unblock(t.ag)
+            pull_requests.LOOKED['muse'] -= pull_requests.LOOK_SECS
+            pull_requests.unblock(t.ag)
             t.assertEqual(seen, [1, 1])
 
 

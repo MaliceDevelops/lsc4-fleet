@@ -8,8 +8,12 @@ Several people change this repo at once. These rules keep PRs small and out of e
 python -m unittest discover -s tests
 ```
 
-That runs every test file in `tests/` and each module's built-in `--selftest` (fleet.py's are in `tests/fleet_checks.py`). It takes about 3 minutes, needs no GitHub
-login, keys, XDK or game image, and must pass before you open a PR. GitHub runs the same command on every PR.
+That runs every test file in `tests/` and each module's built-in `--selftest` (fleet.py's are in
+`tests/fleet_checks.py`). It takes about 3 minutes, needs no GitHub login, keys, XDK or game image, and must pass before
+you open a PR. GitHub runs the same command on every PR.
+
+Tests that swap the fleet's functions for stubs do it on the module that has them (`patch.object(claiming, 'claim_rows',
+...)`, or `fleetparts.swap(claim_rows=...)`, which finds it): a stub set on `fleet` would change nothing.
 
 One file: `python -I tests/test_portal.py`.
 
@@ -33,6 +37,31 @@ start it again: `python -I fleet.py --stop`, pull, `python -I fleet.py --up`.
 
 ## Where things are
 
-See section 6 of [AUDIT_REFACTOR_PLAN.md](AUDIT_REFACTOR_PLAN.md) for the layout we are moving to, and section 7 for the
-order. While a big file is being split up, the team agrees on a short freeze for it: no PRs that touch it until the split
-lands.
+The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (`common.LOCK`, `claiming.claim_rows`).
+
+| File | What it does |
+|---|---|
+| `fleet.py` | The command line, each agent's workers and the minute-by-minute loop (`tick`) |
+| `common.py` | What every part shares: settings, the agents and their batches, the lock, the log, git and gh |
+| `lifecycle.py` | Starting, stopping and watching the processes: `--up`, `--stop`, `--status`, `--portal` |
+| `claiming.py` | How many rows to claim, the picker, and the batch a claim becomes |
+| `rolling_claims.py` | The `rolling` setting: PRs open with the rows done so far |
+| `checks.py` | The full check of main (`match.py --all`) a PR's base must pass |
+| `commits.py` | A batch's commits, main merged into its branch, a moved branch taken over |
+| `pull_requests.py` | A batch's PR from opening to merged |
+| `pr_text.py` | The title and text of a PR |
+| `releases.py` | Rows handed back on the claim issue |
+| `near_share.py` | Near misses shared in a PR's `near-misses/` |
+| `holds.py` | When the fleet waits for an OK (tools/ or the compiler changed on main) |
+| `night_routes.py` | Muse's overnight mode on the fleet's side |
+| `harness.py`, `harness_feedback.py` | Matching one row: the model writes C++, `tools/match.py` compiles it, the verdict goes back |
+| `search.py` | The other way to match a row (an agent's `loop: search`): several compiles out of each reply |
+| `helper.py` | Close-miss helpers: a strong model takes the rows another agent came close on |
+| `config.py`, `provider.py` | Settings and setup checks; what some model providers need beyond one plain request |
+| `overnight.py` | The overnight control plane Muse's routes report to |
+| `report.py` | The board on the LSC4 map (off unless `report_to_map` is on) |
+| `holders.py` | Who holds each unmatched function: you, a claim, an open PR |
+| `sandbox.py` | Compiles inside a Docker container (the `sandbox` setting) |
+
+The portal is `portal/` (`server.py` and the pages it serves). The files in the repo's top folder (`fleet.py`,
+`harness.py` ...) only start the module of the same name, so the commands in the docs keep working.

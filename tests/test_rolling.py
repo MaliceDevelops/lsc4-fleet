@@ -1,7 +1,9 @@
-"""Rolling claims (fleet.advance) against a pretend GitHub that keeps nextbatch's rules.   python -I tests/test_rolling.py"""
+"""Rolling claims (rolling_claims.advance) against a pretend GitHub that keeps nextbatch's rules.   python -I tests/test_rolling.py"""
 import contextlib, json, os, random, re, sys, tempfile, types, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet import fleet, harness
+from lsc4fleet import claiming, commits, common, pull_requests, rolling_claims
+from tests import fleetparts
 
 
 class World:
@@ -48,7 +50,7 @@ class World:
         if what == 'pr create':
             n = 900 + len(w.prs)
             w.prs[n] = dict(state='OPEN', draft='--draft' in args, body=text, rows=[], title=args[args.index('--title') + 1])
-            w.t.assertLessEqual(w.counted(), fleet.MAX_PRS)
+            w.t.assertLessEqual(w.counted(), common.MAX_PRS)
             return 'https://x/pull/%d' % n
         if what == 'pr edit':
             w.prs[int(args[2])].update(body=text, title=args[args.index('--title') + 1] if '--title' in args else w.prs[int(args[2])]['title'])
@@ -66,16 +68,16 @@ class World:
     def claim_rows(w, ag):
         own = w.named()
         loose = [a for a in w.held if a not in own]
-        if loose or w.counted() >= fleet.MAX_PRS:
+        if loose or w.counted() >= common.MAX_PRS:
             w.refused.append(loose)
             ag.wait_until = fleet.time.time() + 600
             return
-        n = fleet.claim_size(ag) if not fleet.rolling(ag) and fleet.one_batch(ag) else fleet.claim_budget(ag)[1]
+        n = claiming.claim_size(ag) if not rolling_claims.rolling(ag) and rolling_claims.one_batch(ag) else claiming.claim_budget(ag)[1]
         w.claims.append((n, sum(ag.busy.values())))
         rows = ['%08X' % (w.next + 16 * i) for i in range(n)]
         w.next += 16 * n
         w.held |= set(rows)
-        fleet.new_batch(ag, '100', rows, 'https://x/claim%d' % w.next)
+        claiming.new_batch(ag, '100', rows, 'https://x/claim%d' % w.next)
 
     # ---- the workers ---------------------------------------------------------------------------------------------
     def running(w):
@@ -101,8 +103,8 @@ class World:
 class Rolling(unittest.TestCase):
     def setUp(t):
         t.d = tempfile.mkdtemp()
-        t.keep = {k: getattr(fleet, k) for k in ('sh', 'gh_body', 'build', 'claim_rows', 'base', 'git', 'save', 'log', 'doing', 'WT', 'RN', 'T',
-                                                 'STOP', 'MAX_PRS', 'open_prs', 'flock', 'past_stop', 'time')}
+        t.keep = fleetparts.keep('sh', 'gh_body', 'build', 'claim_rows', 'base', 'git', 'save', 'log', 'doing', 'WT', 'RN', 'T',
+                                 'STOP', 'MAX_PRS', 'open_prs', 'flock', 'past_stop', 'time')   # what world() swaps
         t.backends, t.me = dict(harness.BACKENDS), list(fleet.config.ME)
         fleet.config.ME[:] = ['tester']
         harness.BACKENDS.clear()
@@ -114,10 +116,9 @@ class Rolling(unittest.TestCase):
                 h.write(text)
 
     def tearDown(t):
-        for k, v in t.keep.items():
-            setattr(fleet, k, v)
-        fleet.FORK = ''
-        fleet.LOOKED.clear()
+        fleetparts.put_back(t.keep)
+        common.FORK = ''
+        pull_requests.LOOKED.clear()
         harness.BACKENDS.clear(); harness.BACKENDS.update(t.backends)
         fleet.config.ME[:] = t.me
 
@@ -134,7 +135,7 @@ class Rolling(unittest.TestCase):
                 w.ag.busy[k] -= 1
                 b['results'][a] = dict(addr=a, exact=False, score='3/9', runs=5, tokens=[1, 1], key=k, size=64, src='int f();', diff=[], sym='f', flags='/O2', loop='search')
             return build(ag, parent, rows)
-        fleet.build = w.build = slow
+        commits.build = w.build = slow
         t.run_minutes(w, 200, merge=5)
         t.assertEqual(w.refused, [])
         t.finish(w)
@@ -153,7 +154,7 @@ class Rolling(unittest.TestCase):
                 w.ag.busy[k] -= 1
                 b['results'][a] = dict(addr=a, exact=True, score='9/9', runs=5, tokens=[1, 1], key=k, size=64, src='int f();', diff=[], sym='f', flags='/O2', loop='search')
             return build(ag, parent, rows)
-        fleet.build = w.build = slow
+        commits.build = w.build = slow
         t.run_minutes(w, 200, merge=5)
         t.assertEqual(w.refused, [])
         t.finish(w)
@@ -169,9 +170,9 @@ class Rolling(unittest.TestCase):
         del b['running'][a]
         w.ag.busy[k] -= 1
         b['results'][a] = dict(addr=a, exact=True, score='9/9', runs=5, tokens=[1, 1], key=k, size=64, src='int f();', diff=[], sym='f', flags='/O2', loop='search')
-        t.assertTrue(fleet.drop_tail(w.ag, [a]))
+        t.assertTrue(rolling_claims.drop_tail(w.ag, [a]))
         t.assertIn(a, b['pushed'])
-        t.assertFalse(fleet.drop_tail(w.ag, [a]))   # nothing more to do: the second refusal waits as before
+        t.assertFalse(rolling_claims.drop_tail(w.ag, [a]))   # nothing more to do: the second refusal waits as before
         t.finish(w)
 
     def test_tries_are_kept_over_a_restart(t):
@@ -179,7 +180,7 @@ class Rolling(unittest.TestCase):
             os.makedirs('%s/%s/harness' % (t.d, k))
             with open('%s/%s/harness/events.jsonl' % (t.d, k), 'w') as h:
                 h.write(''.join(json.dumps(dict(t=i + (9 if k == 'muse2' else 0), addr=a, what=w, builds=n)) + '\n' for i, (a, w, n) in enumerate(ev)) + '{"cut')
-        fleet.T = t.d
+        common.T = t.d
         t.assertEqual(fleet.compiled(types.SimpleNamespace(keys=['muse', 'muse2', 'none']), dict(running={'A': 'muse2'})), {'A': 7})
 
     def test_ramp_on_start(t):
@@ -200,13 +201,13 @@ class Rolling(unittest.TestCase):
 
     def world(t, **k):
         w = World(t, **k)
-        fleet.CHECKED['b' * 40] = (5, 5)
+        common.CHECKED['b' * 40] = (5, 5)
 
-        for name, v in dict(sh=w.sh, gh_body=w.gh_body, build=w.build, claim_rows=w.claim_rows, base=lambda: 'b' * 40, save=lambda: None,
-                            git=lambda *a, **k: '', log=lambda *a: None, doing=lambda *a: None, WT=t.d, RN=t.d, T=t.d, STOP=t.d + '/stop',
-                            MAX_PRS=3, open_prs=w.counted, flock=lambda *a: contextlib.nullcontext(), past_stop=lambda ag: False,
-                            time=types.SimpleNamespace(time=lambda: t.now[0], strftime=lambda *a: '', localtime=lambda *a: None)).items():
-            setattr(fleet, name, v)
+        fleetparts.swap(sh=w.sh, gh_body=w.gh_body, build=w.build, claim_rows=w.claim_rows, base=lambda: 'b' * 40,
+                        save=lambda: None, git=lambda *a, **k: '', log=lambda *a: None, doing=lambda *a: None, WT=t.d, RN=t.d,
+                        T=t.d, STOP=t.d + '/stop', MAX_PRS=3, open_prs=w.counted, flock=lambda *a: contextlib.nullcontext(),
+                        past_stop=lambda ag: False,
+                        time=types.SimpleNamespace(time=lambda: t.now[0], strftime=lambda *a: '', localtime=lambda *a: None))
         return w
 
     def run_minutes(t, w, n, share=.1, merge=0, each=None):
@@ -277,7 +278,7 @@ class Rolling(unittest.TestCase):
 
     def test_small_agent(t):
         w = t.rows(t.world(keys=1, jobs=12))
-        t.assertEqual((fleet.refill(w.ag), fleet.claim_budget(w.ag)), (6, (12 * 64, 12)))
+        t.assertEqual((rolling_claims.refill(w.ag), claiming.claim_budget(w.ag)), (6, (12 * 64, 12)))
         t.run_minutes(w, 300, merge=5)
         t.assertEqual(w.refused, [])
         claims = sum(len(b.get('claims') or [1]) for b in w.ag.batches if not b['final'])
@@ -351,8 +352,8 @@ class Rolling(unittest.TestCase):
             for i in harness.BACKENDS.values():
                 i['rolling'] = on
             pushed = []
-            fleet.git = lambda *a, **k: pushed.append(a) or ''
-            t.keep.setdefault('FORK', fleet.FORK)
+            common.git = lambda *a, **k: pushed.append(a) or ''
+            t.keep.setdefault((common, 'FORK'), common.FORK)
             t.run_minutes(w, 40, merge=7)
             before = {n for n, p in w.prs.items() if p['state'] == 'OPEN'}
             t.assertTrue(before)
@@ -361,7 +362,7 @@ class Rolling(unittest.TestCase):
                 b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results'] and x not in b['released']]
                 b['running'] = {}
             w.ag.busy = {k: 0 for k in w.ag.keys}
-            fleet.FORK = 'tester/cpp'
+            common.FORK = 'tester/cpp'
             pushed.clear()
             rows, made = {n: len(w.rows_of(w.prs[n])) for n in before}, len(w.prs)
             t.run_minutes(w, 5)
@@ -373,7 +374,7 @@ class Rolling(unittest.TestCase):
             t.assertEqual({n: len(w.rows_of(w.prs[n])) for n in before}, rows, 'an old PR took more rows')
             t.assertTrue(len(w.prs) > len(before))
             t.assertFalse([x for x in w.refused if x], 'a claim refused over rows held in no open PR')
-            fleet.FORK = ''
+            common.FORK = ''
 
     def test_switched_on_and_off(t):
         """The setting changes between two starts: the batch in hand goes on under the other rules."""
@@ -433,7 +434,7 @@ class Rolling(unittest.TestCase):
                 t.assertFalse([a for a in b['released'] if a in text])
                 t.assertIn('goes for review at about 20 matches', text)
             real(ag)
-        fleet.claim_rows = claim
+        claiming.claim_rows = claim
         t.run_minutes(w, 200, merge=5)
         t.assertTrue(any('later claims: [1](' in p['body'] for p in w.prs.values()))
         t.assertTrue(all(re.search(r'matches \d+ rows$', p['title']) for p in w.prs.values()))

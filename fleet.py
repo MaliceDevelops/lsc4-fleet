@@ -1,7 +1,7 @@
 """Starts the fleet (--up, --stop, --status, --portal ...).
 
-The code is lsc4fleet/fleet.py. This file stays here so start.cmd, the commands in the docs and the portal's
-process checks keep working."""
+The code is lsc4fleet/fleet.py and the modules beside it (CONTRIBUTING.md says which does what). This file stays
+here so start.cmd, the commands in the docs and the portal's process checks keep working."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 from lsc4fleet import fleet
