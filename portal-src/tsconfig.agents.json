@@ -1,0 +1,5 @@
+{
+  // The Agents page: these three are plain scripts on one page and share its globals ($, esc, fmt...).
+  "extends": "./tsconfig.base.json",
+  "files": ["loose.d.ts", "agents.ts", "agents-now.ts", "agents-history.ts"]
+}

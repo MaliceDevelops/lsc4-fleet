@@ -36,6 +36,12 @@ start it again: `python -I fleet.py --stop`, pull, `python -I fleet.py --up`.
   aren't changing: it puts everyone's open PRs in conflict. No line goes over 160 (`tests/test_line_length.py`).
 - Names say what a thing is: `state_dir`, not `T`.
 
+## The portal's scripts
+
+The portal's scripts are TypeScript in `portal-src/`; `portal/*.js` is compiled from them and served as is, so
+the fleet itself needs no Node. To change one, edit the `.ts`, then run `npm ci` (once) and `npm run build`, and commit
+both the `.ts` and the `.js` it rewrote. GitHub fails a PR whose `.js` doesn't match its `.ts`.
+
 ## Where things are
 
 The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (`common.LOCK`, `claiming.claim_rows`).
@@ -86,5 +92,6 @@ The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (
 | `settings_api.py` | The settings page's API: settings and keys saved, OKs, the long jobs, starting or stopping the fleet |
 | `worker_view.py` | `/api/workers`: every row of each agent's current batch, live (the Agents page, the map board) |
 
-The portal's pages are in `portal/`; it serves nothing else. The files in the repo's top folder (`fleet.py`,
-`harness.py` ...) only start the module of the same name, so the commands in the docs keep working.
+The portal's pages are in `portal/`; it serves nothing else. Its scripts' sources are in `portal-src/`.
+The files in the repo's top folder (`fleet.py`, `harness.py` ...) only start the module of the same name, so the
+commands in the docs keep working.

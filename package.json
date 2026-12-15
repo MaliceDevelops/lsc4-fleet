@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "description": "Only to build the portal's scripts: portal-src/*.ts compiles to portal/*.js (npm run build). The fleet itself needs no Node.",
+  "scripts": {
+    "build": "tsc -p portal-src/tsconfig.agents.json && tsc -p portal-src/tsconfig.settings.json"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

@@ -292,6 +292,7 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
   why-comments; every module has a docstring. Left: unused imports (mostly std imports copied into the test files),
   `CODEOWNERS` (who reviews what is the team's call).
 - Phase 5 started: `report.py` posts only when run bare (`--help` used to post the board).
+- Portal scripts are TypeScript: sources in `portal-src/`, compiled to the same `portal/*.js` (CI checks they match).
 - Phase 3 under way, without a freeze (decision 5): `fleet.py`'s self-checks moved to `tests/fleet_checks.py`, then
   `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Then `config.py`'s self-checks moved
   to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Then the
