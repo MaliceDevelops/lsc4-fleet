@@ -128,11 +128,12 @@ function drawTeam(F, mine) {
       <dt>Matched in C++, whole team</dt><dd><b>${num(T.cpp[3])}</b> bytes <span class="muted">(${T.cpp[2]}%)</span></dd>
       <dt>Matched in C++, yours</dt><dd>${mine ? `<b>${num(mine.bytes)}</b> bytes <span class="muted">(${(100 * mine.bytes / T.bytes).toFixed(2)}%)</span>` : '…'}</dd>
     </dl>`;
-  const rows = [['Written in Rust', T.rust, 'rust'], ['Proven', T.proven, 'proven'], ['Matched in C++', T.cpp, 'cpp']].map(([name, v, k]) =>
+  // billy 12-15: no Written in Rust and Proven bars on top: the Rust bar by state below shows both
+  const rows = [['Matched in C++', T.cpp, 'cpp']].map(([name, v, k]) =>
     `<div class="bar-row ${k}"><div class="bar-top"><b>${name}</b><span class="num">${num(v[0])} fns · <b>${v[1]}%</b> of functions · <b>${v[2]}%</b> of code</span></div>
      <div class="track"><div class="fill" style="width:${v[1]}%"></div><div class="fill code" style="width:${v[2]}%" title="${v[2]}% of the code"></div></div></div>`);
-  $('#team-bars').innerHTML = bytes + rows.slice(0, 2).join('');   // the bytes, the Rust rows, then the Rust bar by state, then C++
-  $('#team-cpp').innerHTML = rows[2];
+  $('#team-bars').innerHTML = bytes;   // the bytes, then the Rust bar by state, then C++
+  $('#team-cpp').innerHTML = rows[0];
   $('#team-stack').innerHTML = T.groups.map((g, i) => `<i style="width:${100 * g[1] / T.functions}%;background:var(--g${i})" title="${esc(g[0])}: ${num(g[1])} functions, ${kb(g[2])}"></i>`).join('');
   $('#team-legend').innerHTML = T.groups.map((g, i) => `<span style="--c:var(--g${i})">${esc(g[0])} <b class="num">${num(g[1])}</b></span>`).join('');
   const me = F.me, p14 = me.prs14 || [], top = Math.max(1, ...p14);
