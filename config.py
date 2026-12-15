@@ -29,12 +29,15 @@ PY = sys.executable.replace('\\', '/')
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker after it
 
-DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4',
+DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'agents': [], 'report_to_map': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
 # (on for a new install, see load(); an older settings.json without it keeps it off)
+# The project's repos before they moved to LSC4Team. GitHub forwards most calls, but not its search, so with the old name
+# `gh pr list --author` finds none of your PRs: the PR limit and the conflict merge saw none. load() reads them as the new.
+MOVED = {'supersloppers/large-steal-car-4-cpp': DEFAULTS['cpp_repo'], 'supersloppers/large-steal-car-4': DEFAULTS['rust_repo']}
 
 # What the settings page offers. connect: direct (OpenAI-format chat completions, key sent to base_url), litellm (a local
 # LiteLLM proxy translates; for providers that don't speak that format), claude-cli / codex-cli (your subscription),
@@ -76,6 +79,8 @@ def load():
     s = dict(DEFAULTS)
     if os.path.exists(SETTINGS_FILE):
         s.update(json.load(open(SETTINGS_FILE, encoding='utf-8')))
+        for k in ('cpp_repo', 'rust_repo'):
+            s[k] = MOVED.get(str(s[k]).lower(), s[k])
     else:
         s['report_to_map'] = True   # a new install shows its board on the LSC4 website; existing ones keep what they had
     return s
@@ -881,7 +886,7 @@ def changes(p, s=None):
                 out.append((p['exe'][n], "(gone since you OK'd it: the OK records it as missing)", n, ''))
             continue
         here = base if n == 'cl' else base + '/' + fs[0]
-        if (h := set_sha(base, fs, SEEN)) != p['set'].get(n) or inst and here != p['exe'].get(n):
+        if (h := set_sha(base, fs, SEEN)) != p['set'].get(n) or inst and os.path.normcase(here) != os.path.normcase(p['exe'].get(n) or ''):   # (git.EXE from cmd, git.exe from Git Bash: one file)
             new, why = n != 'cl' and not p['exe'].get(n), unsigned(n, base, fs)   # (one not signed by its publisher: h '!', never OK'd)
             out.append((here, "(%s: %s, sha256 %s%s)" % (
                 "installed, not OK'd yet" if new else "changed where it's installed since you OK'd it",
@@ -1504,6 +1509,20 @@ def selftest_find():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def selftest_moved():
+    """A settings.json saved with the repos' old names reads as LSC4Team's; any other repo stays as it was."""
+    import tempfile
+    global SETTINGS_FILE
+    keep, SETTINGS_FILE = SETTINGS_FILE, tempfile.mkdtemp() + '/settings.json'
+    try:
+        write(SETTINGS_FILE, {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'supersloppers/large-steal-car-4'})
+        assert (load()['cpp_repo'], load()['rust_repo']) == ('LSC4Team/large-steal-car-4-cpp', 'LSC4Team/large-steal-car-4')
+        write(SETTINGS_FILE, {'cpp_repo': 'someone/fork-cpp'})
+        assert load()['cpp_repo'] == 'someone/fork-cpp' and load()['rust_repo'] == 'LSC4Team/large-steal-car-4'
+    finally:
+        SETTINGS_FILE = keep
+
+
 def selftest_r10():
     """Round 10: programs by checked full path, never from the working folder; a compile's whole process tree ends at its
     limit; folders above a guarded one and its owner count; a place on this PC is found in any spelling."""
@@ -1546,6 +1565,8 @@ def selftest_r10():
             assert "isn't among the programs you OK'd" in str(e) and 'git' not in pins()['exe'], e
         assert [w for _, w, n, h in changes(pins()) if n == 'git'] == ["(installed, not OK'd yet: the OK records it, sha256 %s)" % set_sha(*source('git'))]
         pin_ok(mine('git'))   # listed: the OK records it
+        q = pins(); q['exe']['git'] = q['exe']['git'][:-3] + 'EXE'   # found as git.EXE from cmd, git.exe from Git Bash: one file, not a change
+        assert [w for _, w, n, _ in changes(q) if n == 'git'] == [], changes(q)
         assert argv(['git', '-C', 'x'])[0] == exe('git') and os.path.isabs(exe('git'))
     finally:
         os.chdir(cwd); FIND_PATH = kp; shutil.rmtree(d)
@@ -1584,7 +1605,10 @@ def selftest_r10():
             up.append(os.path.dirname(up[-1].rstrip('/')).replace('\\', '/'))
         assert all(u in o for u in [f] + up), (sorted(o), up)
         assert any(w.endswith(' (owner)') for w in o[f])
-        assert acl_open([f]) == []   # (a file of yours in your temp folder: nothing to show)
+        subprocess.run([WINDIR + '\\System32\\icacls.exe', os.path.dirname(f), '/inheritance:r', '/grant', '*%s:(OI)(CI)F' % my_sid(),
+                        '/T', '/Q'], capture_output=True, creationflags=NOWIN)   # (the temp folder may be open to others: Codex's sandbox opens it to its own accounts)
+        assert [x for x in acl_open([f]) if x[0] in (f, os.path.dirname(f))] == []   # (a file of yours in a folder of yours: neither shows; the
+        # folders above are this PC's: Codex's sandbox opens the temp folder to its own accounts, which acl_open rightly shows)
         shutil.rmtree(os.path.dirname(f))
 
 
@@ -1905,7 +1929,7 @@ def selftest_r13():
             open(src + '/p.exe', 'wb').write(b)
             assert signers([src + '/p.exe'])[src + '/p.exe'] == ''
         for n, signer in SIGNERS.items():   # and the real ones on this PC: each as its publisher signs it
-            if f := find(n):
+            if (f := find(n)) and f.lower().endswith('.exe'):   # (npm's opencode.cmd is a script: unsigned, refused, not checked here)
                 assert signers([f])[f] == signer, (f, signers([f]))
         assert unsigned('claude', src, ['h.exe', 'x.exe', 'h.dll']) == (
             'not signed by Anthropic, PBC (h.exe: signed by Microsoft Windows, x.exe: no signature Windows accepts)')
@@ -2121,6 +2145,7 @@ def selftest():
     kpo, policy = policy, lambda n: '' if n == 'opencode' else kpo(n)   # (and OpenCode's settings folder came later: round 14)
     try:
         selftest_find()
+        selftest_moved()
         selftest_r10()
         selftest_r11()
         selftest_r12()
