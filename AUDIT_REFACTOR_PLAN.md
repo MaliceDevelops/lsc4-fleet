@@ -288,7 +288,10 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
 - Phase 4 under way: `CONTRIBUTING.md`; the 55 lines over 160 characters wrapped, and a test keeps every line under
   160 (no mass reformat: it would put every open PR in conflict); the cryptic globals renamed (`T` and `TOOLS` ->
   `STATE_DIR`, `common.STATE` -> `STATE_FILE`, `WT`/`RN` -> `CPP_CLONE`/`RUST_CLONE`, `page_state.S` -> `LATEST`, the
-  `night`, `h` and `hf` aliases -> their module names, `ag.night` -> `ag.overnight`).
+  `night`, `h` and `hf` aliases -> their module names, `ag.night` -> `ag.overnight`); dated comments rewritten as
+  why-comments; every module has a docstring. Left: unused imports (mostly std imports copied into the test files),
+  `CODEOWNERS` (who reviews what is the team's call).
+- Phase 5 started: `report.py` posts only when run bare (`--help` used to post the board).
 - Phase 3 under way, without a freeze (decision 5): `fleet.py`'s self-checks moved to `tests/fleet_checks.py`, then
   `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Then `config.py`'s self-checks moved
   to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Then the
