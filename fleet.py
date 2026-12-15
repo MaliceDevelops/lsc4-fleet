@@ -1925,15 +1925,12 @@ def claim_rows(ag):
             src, capped = picker_source(open(root + '/tools/nextbatch.py', encoding='utf-8').read(), retry_rank(glob.glob(T + '/fleet-state-*.json'), full_tries(ag)),
                                           claim_budget(ag), first, max_bytes(ag), strict=routed(ag))
             if routed(ag) and capped:
-                guide=hashlib.sha1(current_guide().encode()).hexdigest()[:8]
-                with LOCK:
-                    skip={a for b in ag.batches for a,r in b['results'].items()
-                          if r.get('path') and not r['exact'] and r.get('guide')==guide}
+                with LOCK:   # you (12-15): rows missed under the current guide are retried too (no skip), fewest tries first
                     held_here={r[1] for b in ag.batches if not b['settled'] for r in b['rows']}
                 policy=night.policy()
                 if not policy['tiers'] or policy['mode']!='run' or not policy['muse']:
                     return
-                src=guard_picker(src,skip.difference(first) | held_here)
+                src=guard_picker(src,held_here)
                 src=tier_picker(src, policy, config.compile_env()['GTA4_IMAGE'], night.database(), STOP)
             tool = 'tools/.nextbatch-fleet.py'
             open(root + '/' + tool, 'x', encoding='utf-8', newline='\n').write(src)
