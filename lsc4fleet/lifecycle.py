@@ -31,14 +31,14 @@ def fleets():
 
 
 KEEP_PORTAL = False
-PORTAL = (config.HERE + '/portal', int(common.SETTINGS['portal_port']))
+PORTAL = (config.HERE + '/server.py', int(common.SETTINGS['portal_port']))
 
 
 launch = runner.launch
 
 
 def start_portal():
-    return launch([common.PY, '-I', 'server.py'], PORTAL[0], common.T + '/portal.log')
+    return launch([common.PY, '-I', PORTAL[0]], config.HERE, common.T + '/portal.log')
 
 
 def revive_portal():

@@ -313,7 +313,7 @@ RATE, LOG_LOCK = {}, threading.Lock()  # latest x-ratelimit-* response headers p
 
 
 def log_event(args, what, addr, n='', rnd=0, out='', best=(-1.0,), usage=(0, 0), flags='', **metrics):
-    """Append one line to state/<worker>/harness/events.jsonl; portal/server.py reads it live.
+    """Append one line to state/<worker>/harness/events.jsonl; the portal (server.py) reads it live.
     what: start (row begins), compile, empty / format / banned (a reply with nothing compiled), done (row ends),
     error (row abandoned: the model call failed for good)."""
     eq, tot, exact = score(out) if out else (0, 0, False)

@@ -1,7 +1,7 @@
 """Sends your fleet board to the LSC4 map's sign-in mailbox, so the live map shows it to you, and only you, once you
 sign in with GitHub there; and runs the commands you send from that board, which can do all this PC's settings page does.
 
-On for a new install; an older settings.json without "report_to_map" keeps it off. Then the portal (portal/server.py) calls
+On for a new install; an older settings.json without "report_to_map" keeps it off. Then the portal (server.py) calls
 tick() every 3 s while it runs. How often it talks to the mailbox depends on the board (the mailbox's "next"):
   closed       asks for commands every 30 s; posts the board only when it changed, at most every 5 minutes, and at least
                every 15 (a new PR alert goes at once)
@@ -65,7 +65,7 @@ W_ORDER = ('running', 'stopped', 'error', 'exact', 'missed', 'queued', 'released
 
 
 def workers_part(v):
-    """/api/workers (portal/workers.py view()) as the board's Workers card draws it: each agent's totals, which stay right
+    """/api/workers (worker_view.view()) as the board's Workers card draws it: each agent's totals, which stay right
     when MAX cuts rows, and its rows by W_ORDER, the latest step first in each state."""
     if not v:
         return None

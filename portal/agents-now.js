@@ -1,5 +1,5 @@
 'use strict';
-// The Agents page's live worker view, from /api/workers (portal/workers.py, the same data the map board's Workers card
+// The Agents page's live worker view, from /api/workers (lsc4fleet/worker_view.py, the same data the map board's Workers card
 // gets): what each running row's worker is doing right now, its tokens and failed calls, and how each model answers.
 //
 // Loaded after agents.js and uses its helpers ($, esc, fmt, headers, frozen). agents.js reaches this file only through

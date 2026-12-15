@@ -8,8 +8,8 @@ Several people change this repo at once. These rules keep PRs small and out of e
 python -m unittest discover -s tests
 ```
 
-That runs every test file in `tests/` and each module's built-in `--selftest` (config.py's and fleet.py's are in
-`tests/config_checks.py` and `tests/fleet_checks.py`). It takes about 3 minutes, needs no GitHub login, keys, XDK or game image, and must pass before
+That runs every test file in `tests/` and each module's built-in `--selftest` (those moved out of
+their module are `tests/<module>_checks.py`). It takes about 3 minutes, needs no GitHub login, keys, XDK or game image, and must pass before
 you open a PR. GitHub runs the same command on every PR.
 
 Tests that swap the fleet's functions for stubs do it on the module that has them (`patch.object(claiming, 'claim_rows',
@@ -67,6 +67,8 @@ The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (
 | `report.py` | The board on the LSC4 map (off unless `report_to_map` is on) |
 | `holders.py` | Who holds each unmatched function: you, a claim, an open PR |
 | `sandbox.py` | Compiles inside a Docker container (the `sandbox` setting) |
+| `server.py` | The portal on 127.0.0.1: its pass, the settings API, the collectors behind `/api/state` |
+| `worker_view.py` | `/api/workers`: every row of each agent's current batch, live (the Agents page, the map board) |
 
-The portal is `portal/` (`server.py` and the pages it serves). The files in the repo's top folder (`fleet.py`,
+The portal's pages are in `portal/`; it serves nothing else. The files in the repo's top folder (`fleet.py`,
 `harness.py` ...) only start the module of the same name, so the commands in the docs keep working.

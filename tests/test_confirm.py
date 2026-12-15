@@ -3,9 +3,8 @@ overnight.confirm_account is mocked: nothing reads this PC's Claude sign-in or w
 import http.server, json, os, sys, threading, unittest, urllib.error, urllib.request
 from unittest.mock import patch
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the repo root (this file is in tests/)
-sys.path[:0] = [HERE, os.path.join(HERE, 'portal')]
-from lsc4fleet import config
-import server
+sys.path.insert(0, HERE)
+from lsc4fleet import config, server
 from lsc4fleet import overnight
 
 PASS = 't' * 40
