@@ -19,7 +19,19 @@ os.environ['NoDefaultCurrentDirectoryInExePath'] = '1'
 # time (find).
 FIND_PATH = os.environ.setdefault('LSC4_FIND_PATH', os.environ.get('PATH', ''))
 WINDIR = os.environ.get('SystemRoot') or 'C:\\Windows'
-SYS_PATH = [WINDIR + '\\System32', WINDIR, WINDIR + '\\System32\\Wbem', WINDIR + '\\System32\\WindowsPowerShell\\v1.0']
+SYS_PATH = ([WINDIR + '\\System32', WINDIR, WINDIR + '\\System32\\Wbem', WINDIR + '\\System32\\WindowsPowerShell\\v1.0']
+            if os.name == 'nt' else ['/usr/bin', '/bin', '/usr/sbin', '/sbin'])   # (macOS/Linux: the system's own, root's only)
+VBIN, EXT = ('Scripts', '.exe') if os.name == 'nt' else ('bin', '')   # a venv's programs folder, and a program's suffix
+if os.name != 'nt':   # macOS starts a process with room for 256 open files: a fleet of hundreds of workers (each with its
+    import resource   # pipes, logs and sockets) runs out at once ("Too many open files"). Raise it as far as we may.
+    _soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    for _n in (65536, 24576, 10240, 4096):
+        if _n > _soft and (_hard == resource.RLIM_INFINITY or _n <= _hard):
+            try:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (_n, _hard))
+                break
+            except (ValueError, OSError):
+                continue
 
 HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/')
 STATE = HERE + '/state'
@@ -305,14 +317,14 @@ def litellm_config(a):
 LITELLM = 'litellm[proxy]==1.112.2'   # pinned: a new LiteLLM release runs here only once this line and the file below name it
 LITELLM_REQ = HERE + '/litellm-requirements.txt'   # it and every package it pulls in (botocore[crt] too), each by hash
 LITELLM_VENV = STATE + '/litellm'
-UV = os.path.dirname(PY) + '/uv.exe'   # uv as requirements.txt pins it, by its hash, in this app's .venv (start.cmd): Astral
+UV = os.path.dirname(PY) + '/uv' + EXT   # uv as requirements.txt pins it, by its hash, in this app's .venv (start.cmd): Astral
 # doesn't sign uv.exe, so the one on your PATH can't be checked as claude, codex and opencode are (SIGNERS)
 
 
 def litellm_exe(install=False):
     """LiteLLM as LITELLM_REQ pins it, in its own venv. With install (Start fleet, one process for all the fleets): made
     again when that file changed, with uv (UV) pip install --require-hashes, so a package that isn't the one pinned stops it."""
-    lx, mark = LITELLM_VENV + '/Scripts/litellm.exe', LITELLM_VENV + '/pinned.sha256'
+    lx, mark = LITELLM_VENV + '/%s/litellm%s' % (VBIN, EXT), LITELLM_VENV + '/pinned.sha256'
     h = hashlib.sha256(open(LITELLM_REQ, 'rb').read()).hexdigest()
     try:
         if os.path.exists(lx) and open(mark, encoding='ascii').read() == h:
@@ -329,7 +341,7 @@ def litellm_exe(install=False):
         raise OSError("uv isn't in this app's .venv: run start.cmd again (it installs uv from requirements.txt)")
     for a in (['venv', '-q', '--no-config', '--python', getattr(sys, '_base_executable', sys.executable), LITELLM_VENV],
               ['pip', 'install', '-q', '--no-config', '--no-build', '--index-url', 'https://pypi.org/simple', '--require-hashes',
-               '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/Scripts/python.exe']):
+               '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/%s/python%s' % (VBIN, EXT)]):
         r = subprocess.run([UV, *a], cwd=HERE, env=env, capture_output=True, text=True, errors='replace', timeout=900, creationflags=NOWIN)
         if r.returncode:
             raise OSError('uv %s: %s' % (a[0], (r.stdout + r.stderr).strip()[-300:]))
@@ -362,6 +374,8 @@ COMPILE_SECS = 120   # one compile's limit: a template that doubles at each step
 def run_tree(argv, secs, **kw):
     """subprocess.run with text output that, past secs, ends argv's whole process tree (cl.exe under match.py too),
     then returns what it printed, with a line saying so; returncode is then not 0."""
+    if os.name != 'nt':
+        kw.setdefault('start_new_session', True)   # (its own process group: stop_tree ends all of it)
     with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace', creationflags=NOWIN, **kw) as p:
         job = job_of(p)
         try:
@@ -394,7 +408,15 @@ def job_of(p):
 
 def stop_tree(p, job=None):
     """End p and all it started: taskkill /T, and its job as well (job_of), so that a taskkill that can't run (changed
-    since you OK'd it, or gone) still leaves nothing of it running; p itself last."""
+    since you OK'd it, or gone) still leaves nothing of it running; p itself last. (macOS/Linux: its process group.)"""
+    if os.name != 'nt':
+        import signal
+        try:
+            os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+        except OSError:
+            pass
+        p.kill()
+        return
     try:
         subprocess.run([exe('taskkill'), '/PID', str(p.pid), '/T', '/F'], capture_output=True, timeout=60, creationflags=NOWIN)
     except (RuntimeError, OSError, subprocess.SubprocessError):
@@ -409,6 +431,9 @@ def stop_tree(p, job=None):
 def launch(argv, cwd, logpath, env=None):
     """Start a process with no window that outlives this one and the terminal or Claude Code session (breaks away from its job)."""
     with open(logpath, 'ab') as f:   # CREATE_NO_WINDOW (children share its hidden console) | NEW_PROCESS_GROUP | BREAKAWAY_FROM_JOB
+        if os.name != 'nt':   # (macOS/Linux: a session of its own, so closing the terminal doesn't end it)
+            return subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+                                    start_new_session=True).pid
         return subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
                                 creationflags=0x08000000 | 0x200 | 0x01000000).pid
 
@@ -440,8 +465,32 @@ def compile_env(s=None):
     INCLUDE the headers only, as the C++ repo's SETUP.md has it (with src/ on it too, an XDK header that asks for one the
     XDK doesn't ship, xbcrash.h for <xboxdbg.h>, would read a src/ file no check saw), and PATH safe_path."""
     s, c = s or load(), pins()['cl']
-    return dict(os.environ, XBOX_CL=c + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'), INCLUDE=c + '/include/xbox',
-                PATH=safe_path(), **dict.fromkeys(('TMP', 'TEMP'), cl_tmp()))
+    e = dict(os.environ, XBOX_CL=c + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'), INCLUDE=c + '/include/xbox',
+             PATH=safe_path(), **dict.fromkeys(('TMP', 'TEMP'), cl_tmp()))
+    if os.name != 'nt':   # macOS/Linux: cl.exe is a Windows program: xbox-cl.sh runs that same copy under Wine
+        w, bottle = wine()
+        e.update(XBOX_CL=HERE + '/xbox-cl.sh', LSC4_CL=c + '/bin/win32/cl.exe', LSC4_WINE=w, LSC4_BOTTLE=bottle)
+    return e
+
+
+CROSSOVER = '/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/'   # CrossOver's Wine (macOS)
+BOTTLE = 'lsc4-xdk'   # CrossOver's bottle that runs the XDK's compiler, made at first use, nothing else in it
+
+
+def wine():
+    """macOS/Linux: (the wine that runs cl.exe, the CrossOver bottle for it or ''): LSC4_WINE if set, else CrossOver's,
+    else a wine found on your PATH. CrossOver's bottle is made the first time (about 15 s)."""
+    w = os.environ.get('LSC4_WINE') or (CROSSOVER + 'wine' if os.path.isfile(CROSSOVER + 'wine') else find('wine'))
+    if not w:
+        raise RuntimeError("cl.exe is a Windows program: on this Mac it runs under Wine. Install CrossOver, or Wine "
+                           "(brew install --cask wine-stable), or set the sandbox (docs/DOCKER.md)")
+    if not w.startswith(CROSSOVER):
+        return w, ''
+    with locked(STATE + '/bottle'):
+        if not os.path.isdir(os.path.expanduser('~/Library/Application Support/CrossOver/Bottles/' + BOTTLE)):
+            subprocess.run([CROSSOVER + 'cxbottle', '--bottle', BOTTLE, '--create', '--template', 'win10_64',
+                            '--description', 'LSC4 fleet: runs the XDK compiler'], capture_output=True, timeout=300)
+    return w, BOTTLE
 
 
 def cl_tmp():
@@ -465,11 +514,13 @@ def cl_tmp():
 PINS = STATE + '/pins.json'   # what you OK'd (or what was first used): each program's path and where it came from, every
 # file's hash, and the XDK the compiler's copy came from
 RUN = STATE + '/run'   # the copies it runs: made at your OK (or first use), where only this app's folder's accounts may write
-EXES = ('git', 'gh', 'powershell', 'taskkill')   # run where they're installed (Program Files, Windows: admins only there)
+EXES = ('git', 'gh', 'powershell', 'taskkill') if os.name == 'nt' else ('git', 'gh')   # run where they're installed (Program Files, Windows: admins only there)
 DOCKER = ('docker',)   # one of EXES while compiles run in the sandbox (exes)
 COPY = ('claude', 'codex', 'opencode')   # run from a copy (copy_in): where these are installed (.local\bin, ...)
 SIGNERS = {'claude': 'Anthropic, PBC', 'codex': 'OpenAI OpCo, LLC', 'opencode': 'Anomaly Innovations, Inc https://anoma.ly/'}   # (each
 # .exe of theirs: whom Windows names as its signer, a signature it checks out; another, or none, isn't run)
+if sys.platform == 'darwin':   # macOS: the Developer ID team each one's binaries are signed by (codesign checks them)
+    SIGNERS = {'claude': 'Anthropic PBC (Q6L2SF6YDW)', 'codex': 'OpenAI OpCo, LLC (2DC432GLL2)', 'opencode': 'Anomaly Innovations, Inc. (5NZ4Q7NXJ4)'}
 SIGNED = {}   # a file's sha256 -> its signer's name ('' for none that checks out): signers
 SETTINGS = {'codex': 'codex settings', 'opencode': 'opencode settings'}   # the record's names for the files in each one's
 SETTING_OF = {v: k for k, v in SETTINGS.items()}   # machine-wide settings folder, as you OK'd them (policy)
@@ -484,13 +535,18 @@ SEEN = {}   # (path, size, times) -> hash, for the settings page only (changed)
 @contextlib.contextmanager
 def locked(path, secs=300):
     """One process at a time through this, by a lock file beside path, waiting up to secs for another to finish."""
-    import msvcrt
+    if os.name == 'nt':
+        import msvcrt
+        lock, unlock = (lambda f: msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)), (lambda f: msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1))
+    else:
+        import fcntl
+        lock, unlock = (lambda f: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)), (lambda f: fcntl.flock(f, fcntl.LOCK_UN))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + '.lock', 'a') as f:
         end = time.time() + secs
         while True:
             try:
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                lock(f)
                 break
             except OSError:
                 if time.time() > end:
@@ -500,7 +556,7 @@ def locked(path, secs=300):
             yield
         finally:
             f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            unlock(f)
 
 
 def sha(p, seen=None):
@@ -575,7 +631,7 @@ def source(n, s=None):
     if not p:
         return '', []
     base = os.path.dirname(p)
-    return base, [os.path.basename(p)] + (sorted(f for f in os.listdir(base) if re.fullmatch(re.escape(n) + r'-[\w.-]+\.exe', f, re.I))
+    return base, [os.path.basename(p)] + (sorted(f for f in os.listdir(base) if re.fullmatch(re.escape(n) + r'-[\w.-]+' + re.escape(EXT), f, re.I))
                                           if n in COPY else [])
 
 
@@ -594,6 +650,21 @@ def signers(fs, known=None):
     taken already). A file that changed while it was checked counts as unsigned."""
     hs = {f: (known or {}).get(f) or sha(f) for f in fs}
     todo = [f for f in fs if hs[f] not in SIGNED]
+    if todo and os.name != 'nt':   # macOS: codesign, a Developer ID chain to Apple's root; '' anywhere it can't check
+        for f in todo:
+            name = ''
+            if sys.platform == 'darwin':
+                try:
+                    ok = subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '-R=anchor apple generic', f],
+                                        capture_output=True, timeout=120).returncode == 0
+                    d = subprocess.run(['/usr/bin/codesign', '-dvv', f], capture_output=True, text=True, timeout=120).stderr
+                    m = re.search(r'^Authority=Developer ID Application: (.+)$', d, re.M)
+                    name = m[1].strip() if ok and m else ''
+                except (OSError, subprocess.SubprocessError):
+                    name = ''
+            if sha(f) == hs[f]:
+                SIGNED[hs[f]] = name
+        todo = []
     if todo:
         try:
             r = subprocess.run([WINDIR + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
@@ -615,8 +686,9 @@ def unsigned(n, base, names, known=None):
     """'' when n isn't one of SIGNERS, or each .exe of names in base is signed by its publisher; else why not."""
     if n not in SIGNERS:
         return ''
-    got = signers([base + '/' + f for f in names if f.lower().endswith('.exe')], known)
-    bad = ['%s: %s' % (os.path.basename(f), 'signed by ' + s if s else 'no signature Windows accepts') for f, s in got.items() if s != SIGNERS[n]]
+    got = signers([base + '/' + f for f in names if os.name != 'nt' or f.lower().endswith('.exe')], known)
+    bad = ['%s: %s' % (os.path.basename(f), 'signed by ' + s if s else 'no signature %s accepts' % ('Windows' if os.name == 'nt' else 'this OS'))
+           for f, s in got.items() if s != SIGNERS[n]]
     return 'not signed by %s (%s)' % (SIGNERS[n], ', '.join(bad)) if bad else ''
 
 
@@ -633,6 +705,8 @@ def copy_in(n, s=None):
     for f in names:
         os.makedirs(os.path.dirname(d + '/' + f), exist_ok=True)
         shutil.copyfile(base + '/' + f, d + '/' + f)
+        if os.name != 'nt':
+            os.chmod(d + '/' + f, os.stat(base + '/' + f).st_mode & 0o755)
     h = set_sha(d, names)
     m = d + '/bin/win32/cl.exe.manifest'
     if n == 'cl' and os.path.isfile(m) and b'requestedExecutionLevel' not in (b := open(m, 'rb').read()) and b'</assembly>' in b:
@@ -678,6 +752,12 @@ def usn(f):
 def copy_open(d):
     """Whether an account besides you may write the copy d, or the files in it (its folder's permissions, and its first
     file's, which inherit them); True when they can't be read."""
+    if os.name != 'nt':   # macOS/Linux: owned by you, and no group or other write bit
+        try:
+            return any((st := os.stat(q)).st_uid != os.getuid() or st.st_mode & 0o022
+                       for q in dict.fromkeys([d, *sorted(files(d))[:1]]))
+        except OSError:
+            return True
     me = my_sid()
     fine = lambda sid: not other(sid, me)
     return any(who_may(q, CHANGE, fine) != [] for q in dict.fromkeys([d, *sorted(files(d))[:1]]))
@@ -795,7 +875,7 @@ def safe_path(p=None):
             p = pins()
         except RuntimeError:
             p = {'exe': {}}
-    return os.pathsep.join(dict.fromkeys([os.path.dirname(e).replace('/', '\\') for e in p['exe'].values() if e] + SYS_PATH))
+    return os.pathsep.join(dict.fromkeys([os.path.dirname(e).replace('/', os.sep) for e in p['exe'].values() if e] + SYS_PATH))
 
 
 os.environ['PATH'] = safe_path()   # (as this loads, before it runs anything)
@@ -915,7 +995,7 @@ def gh_login():
         if ' OK' in str(e):
             print(e)
             return 2
-        print('Install the GitHub CLI first: winget install GitHub.cli  then run this again.')
+        print('Install the GitHub CLI first: %s  then run this again.' % ('winget install GitHub.cli' if os.name == 'nt' else 'brew install gh'))
         return 1
     if subprocess.run([g, 'auth', 'status'], capture_output=True).returncode == 0:
         return 0
@@ -1643,7 +1723,7 @@ def selftest_r11():
                                                       '/bin/win32/cl.exe.manifest', '/include/xbox/xtl.h', '/include/xbox/sub/a.h'))
     assert b'level="asInvoker"' in open(c + '/bin/win32/cl.exe.manifest', 'rb').read() and b'\r\n </trustInfo>\r\n</assembly>' in open(c + '/bin/win32/cl.exe.manifest', 'rb').read()
     ce = compile_env(s)
-    assert (ce['XBOX_CL'], ce['INCLUDE'], ce['PATH']) == (c + '/bin/win32/cl.exe', c + '/include/xbox', safe_path())
+    assert (ce.get('LSC4_CL', ce['XBOX_CL']), ce['INCLUDE'], ce['PATH']) == (c + '/bin/win32/cl.exe', c + '/include/xbox', safe_path())
     ce2 = compile_env(s)   # each run's compiles get a temp folder of their own, in state/cltmp
     assert ce['TMP'] == ce['TEMP'] != ce2['TMP'] and os.path.isdir(ce2['TMP']) and os.path.dirname(ce2['TMP']) == os.path.dirname(RUN) + '/cltmp'
     kpath, called = os.environ['PATH'], []   # match.py and nextbatch.py get the safe PATH whatever this process has; git and gh are checked first
