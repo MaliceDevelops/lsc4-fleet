@@ -1,6 +1,6 @@
 """The title and text of a batch's PR."""
 import collections, difflib, json, os, re
-from lsc4fleet import config, harness
+from lsc4fleet import config, harness, model_calls, seeds
 from lsc4fleet import common, rolling_claims
 
 
@@ -70,7 +70,7 @@ def pr_body(ag, b):
         out += ['', '**Cost** (MODEL-TIERS.md, "Record what each match cost"): %s through the compile harness\'s search loop, every '
                 'row. Budget: %s; a %s-token reply budget. Every compile counts as a run. %d of the %d finished rows missed within '
                 'it. The batch used %.1fM input and %.1fM output tokens.%s'
-                % (ag.model, search.describe_budget(info), '{:,}'.format(info.get('max_tokens', harness.MAX_TOKENS)), len(miss), len(res),
+                % (ag.model, search.describe_budget(info), '{:,}'.format(info.get('max_tokens', model_calls.MAX_TOKENS)), len(miss), len(res),
                    tin / 1e6, tout / 1e6, ' A compiler barrier added without the model settled %s.' % ' '.join('`%s`' % a for a in local)
                    if local else ''), 'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]
     else:
@@ -79,7 +79,7 @@ def pr_body(ag, b):
                 'conversation, plus up to %d more while its score is still rising; up to two fresh '
                 'conversations per row, each from the best earlier source; a %s-token reply budget. %d of the %d finished '
                 'rows missed within it. The batch used %.1fM input and %.1fM output tokens.'
-                % (ag.model, harness.EXTRA, '{:,}'.format(harness.BACKENDS[ag.keys[0]].get('max_tokens', harness.MAX_TOKENS)),
+                % (ag.model, harness.EXTRA, '{:,}'.format(harness.BACKENDS[ag.keys[0]].get('max_tokens', model_calls.MAX_TOKENS)),
                    len(miss), len(res), tin / 1e6, tout / 1e6),
                 'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]   # None: the table, below
     if common.routed(ag):
@@ -124,7 +124,7 @@ def pr_body(ag, b):
                 % (len(miss), b['issue'], ' ([release](%s))' % b['release_urls'][-1] if b.get('release_urls') else '')]
     if b.get('near'):   # (how many, not which: nextbatch.py takes an address in a PR's text as that PR's)
         out += ['', '**Near misses:** the closest %d of the rows released so far are in `%s/`, each with its score and the last ideas that '
-                'failed, so the next try starts from them.' % (b['near'], harness.NEAR_DIR)]
+                'failed, so the next try starts from them.' % (b['near'], seeds.NEAR_DIR)]
     n, tot = b['check']
     out += ['', '**Check:** `match.py --all` on main %s gave %d of %d EXACT, and each new row was compiled again from its '
             'committed source.' % (b['base'][:8], n, tot), '', 'Agent: ' + ag.line]

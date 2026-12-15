@@ -1,5 +1,5 @@
 """Compiles inside a Docker container instead of on this PC (settings: `sandbox`, the image's name; docs/DOCKER.md).
-runner.match() comes here when one is set, after every check of the source has passed (harness.compile_bytes): the sandbox
+runner.match() comes here when one is set, after every check of the source has passed (compile_compare.compile_bytes): the sandbox
 is one more wall, never instead of one. No network, and the clone, the XDK and the game image are read-only.
 
 `sandbox_warm` (how many, 0 = off) keeps that many containers open and gives them one compile after another: about
@@ -25,7 +25,7 @@ XDK = re.compile(r'(?i)(?<![\w.])(?:Z:)?[\\/]+work[\\/]+stage1[\\/]+XDK[\\/]+')
 
 
 def said(text):
-    """A container's output without its folders, as harness.unroot does for a compile on this PC: "82000010.cpp(4) : error"."""
+    """A container's output without its folders, as compile_compare.unroot does for a compile on this PC: "82000010.cpp(4) : error"."""
     return XDK.sub('XDK/', OURS.sub('', text.replace('\r\n', '\n')))
 
 
@@ -341,7 +341,7 @@ def selftest():
         finally:
             runner.run_tree, pinning.exe = kr, ke
         # the harness's checks come first, in the sandbox as on this PC; what passes is compiled here, beside only what it includes
-        from lsc4fleet import harness
+        from lsc4fleet import compile_compare
         went, load, km, kh, kb = [], config.load, g['match'], tools_hold.flags_held, runner.NOBOX[:]
         config.load, tools_hold.flags_held, runner.NOBOX[:] = (lambda: dict(config.DEFAULTS, **s)), (lambda wt: ''), []
         g['match'] = sys.modules[__name__].match = lambda s, wt, args, secs, **k: went.append(sorted(os.listdir(os.path.dirname(args[0])))) or done(
@@ -351,9 +351,9 @@ def selftest():
             open(d + '/src/common.h', 'w').write('int g;')
             open(d + '/src/other.h', 'w').write('int h;')
             for bad in ('#include "C:/keys.json"', '#import <a.h>', '__pragma(include_alias("a", "b"))', 'a ## b'):
-                out = harness.compile_text(d, bad + '\nint x;', '82000000', 'f', '/O2')
-                assert 'not compiled' in out and not went and harness.score(out) == (0, 0, False), bad
-            assert harness.score(harness.compile_text(d, '#include "common.h"\nint x;', '82000000', 'f', '/O2'))[2]
+                out = compile_compare.compile_text(d, bad + '\nint x;', '82000000', 'f', '/O2')
+                assert 'not compiled' in out and not went and compile_compare.score(out) == (0, 0, False), bad
+            assert compile_compare.score(compile_compare.compile_text(d, '#include "common.h"\nint x;', '82000000', 'f', '/O2'))[2]
             assert went == [['82000000.cpp', 'common.h']], went
             assert 'docker' in pinning.exes() and pinning.compiler_changed() == ''   # docker is asked about, the XDK copy isn't used
             runner.NOBOX.append(1)
@@ -374,13 +374,13 @@ def compare(addrs):
     s['sandbox_warm'] = 1
     rows = {l.split(',')[0]: l.split(',') for l in open(config.WT + '/matches.csv', encoding='utf-8').read().splitlines()[1:]}
     lines = lambda r: [l for l in (r.stdout + r.stderr).splitlines() if l.strip()]
-    from lsc4fleet import harness
+    from lsc4fleet import source_rules
     for a in addrs:
         with tempfile.TemporaryDirectory() as d:
             src, (_, sym, flags) = open(config.WT + '/src/%s.cpp' % a, encoding='utf-8').read(), rows[a][:3]
             for what, text in (('as matched', src), ('with an error', src + '\nint x = ;\n')):
                 p, files = '%s/%s.cpp' % (d, a), {}
-                assert not harness.repo_reach(config.WT, text, files=files), a   # and the repo files it includes, checked
+                assert not source_rules.repo_reach(config.WT, text, files=files), a   # and the repo files it includes, checked
                 for n, b in {**files, a + '.cpp': text.encode('utf-8')}.items():
                     os.makedirs(os.path.dirname('%s/%s' % (d, n)), exist_ok=True)
                     open('%s/%s' % (d, n), 'wb').write(b)

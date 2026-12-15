@@ -2,7 +2,7 @@
 that agent used all its tries on and got within n instructions, or at least `close_pct` % of them matched (a big function can be
 close with more left), several per conversation (`group`), for up to `turns`
 replies, while the claim is still held. Made for a strong model on a subscription: it stops while less than `keep` % of the
-5-hour limit or `keep_week` % of the weekly one is left (harness.quota; a connection that can't say is never asked).
+5-hour limit or `keep_week` % of the weekly one is left (cli_agents.quota; a connection that can't say is never asked).
 
 A row that waits here stays in its batch's `running`, so every part of the fleet (the draft PR that names it, the claim, the
 batch's end) sees a row still at work. Its miss waits beside it in the batch's `line`, saved with the rest: a restart loses
@@ -12,7 +12,7 @@ them resting; waiting longer than WAIT; a batch that has nothing else left to wa
 fleet.py starts one run() per helper worker.   Tests: python -m unittest tests.test_helper"""
 import concurrent.futures as cf, json, os, re, sys, time, types
 from lsc4fleet import config
-from lsc4fleet import harness as h
+from lsc4fleet import cli_agents, compile_compare, model_calls, harness as h
 from lsc4fleet import search
 from lsc4fleet import common, holds   # the running fleet's lock, log and state
 
@@ -167,7 +167,7 @@ def too_little(w):
     i, q = h.BACKENDS[w], None
     for go in range(3):
         try:
-            q = h.quota(i)
+            q = cli_agents.quota(i)
             break
         except Exception as e:
             common.log('%s: its quota could not be read (%d): %s' % (w, go + 1, config.scrub(config.paths(str(e)))[:200]))
@@ -215,10 +215,10 @@ class Row:
         if why := h.hf.cannot_match(s.packet):   # (a miss that waited from before the harness knew to skip it)
             raise RuntimeError('%s: not tried: %s' % (s.a, why))
         s.s, flags = search.Search({}), s.r.get('flags') or '/O2'
-        s.s.add(s.r['src'], s.r['sym'], flags, "the earlier model's best", h.compile_text(wt, s.r['src'], s.a, s.r['sym'], flags), counts=False)
+        s.s.add(s.r['src'], s.r['sym'], flags, "the earlier model's best", compile_compare.compile_text(wt, s.r['src'], s.a, s.r['sym'], flags), counts=False)
         if not s.s.best:
             raise RuntimeError('%s: its best source gave no listing' % s.a)
-        if h.score(s.s.best.out)[2]:
+        if compile_compare.score(s.s.best.out)[2]:
             s.exact = s.s.best
         tried = s.r.get('tried') or []
         s.text = '### %s\n%s\n\n%s%s' % (s.a, s.packet, search.shown(s.s.best, 'The best source so far'),
@@ -227,7 +227,7 @@ class Row:
 
     def event(s, what, turn=0, usage=(0, 0), **more):
         b = s.exact or s.s.best
-        h.log_event(s.args, what, s.a, s.n, turn, b.out, (b.rank,), usage, b.flags, **more)
+        model_calls.log_event(s.args, what, s.a, s.n, turn, b.out, (b.rank,), usage, b.flags, **more)
 
     def trial(s, wt, text):
         """Compile one function's section of a reply; what to tell the model about it."""
@@ -237,8 +237,8 @@ class Row:
             if (src.strip(), sym, flags) in s.s.files:
                 notes.append('`%s` is a file you sent before.' % (why or 'the file'))
                 continue
-            t, same = s.s.add(src, sym, flags, why, h.compile_text(wt, src, s.a, sym, flags), base=tried[0][0] if k else None)
-            if h.score(t.out)[2]:
+            t, same = s.s.add(src, sym, flags, why, compile_compare.compile_text(wt, src, s.a, sym, flags), base=tried[0][0] if k else None)
+            if compile_compare.score(t.out)[2]:
                 s.exact = t
                 return ''
             if not top or t.rank > top.rank:
@@ -248,26 +248,26 @@ class Row:
             else:
                 notes.append('Run %d, %s: %s' % (t.n, t.why, 'same listing as run %d' % same if same is not None else s.s.short(t)))
         if top:
-            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, h.feedback(top.out, s.packet)))
+            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, compile_compare.feedback(top.out, s.packet)))
         if top is not s.s.best:
             notes.append('The best so far is still run %d (%s), %s.' % (s.s.best.n, s.s.best.why, s.s.short(s.s.best)))
         return '\n'.join(n for n in notes if n)
 
     def keep(s, w):
-        """Its best source where harness.seed looks, so a later try of the function, by any agent, starts there."""
+        """Its best source where seeds.seed looks, so a later try of the function, by any agent, starts there."""
         b = s.exact or s.s.best
-        if b.rank > h.rank(s.first) or s.exact:
+        if b.rank > compile_compare.rank(s.first) or s.exact:
             with open('%s/%s/harness/%s.cpp' % (h.TOOLS, w, s.a), 'w', encoding='utf-8') as f:
                 f.write(b.src)
 
     def result(s, w, usage):
         """The row's result now: its own match, or the miss with the better of the two sources."""
         i, b, r = h.BACKENDS[w], s.exact or s.s.best, s.r
-        eq, tot, exact = h.score(b.out)
+        eq, tot, exact = compile_compare.score(b.out)
         models = [m for m in (r.get('helped') or '').split(' and ') if m and m != i['model']] + [i['model']]
         spent = [a + c for a, c in zip(r.get('helper_tokens') or [0, 0], usage)]
         out = dict(r, runs=r['runs'] + s.s.runs, helped=' and '.join(models), helper_tokens=spent)
-        if exact or b.rank > h.rank(s.first):
+        if exact or b.rank > compile_compare.rank(s.first):
             out.update(exact=exact, score='%d/%d' % (eq, tot), src=b.src, sym=b.sym, flags=b.flags,
                        diff=[l for l in b.out.splitlines() if l.startswith('**')][:3])
         if exact:
@@ -289,13 +289,13 @@ def sections(reply, open_):
 def ask(w, msgs, usage):
     """One reply; a call that fails is tried once more, unless the subscription's limit is why."""
     try:
-        return h.ask(w, msgs, usage)
+        return model_calls.ask(w, msgs, usage)
     except Exception as e:
         common.log('%s: a call failed: %s' % (w, config.scrub(config.paths(str(e)))[:200]))
         if LIMIT.search(str(e)):
             raise
     time.sleep(30)
-    return h.ask(w, msgs, usage)
+    return model_calls.ask(w, msgs, usage)
 
 
 def talk(w, wt, picked, guide, matched, won):
@@ -321,14 +321,14 @@ def talk(w, wt, picked, guide, matched, won):
             if not open_ or stall >= STALL or time.time() - t0 > TALK:
                 break
             common.helper_note(w, 'reply %d of %d on %s' % (turn, i['turns'], ' '.join(x.a for x in open_)))
-            h.CALLER.addr = open_[0].a   # (log_call: the Agents page's live view)
+            model_calls.CALLER.addr = open_[0].a   # (log_call: the Agents page's live view)
             try:
                 reply = ask(w, msgs, usage)
             except Exception as e:
                 why = str(e) or type(e).__name__
                 break
             finally:
-                h.CALLER.addr = None
+                model_calls.CALLER.addr = None
             got, was = sections(reply, open_), {x.a: (x.s.best.rank, x.s.runs) for x in open_}
             notes = dict(zip([x.a for x in open_], ex.map(
                 lambda x: x.trial(wt, got[x.a]) if x.a in got else 'Your reply had no section for this function.', open_)))
@@ -407,7 +407,7 @@ def step(ag, w):
             until = int(m[1]) / (1000 if len(m[1]) == 13 else 1) + 60
         elif LIMIT.search(why):
             try:
-                until = ((h.quota(h.BACKENDS[w]) or {}).get('resets') or 0) + 60
+                until = ((cli_agents.quota(h.BACKENDS[w]) or {}).get('resets') or 0) + 60
             except Exception:
                 pass
         rest(w, until if until > time.time() else failed(w), 'its calls failed (%s)' % config.scrub(config.paths(why))[:90])

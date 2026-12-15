@@ -9,8 +9,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the repo root
 from lsc4fleet import config   # the real one: the harness's checks (paths, keys, flags) are config's; config.scratch() keeps this PC's own state out
-from lsc4fleet import harness as h
+from lsc4fleet import compile_compare, model_calls, harness as h
 from lsc4fleet import harness_feedback as hf
+from tests import harnessparts
 
 
 def as_text(build, d):
@@ -29,32 +30,32 @@ class Tests(unittest.TestCase):
             rows = list(zip(lines, lines))
             rows[i] = 'bne cr6, '+mine, 'bne cr6, '+game
             out = listing(rows)
-            self.assertEqual(h.aligned(out)[:2], (3, 4))
-            self.assertIn('local branch', h.feedback(out))
-            self.assertLess(h.rank(out), 1)
+            self.assertEqual(compile_compare.aligned(out)[:2], (3, 4))
+            self.assertIn('local branch', compile_compare.feedback(out))
+            self.assertLess(compile_compare.rank(out), 1)
         out = listing([('bl 0', 'bl 0x82999999'), ('b 8', 'b 0x8200000c'),
                        ('li r3, 1', 'li r3, 2'), ('blr', 'blr')], {0, 1})
-        self.assertEqual(h.aligned(out)[:2], (3, 4))
-        self.assertNotIn('local branch', h.feedback(out))
+        self.assertEqual(compile_compare.aligned(out)[:2], (3, 4))
+        self.assertNotIn('local branch', compile_compare.feedback(out))
 
     def test_shifted_block(self):
         out = listing([('bne cr6, 0xc', 'bne cr6, 0x82000008'), ('li r5, 1', 'li r3, 1'),
                        ('li r3, 1', 'blr'), ('blr', '')])
-        self.assertEqual(h.aligned(out)[:2], (3, 4))
-        self.assertNotIn('local branch', h.feedback(out))
+        self.assertEqual(compile_compare.aligned(out)[:2], (3, 4))
+        self.assertNotIn('local branch', compile_compare.feedback(out))
 
     def test_register_feedback(self):
         out = listing([('lwz r11, 4(r3)', 'lwz r10, 4(r3)'), ('slwi r10, r4, 2', 'slwi r11, r4, 2'),
                        ('lwzx r3, r10, r11', 'lwzx r3, r10, r11')] + [('blr', 'blr')]*5)
-        note = h.feedback(out)
+        note = compile_compare.feedback(out)
         for text in ('exchanged temporaries', 'def +0x0', 'use +0x8', 'r10', 'r11'):
             self.assertIn(text, note)
         out = listing([('lwz r11, 4(r3)',)*2, ('slwi r10, r4, 2',)*2,
                        ('lwzx r3, r10, r11', 'lwzx r3, r11, r10'), ('blr',)*2])
-        self.assertIn('reversed inputs', h.feedback(out))
+        self.assertIn('reversed inputs', compile_compare.feedback(out))
         out = listing([('li r5, 32', 'mr r3, r4'), ('mr r3, r4', 'li r5, 32')] + [('blr',)*2]*6)
-        self.assertIn('Moved instruction, yours +0x0 | game +0x4', h.feedback(out))
-        self.assertIn('By position', h.feedback(out))
+        self.assertIn('Moved instruction, yours +0x0 | game +0x4', compile_compare.feedback(out))
+        self.assertIn('By position', compile_compare.feedback(out))
 
     def test_history_fixes(self):
         # a decorated name is a symbol (a vcall thunk ??_9C, a scalar deleting destructor ??_GC): match.py looks it up as given
@@ -63,24 +64,24 @@ class Tests(unittest.TestCase):
             self.assertEqual(h.parse_reply('```cpp\nint x;\n```\n' + line + '\nflags: /O2')[1], sym, line)
         # a VMX128 word match.py prints as .long is told as its instruction, by the batch's pinned decoder
         out = listing([('.long 0x100058c3', 'vor v0, v13, v13'), ('blr', 'blr')])
-        self.assertIn('`.long 0x100058c3`', h.feedback(out))   # no row pin: as it was
-        with patch.dict(h.VMX, {'a' * 40: lambda w: 'lvx128 v0, r0, r11' if w == 0x100058c3 else None}):
-            h.CALLER.pin = 'a' * 40
+        self.assertIn('`.long 0x100058c3`', compile_compare.feedback(out))   # no row pin: as it was
+        with patch.dict(compile_compare.VMX, {'a' * 40: lambda w: 'lvx128 v0, r0, r11' if w == 0x100058c3 else None}):
+            model_calls.CALLER.pin = 'a' * 40
             try:
-                note = h.feedback(out)
+                note = compile_compare.feedback(out)
             finally:
-                h.CALLER.pin = None
+                model_calls.CALLER.pin = None
         self.assertIn('`lvx128 v0, r0, r11`', note); self.assertNotIn('.long', note)
-        with patch.dict(h.VMX, {'b' * 40: None}):   # a decoder that can't be read changes nothing
-            h.CALLER.pin = 'b' * 40
+        with patch.dict(compile_compare.VMX, {'b' * 40: None}):   # a decoder that can't be read changes nothing
+            model_calls.CALLER.pin = 'b' * 40
             try:
-                self.assertIn('.long 0x100058c3', h.feedback(out))
+                self.assertIn('.long 0x100058c3', compile_compare.feedback(out))
             finally:
-                h.CALLER.pin = None
+                model_calls.CALLER.pin = None
         # an instruction in both listings, far apart, is named once as moved
         rows = [('li r3, 1',)*2, ('mr r30, r28', 'lwz r4, 0(r3)'), ('lwz r4, 0(r3)', 'li r5, 2'), ('li r5, 2', 'li r6, 3'),
                 ('li r6, 3', 'mr r30, r28'), ('blr',)*2]
-        note = h.feedback(listing(rows))
+        note = compile_compare.feedback(listing(rows))
         self.assertIn("Moved: `mr r30, r28` is at +0x4 in yours and +0x10 in the game's", note)
         self.assertEqual(hf.moved(['+0x4: extra in yours: `a`', "+0x8: missing from yours (the game has): `a`"], 'Moved instruction, yours +0x4 | game +0x8'), [])
         # the inside of another function: it reads a saved register first, or pops a frame it never pushed
@@ -128,7 +129,7 @@ class Tests(unittest.TestCase):
     def run_row(self, d, row, reply, build, rounds=4, passes=2):
         cfg = types.SimpleNamespace(worker='w', issue='105', wt='', seed=True, rounds=rounds, passes=passes)
         Path(d, 'w/harness').mkdir(parents=True, exist_ok=True)
-        with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a:'game words', ask=reply, compile_text=as_text(build, d)):
+        with harnessparts.patch(TOOLS=d, MAPLE=d, packet=lambda *a:'game words', ask=reply, compile_text=as_text(build, d)):
             return h.work_row(cfg, '', {}, row)
 
     def test_seeds_cache_and_reset(self):
@@ -189,7 +190,7 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             Path(d, 'w/harness').mkdir(parents=True)
             cfg = types.SimpleNamespace(worker='w', issue='105', wt='', seed=True, rounds=4, passes=2)
-            with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a: 'game words\n' + tail, ask=lambda *a: self.fail('model called'),
+            with harnessparts.patch(TOOLS=d, MAPLE=d, packet=lambda *a: 'game words\n' + tail, ask=lambda *a: self.fail('model called'),
                                 compile_text=as_text(lambda *a: listing([('li r3, 1', 'li r3, 2')]), d)):
                 r = h.work_row(cfg, '', {}, ['-', '82000004', 64, ''])
         self.assertEqual((r['exact'], r['runs'], r['replies']), (False, 0, 0))
@@ -220,7 +221,7 @@ class Tests(unittest.TestCase):
                 return listing([('li r3, 0', 'li r3, 1'), ('blr', 'blr')])
             seen = {}
             a = types.SimpleNamespace(wt='', worker='w')
-            with patch.multiple(h, ask=lambda *a:response('82A00004', 'int f();'),
+            with harnessparts.patch(ask=lambda *a:response('82A00004', 'int f();'),
                                 compile_text=as_text(build, d), log_event=lambda *a, **kw:None):
                 best = (-1.0, None, None, None, '')
                 for rnd, want in [(1, 2), (2, 0)]:
@@ -231,19 +232,19 @@ class Tests(unittest.TestCase):
     def test_conditional_hints(self):
         load = [('lwz r3, 0(r11)', 'lfs f9, 0x20(r11)'), ('lfs f9, 0x20(r11)', 'lwz r3, 0(r11)')]
         tape = listing(load + [('blr',)*2]*8)
-        self.assertNotIn('literal', h.feedback(tape))
-        self.assertNotIn('literal', h.feedback(tape, '82000008 loads 82001234 bits 0x3f800000 = 1'))
-        self.assertIn('verified literal', h.feedback(tape, '82000000 loads 82001234 bits 0x3f800000 = 1'))
+        self.assertNotIn('literal', compile_compare.feedback(tape))
+        self.assertNotIn('literal', compile_compare.feedback(tape, '82000008 loads 82001234 bits 0x3f800000 = 1'))
+        self.assertIn('verified literal', compile_compare.feedback(tape, '82000000 loads 82001234 bits 0x3f800000 = 1'))
         arg = listing([('mr r31, r3', 'mr r29, r3')] + [('blr',)*2]*5)
-        self.assertNotIn('shown callee', h.feedback(arg))
-        self.assertIn('shown callee', h.feedback(arg, '--- src/8236BCF0.cpp (matched, /O2, direct callee) ---'))
-        self.assertNotIn('. Try:', h.feedback(arg, repeated=True))
-        self.assertIn('register choice', h.feedback(arg, repeated=True))
+        self.assertNotIn('shown callee', compile_compare.feedback(arg))
+        self.assertIn('shown callee', compile_compare.feedback(arg, '--- src/8236BCF0.cpp (matched, /O2, direct callee) ---'))
+        self.assertNotIn('. Try:', compile_compare.feedback(arg, repeated=True))
+        self.assertIn('register choice', compile_compare.feedback(arg, repeated=True))
 
     def test_exchange_must_be_definition(self):
         arg = listing([('lwz r10, 0(r3)', 'lwz r9, 0(r3)'), ('stw r9, 0(r5)', 'stw r10, 4(r5)')]
                       + [('blr',)*2]*5)
-        self.assertNotIn('exchanged temporaries', h.feedback(arg))
+        self.assertNotIn('exchanged temporaries', compile_compare.feedback(arg))
 
     def test_compact_packet(self):
         a = 'game\nImage reads\nMatched examples:'
@@ -317,7 +318,7 @@ def response(addr, src):
 
 
 def exact_run(text):
-    out = h.Run(text)
+    out = compile_compare.Run(text)
     out.verdict = (1, 1, True)   # match.py said EXACT (its exit code): score() reads only this
     return out
 
@@ -327,7 +328,7 @@ def listing(pairs, relocated=()):
             for i, (u, v) in enumerate(pairs)]
     a, b = (sum(bool(p[k]) for p in pairs) for k in (0, 1))
     eq = sum(l.startswith('  ') for l in rows)
-    out = h.Run('\n'.join(rows+['x: %d/%d equal, mine %d, theirs %d -> NOT EXACT' % (eq, max(a,b), a,b)]))
+    out = compile_compare.Run('\n'.join(rows+['x: %d/%d equal, mine %d, theirs %d -> NOT EXACT' % (eq, max(a,b), a,b)]))
     out.verdict = (eq, max(a, b), False)   # as match.py's run: score() reads only this, never the text
     return out
 

@@ -299,7 +299,7 @@ def rate_event(rate, model):
 
 def claude(model, messages, usage):
     """One serialized real turn. No external fallback, no tools, no persistence."""
-    from lsc4fleet import harness as h
+    from lsc4fleet import cli_agents
     assert model in MODELS
     if not available(model):
         raise Interrupted('Claude unavailable')
@@ -307,10 +307,10 @@ def claude(model, messages, usage):
         if account()[0] != read('consent'):
             deny('auth','Account changed. Confirm usage credits are off',0)
         with tempfile.TemporaryDirectory(prefix='fleet-claude-') as d:
-            cmd, _, _ = h.cli_cmd(dict(connect='claude-cli', api_model=model),d,d)
+            cmd, _, _ = cli_agents.cli_cmd(dict(connect='claude-cli', api_model=model),d,d)
             cmd[cmd.index('json')] = 'stream-json'
             cmd.append('--verbose')
-            raw = subprocess.run(cmd, input=h.transcript(messages), text=True, encoding='utf8', errors='replace',
+            raw = subprocess.run(cmd, input=cli_agents.transcript(messages), text=True, encoding='utf8', errors='replace',
                                  capture_output=True, timeout=540, creationflags=config.NOWIN, cwd=d, env=cli_env())
         result = {}
         for line in raw.stdout.splitlines():
@@ -408,7 +408,7 @@ class Ticket:
             c.execute('UPDATE attempts SET '+field+'='+field+'+1,updated=? WHERE batch=? AND addr=? AND model=?',(time.time(),*self.key))
 
     def ask(self, worker, messages, usage, **options):
-        from lsc4fleet import harness
+        from lsc4fleet import model_calls
         p=policy()
         if p['mode']=='pause' or (self.model=='muse' and not p['muse']):
             raise Interrupted('Paused')
@@ -424,7 +424,7 @@ class Ticket:
             raise Interrupted('Paused')
         request=started_call(worker, self.key[1])
         try:
-            reply=claude(self.model,messages,usage) if self.model in MODELS else harness.ask(
+            reply=claude(self.model,messages,usage) if self.model in MODELS else model_calls.ask(
                 worker,messages,usage,deadline=time.time()+limit-(time.monotonic()-self.started),**options)
         except Interrupted:
             raise
@@ -441,8 +441,8 @@ class Ticket:
         return reply
 
     def checkpoint(self, best, s):
-        from lsc4fleet import harness
-        eq,total,_=harness.score(best[4])
+        from lsc4fleet import compile_compare
+        eq,total,_=compile_compare.score(best[4])
         state=dict(score=f'{eq}/{total}', ledger=s.ledger[-5:], diff=[x[:200] for x in best[4].splitlines() if x.startswith('**')][:6])
         with db(True) as c:
             c.execute('UPDATE attempts SET best=?,updated=? WHERE batch=? AND addr=? AND model=?',(json.dumps(state),time.time(),*self.key))

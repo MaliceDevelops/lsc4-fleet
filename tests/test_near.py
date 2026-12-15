@@ -1,8 +1,8 @@
-"""Shared near misses (near_share.share, harness.near_shared) in a real git repo of its own.   python -I tests/test_near.py"""
+"""Shared near misses (near_share.share, seeds.near_shared) in a real git repo of its own.   python -I tests/test_near.py"""
 import os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import harness
+from lsc4fleet import compile_compare, harness, seeds
 from lsc4fleet import pinning
 from lsc4fleet import commits, common, near_share
 
@@ -30,11 +30,11 @@ class Near(unittest.TestCase):
         t.ag = types.SimpleNamespace(name='muse', keys=['muse'], model='m', line='tester/muse (m)', batches=[])
         t.b = dict(num=3, issue='100', pr=9, branch='work', tip=t.main, results={}, released=[], pushed=[])
         t.ag.batches = [t.b]
-        out = harness.Run('x'); out.verdict = (1, 1, True)
+        out = compile_compare.Run('x'); out.verdict = (1, 1, True)
         env = {k: 't' for k in ('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL')}
         t.on = [patch.object(common, 'WT', t.wt), patch.object(common, 'T', t.d),   # T: state/, where the git index is
                 patch.object(common, 'save', lambda: None), patch.object(common, 'log', lambda *a: None),
-                patch.dict(harness.BACKENDS, {'muse': dict(share_near=True, runs=200)}, clear=True), patch.object(harness, 'compile_text', lambda *a: out),
+                patch.dict(harness.BACKENDS, {'muse': dict(share_near=True, runs=200)}, clear=True), patch.object(compile_compare, 'compile_text', lambda *a: out),
                 patch.dict(os.environ, env)]
         [p.start() for p in t.on]
 
@@ -56,7 +56,7 @@ class Near(unittest.TestCase):
         t.assertEqual(t.g('diff', '--name-status', t.main, t.b['tip']).split(), ['M', 'near-misses/82000020.cpp', 'A', 'near-misses/82000040.cpp'])
         t.assertEqual((t.b['near'], t.g('rev-parse', 'work', at=t.d + '/o.git').strip()), (2, t.b['tip']))
         t.g('update-ref', 'refs/remotes/origin/main', t.b['tip'])   # merged
-        src, sym, flags, tried = harness.near_shared(t.wt, '82000040')
+        src, sym, flags, tried = seeds.near_shared(t.wt, '82000040')
         t.assertEqual((sym, flags, len(tried)), ('Sub_82000040', '/O1', 2))
         t.assertTrue(src.startswith('// 0x82000040: adds\nint Sub_82000040()'), src)
         t.assertFalse([x for x in tried if '\\' in x or 'jane' in x], tried)
@@ -93,11 +93,11 @@ class Near(unittest.TestCase):
 
     def test_seed_reads_it(t):
         seen = []
-        with patch.object(harness, 'compile_text', lambda wt, src, a, sym, f: seen.append((sym, f)) or harness.Run('x')):
-            harness.seed(types.SimpleNamespace(worker='muse', wt=t.wt), '82000020')   # (an old file: its own function name)
-            harness.seed(types.SimpleNamespace(worker='muse', wt=t.wt), '82000099')
+        with patch.object(compile_compare, 'compile_text', lambda wt, src, a, sym, f: seen.append((sym, f)) or compile_compare.Run('x')):
+            seeds.seed(types.SimpleNamespace(worker='muse', wt=t.wt), '82000020')   # (an old file: its own function name)
+            seeds.seed(types.SimpleNamespace(worker='muse', wt=t.wt), '82000099')
         t.assertEqual(seen, [('get_it', '/O2'), ('get_it', '/O1')])
-        t.assertEqual(harness.near_shared(t.wt, '82000099'), ('', '', '', []))
+        t.assertEqual(seeds.near_shared(t.wt, '82000099'), ('', '', '', []))
 
 
 if __name__ == '__main__':

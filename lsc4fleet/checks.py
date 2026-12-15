@@ -1,7 +1,7 @@
 """The full check of main: `match.py --all` in a fresh checkout, which a branch's base must have passed
 before the fleet builds a PR on it."""
 import glob, json, os, re, threading, time
-from lsc4fleet import harness
+from lsc4fleet import source_rules
 from lsc4fleet import pinning, runner, tools_hold
 from lsc4fleet import common, holds
 
@@ -75,11 +75,11 @@ def full_check(sha):
         if why := pinning.compiler_changed():
             HELD_SHAS.add(sha); common.log('full check of main %s not run: %s' % (sha[:8], why)); return
         try:   # each row's file is compiled in place, beside every file in src/ (an XDK header may include one): all checked
-            bad = harness.src_ok(common.WT, [r['address'].upper() + '.cpp' for r in tools_hold.csv_rows(open(common.WT + '/matches.csv', 'rb').read())])
+            bad = source_rules.src_ok(common.WT, [r['address'].upper() + '.cpp' for r in tools_hold.csv_rows(open(common.WT + '/matches.csv', 'rb').read())])
         except (OSError, ValueError) as e:
             bad = 'matches.csv (%s)' % e
         if bad:
-            HELD_SHAS.add(sha); common.log('full check of main %s not run: %s %s' % (sha[:8], bad, harness.REPO_BAD)); return
+            HELD_SHAS.add(sha); common.log('full check of main %s not run: %s %s' % (sha[:8], bad, source_rules.REPO_BAD)); return
         open(common.T + '/fleet-check.last', 'w').close()   # (a check held above isn't one: the next PR tries again)
         common.log('full check of main %s started' % sha[:8])
         for ag in common.AGENTS:

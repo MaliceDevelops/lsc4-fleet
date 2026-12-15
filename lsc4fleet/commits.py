@@ -1,7 +1,7 @@
 """The commits the fleet makes: one per EXACT row, each compiled again from its committed text, main merged
 into a PR's branch, and a branch someone else moved taken over."""
 import collections, concurrent.futures, os, re, threading
-from lsc4fleet import config, harness
+from lsc4fleet import compile_compare, config, row_commit, seeds
 from lsc4fleet import common, holds
 
 
@@ -57,10 +57,10 @@ def build(ag, parent, rows):
     rows, head = sorted(rows, key=lambda r: int(r['addr'], 16)), common.ACTIVITY.get(ag.name)
     line = lambda r: '%s,%s,%s' % (r['addr'], r['sym'], r['flags'])
     ready = []
-    for r in rows:   # as harness.commit: no notes and no path of this PC's, so the text checked below is the one committed
+    for r in rows:   # as row_commit.commit: no notes and no path of this PC's, so the text checked below is the one committed
         if re.search(r'^%s,' % r['addr'], csvt, re.M):
             common.log('%s is already in matches.csv; skipped' % r['addr'])
-        elif (src := harness.commit_text(r['src'], line(r))) is None:
+        elif (src := row_commit.commit_text(r['src'], line(r))) is None:
             common.log('%s: its source names a place on this PC (your home or user name, this app, the XDK or the image); left out' % r['addr'])
         else:
             r['src'] = src
@@ -74,23 +74,23 @@ def build(ag, parent, rows):
 
     def exact_for(r):
         def exact(text):   # each compile alone in a fresh folder, not beside the other rows' files
-            return harness.score(harness.compile_text(common.WT, text, r['addr'], r['sym'], r['flags']))[2]
+            return compile_compare.score(compile_compare.compile_text(common.WT, text, r['addr'], r['sym'], r['flags']))[2]
         return exact
     for i, (r, ok) in enumerate(verify_all(ready, exact_for, step=lambda n: show('checked %d of %d' % (n, len(ready)))), 1):
         a = r['addr']
         show('commit %d of %d' % (i, len(ready)))
         if config.scrub(r['src']) != r['src']:
             common.log('%s: its source holds something shaped like a key; left out' % a); continue
-        if harness.commit_text(r['src'], line(r)) != r['src']:   # (a volatile dropped inside a string can make one)
+        if row_commit.commit_text(r['src'], line(r)) != r['src']:   # (a volatile dropped inside a string can make one)
             common.log('%s: without its volatile it names a place on this PC; left out' % a); continue
         if not ok:
             common.log('%s does not verify from its own text; left out' % a); continue
         lines = csvt.splitlines()
         lines.insert(next((j for j in range(1, len(lines)) if int(lines[j][:8], 16) > int(a, 16)), len(lines)), line(r))
-        csvt, readme = '\n'.join(lines) + '\n', harness.readme_insert(readme, a, r['src'], r['flags'])
+        csvt, readme = '\n'.join(lines) + '\n', row_commit.readme_insert(readme, a, r['src'], r['flags'])
         common.git('read-tree', tip, env=env)
-        if common.git('ls-tree', '--name-only', tip, '%s/%s.cpp' % (harness.NEAR_DIR, a)).strip():   # matched: the near miss goes (its README)
-            common.git('update-index', '--force-remove', '%s/%s.cpp' % (harness.NEAR_DIR, a), env=env)
+        if common.git('ls-tree', '--name-only', tip, '%s/%s.cpp' % (seeds.NEAR_DIR, a)).strip():   # matched: the near miss goes (its README)
+            common.git('update-index', '--force-remove', '%s/%s.cpp' % (seeds.NEAR_DIR, a), env=env)
         for p, text in (('matches.csv', csvt), ('README.md', readme), ('src/%s.cpp' % a, r['src'])):
             blob = common.git('hash-object', '-w', '--stdin', inp=text.encode('utf-8')).strip()
             common.git('update-index', '--add', '--cacheinfo', '100644,%s,%s' % (blob, p), env=env)
@@ -127,7 +127,7 @@ def merge_main(ag, b):
     resolved: the lists keep both sides' rows; a near miss that either side deleted (it matched) goes, and one that both
     changed stays as main has it. Any other conflict raises: a person decides. Nothing is checked out, no source changes."""
     holds.fetch_main()
-    main, tip, near = common.git('rev-parse', 'origin/main').strip(), b['tip'], harness.NEAR_DIR + '/'
+    main, tip, near = common.git('rev-parse', 'origin/main').strip(), b['tip'], seeds.NEAR_DIR + '/'
     tree, *clash = common.git('-c', 'merge.renames=false', 'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', main, tip, ok=(0, 1)).rstrip('\0').split('\0')
     if not clash:
         return False

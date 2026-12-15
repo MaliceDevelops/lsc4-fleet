@@ -476,9 +476,9 @@ def smoke(s):
     a = next((a for a, r in rows.items() if not tools_hold.never(r) and tools_hold.FLAGS.fullmatch(r['flags'])), None)
     if not a:
         return False, 'matches.csv has no row with /O1, /O2 or /O2 /GR to test with'
-    from lsc4fleet import harness   # (the checks a model's source and the repo files it includes get: cl reads src/ in place)
-    if bad := harness.src_ok(WT, [r + '.cpp' for r in rows]):
-        return False, '%s %s: not compiled' % (bad, harness.REPO_BAD)
+    from lsc4fleet import source_rules   # (the checks a model's source and the repo files it includes get: cl reads src/ in place)
+    if bad := source_rules.src_ok(WT, [r + '.cpp' for r in rows]):
+        return False, '%s %s: not compiled' % (bad, source_rules.REPO_BAD)
     if why := pinning.compiler_changed(s):
         return False, why
     try:

@@ -254,7 +254,7 @@ def run_job(name, fn):
 
 def test_agent(name, say):
     """One tiny request to the agent's first worker, through the same code the fleet uses."""
-    from lsc4fleet import harness
+    from lsc4fleet import harness, model_calls
     harness.BACKENDS.clear()
     harness.BACKENDS.update(config.workers())
     w = next((w for w, i in harness.BACKENDS.items() if i['agent'] == name), None)
@@ -273,7 +273,7 @@ def test_agent(name, say):
             raise RuntimeError('the proxy did not answer; read state/%s/proxy.log' % w)
     say('asking %s (%s) for one word' % (w, i['model']))
     t0, usage = time.time(), [0, 0]
-    reply = harness.ask(w, [{'role': 'user', 'content': 'Reply with the single word: ok'}], usage)
+    reply = model_calls.ask(w, [{'role': 'user', 'content': 'Reply with the single word: ok'}], usage)
     say('answered in %.1f s: %r (%d tokens in, %d out)' % (time.time() - t0, reply.strip()[:80], *usage))
     return True
 

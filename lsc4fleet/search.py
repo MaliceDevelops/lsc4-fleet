@@ -16,7 +16,7 @@ same files and events, and an EXACT is still match.py's verdict alone.
 
 Tests: python -I tests/test_search.py"""
 import collections, itertools, json, os, re, sys, time
-from lsc4fleet import harness as h
+from lsc4fleet import compile_compare, model_calls, seeds, source_rules, harness as h
 from lsc4fleet import harness_feedback as hf
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from h.O1_FROM on, where each is also built /O1
@@ -87,16 +87,16 @@ def hopeless(s, early, secs, before=0):
 
 def near(out):
     """The shares of a compile's instructions that are equal: lined up, and by position."""
-    (a, at, _), (eq, tot, _) = h.aligned(out), h.score(out)
+    (a, at, _), (eq, tot, _) = compile_compare.aligned(out), compile_compare.score(out)
     return a / at if at else 0, eq / tot if tot else 0
 
 
 def refused(src):
     """Why src is never compiled, in words for the model, or ''. harness.py's own rules: every source here passes them."""
-    if h.banned(src):
+    if source_rules.banned(src):
         return ('Inline asm, naked functions, __emit, __gregister_get/set, #pragma optimize, __pragma, _Pragma, ##, \\u or \\U escapes, '
                 'trigraphs and %: are not allowed.')
-    if not h.includes_ok(src):
+    if not source_rules.includes_ok(src):
         return ('Only plain #include <name.h>, "common.h", "<ADDRESS>.cpp" or "structs/<folder>/<name>.h" lines are allowed, no other '
                 'path, no #import, and each # line starts with # and its directive at the very start of the line.')
     return ''
@@ -131,7 +131,7 @@ Trial = collections.namedtuple('Trial', 'n rank src sym flags why out base')   #
 
 def gap(out):
     """How many instructions a compile is from the game's, lined up."""
-    a, at, _ = h.aligned(out)
+    a, at, _ = compile_compare.aligned(out)
     return at - a
 
 
@@ -147,8 +147,8 @@ class Search:
         """Record one compile; returns (trial, the run that gave the same listing before)."""
         s.files[src.strip(), sym, flags] = out
         s.runs += counts
-        t = Trial(s.runs, h.rank(out), src, sym, flags, why or 'no reason given', out, base)
-        key = hf.fingerprint([l for l in out.splitlines() if h.ROW.match(l)])
+        t = Trial(s.runs, compile_compare.rank(out), src, sym, flags, why or 'no reason given', out, base)
+        key = hf.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
         s.flat += 1
         if not key:
             s.ledger.append('%d. %s: no listing (%s)' % (t.n, t.why, next(
@@ -168,17 +168,17 @@ class Search:
 
     @staticmethod
     def short(t):
-        a, at, _ = h.aligned(t.out)
-        return 'EXACT' if h.score(t.out)[2] else '%d of %d lined up' % (a, at)
+        a, at, _ = compile_compare.aligned(t.out)
+        return 'EXACT' if compile_compare.score(t.out)[2] else '%d of %d lined up' % (a, at)
 
     def summary(s, fresh=False):
         out = ['Your experiments on this function so far:'] + s.ledger[-24:]
         if s.best and not fresh:
             t = s.local or s.best
             out.append(shown(t, 'The best of this attempt' if t is not s.best else 'The best so far'))
-            other = next((x for x in s.near if x is not t and h.aligned(x.out)[2] != h.aligned(t.out)[2]), None)
+            other = next((x for x in s.near if x is not t and compile_compare.aligned(x.out)[2] != compile_compare.aligned(t.out)[2]), None)
             if other:
-                out.append('A different near miss, run %d (%s): %s' % (other.n, other.why, '; '.join(h.aligned(other.out)[2][:6])))
+                out.append('A different near miss, run %d (%s): %s' % (other.n, other.why, '; '.join(compile_compare.aligned(other.out)[2][:6])))
         if fresh:
             out.append('None of these worked. Start again from the game\'s listing with a different structure: other types, '
                        'an inline helper, another signature or control flow.')
@@ -187,7 +187,7 @@ class Search:
 
 def shown(t, title):
     return '%s is run %d (%s):\n```cpp\n%s\n```\nsymbol: %s\nflags: %s\n%s' % (
-        title, t.n, t.why, t.src.strip(), t.sym, t.flags, h.feedback(t.out))
+        title, t.n, t.why, t.src.strip(), t.sym, t.flags, compile_compare.feedback(t.out))
 
 
 class Talk:
@@ -226,7 +226,7 @@ SECTIONS = (('stack frame', lambda d: '(r1)' in d), ('branches', lambda d: re.se
 
 def tips(guide, out, told, limit=900):
     """The guide's lines closest to what still differs, each given once: it is long, and the model gets it only at the start."""
-    diff = h.aligned(out)[2]
+    diff = compile_compare.aligned(out)[2]
     ops = {w.rstrip('.') for l in diff for w in re.findall(r'`([a-z][\w.]*)', l)}
     wanted = {name for name, test in SECTIONS if any(test(l) for l in diff)}
     section, ranked = '', []
@@ -280,7 +280,7 @@ def barriers(src, out):
 def local_tries(args, addr, s, limit):
     """Barriers in the row's closest sources, until one is EXACT: the trial, or None. A barrier often settles the last
     swapped load or store, and costs a compile, not a reply."""
-    near = [t for t in ([s.best] if s.best and s.best not in s.near else []) + s.near if h.score(t.out)[1] and 0 < gap(t.out) <= GAP]
+    near = [t for t in ([s.best] if s.best and s.best not in s.near else []) + s.near if compile_compare.score(t.out)[1] and 0 < gap(t.out) <= GAP]
     tries = [((b, why), t) for t in near[:3] for b, why in barriers(t.src, t.out)]
     done = 0
     for (src, why), t in tries:
@@ -289,8 +289,8 @@ def local_tries(args, addr, s, limit):
         if (src.strip(), t.sym, t.flags) in s.files:
             continue
         done += 1
-        new, _ = s.add(src, t.sym, t.flags, 'run %d with %s' % (t.n, why), h.compile_text(args.wt, src, addr, t.sym, t.flags), base=t.src)
-        if h.score(new.out)[2]:
+        new, _ = s.add(src, t.sym, t.flags, 'run %d with %s' % (t.n, why), compile_compare.compile_text(args.wt, src, addr, t.sym, t.flags), base=t.src)
+        if compile_compare.score(new.out)[2]:
             return done, new
     return done, None
 
@@ -314,12 +314,12 @@ def work_row(args, guide, matched, row):
             return r
     os.makedirs(d, exist_ok=True)
     usage, t0, files = [0, 0], time.time(), {}
-    best = h.seed(args, addr, {'src': files}) if args.seed else (-1.0, None, None, None, '')
+    best = seeds.seed(args, addr, {'src': files}) if args.seed else (-1.0, None, None, None, '')
     s = Search(files)
     if best[1]:
         s.add(best[1], best[2], best[3], 'your best source from before', best[4], counts=False)
     start, probes, told = best[0], len(files), set()
-    h.log_event(args, 'start', addr, n, best=best, out=best[4])
+    model_calls.log_event(args, 'start', addr, n, best=best, out=best[4])
     limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
     # a big `runs` buys more fresh starts, not longer stuck ones, and more of them before the row counts as done
     stale = max(STALE, limit // 15)
@@ -331,12 +331,12 @@ def work_row(args, guide, matched, row):
         stale, stall = 6 if ticket.model == 'muse' else 2, max(5, min(limit, 30) // 3)
     replies = quiet = blank = 0
     hardest = -4   # the last reply that was asked for at the highest effort
-    exact, talk, skipped = h.score(best[4])[2], None, ''
+    exact, talk, skipped = compile_compare.score(best[4])[2], None, ''
     if not exact:
         packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(args.wt, n, addr, size, hint, matched, getattr(args, 'row_pin', None)))
         skipped = hf.cannot_match(packet)   # (no model call: nothing it writes can match)
         talk = Talk(h.RULES + guide + FORMAT, packet)
-        if tried := h.near_shared(args.wt, addr)[3] if args.seed else []:   # (a shared near miss says what failed)
+        if tried := seeds.near_shared(args.wt, addr)[3] if args.seed else []:   # (a shared near miss says what failed)
             talk.packet += '\n\nSomeone tried this function before. Their last ideas, none EXACT:\n' + '\n'.join('- ' + x for x in tried)
             talk.head = talk.packet
         if ticket:
@@ -357,7 +357,7 @@ def work_row(args, guide, matched, row):
         few = 1 if blank or not s.best else min(per, left)   # the first real comparison comes before any variant
         before, effort = usage[0], {}
         if info.get('effort'):   # think hardest about a near miss, at most every fourth reply; least after a reply without a file
-            close = s.best and h.score(s.best.out)[1] and gap(s.best.out) <= 3
+            close = s.best and compile_compare.score(s.best.out)[1] and gap(s.best.out) <= 3
             effort = dict(effort='low' if blank else 'max' if close and replies - hardest >= 4 else info['effort'])
             hardest = replies if effort['effort'] == 'max' else hardest
         messages = talk.messages('\n\n%d compiles left. %s' % (left, (
@@ -370,7 +370,7 @@ def work_row(args, guide, matched, row):
                 ticket.interrupted = str(exc)
                 break
         else:
-            reply = h.ask(args.worker, messages, usage, **effort)
+            reply = model_calls.ask(args.worker, messages, usage, **effort)
         replies += 1
         tried, sym, flags, notes = candidates(reply, few)
         new, fresh, top = 0, 0, None
@@ -384,9 +384,9 @@ def work_row(args, guide, matched, row):
                     break
                 if ticket:
                     ticket.debit('build')
-                t, same = s.add(src, sym, option, why, h.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
+                t, same = s.add(src, sym, option, why, compile_compare.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
                 new += 1
-                fresh += same is None and bool(h.score(t.out)[1])
+                fresh += same is None and bool(compile_compare.score(t.out)[1])
                 if s.best is t and t.rank > best[0]:
                     best = (t.rank, src, sym, option, t.out)
                     write('%s/%s.cpp' % (d, addr), src)
@@ -396,7 +396,7 @@ def work_row(args, guide, matched, row):
                     top = t
                 else:
                     notes.append('Run %d, %s %s: %s' % (t.n, option, t.why, 'same listing as run %d' % same if same is not None else brief(t)))
-                exact = h.score(t.out)[2]
+                exact = compile_compare.score(t.out)[2]
                 if exact:
                     break
             if exact:
@@ -406,9 +406,9 @@ def work_row(args, guide, matched, row):
         if not reply.strip():
             notes = ['Your reply was empty: you ran out of tokens while thinking. Pick one small change and send the file.']
         elif top:
-            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, h.feedback(top.out, packet)))
-        key = hf.fingerprint([l for l in top.out.splitlines() if h.ROW.match(l)]) if top else ''
-        h.log_event(args, 'compile' if new else 'repeat' if tried else 'empty' if not reply.strip() else 'banned' if h.parse_reply(reply)[0] and sym else 'format',
+            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, compile_compare.feedback(top.out, packet)))
+        key = hf.fingerprint([l for l in top.out.splitlines() if compile_compare.ROW.match(l)]) if top else ''
+        model_calls.log_event(args, 'compile' if new else 'repeat' if tried else 'empty' if not reply.strip() else 'banned' if h.parse_reply(reply)[0] and sym else 'format',
                     addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
                     pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search')
         if exact:
@@ -442,7 +442,7 @@ def work_row(args, guide, matched, row):
     if talk:
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(talk.log, f, indent=1)
-    eq, tot, exact = h.score(best[4])
+    eq, tot, exact = compile_compare.score(best[4])
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used, sym=best[2], flags=best[3],
              src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
              seed_probes=probes, restarts=s.restarts, local_runs=tries, local=bool(exact and s.runs > by_model),
@@ -454,7 +454,7 @@ def work_row(args, guide, matched, row):
     if ticket:
         ticket.checkpoint(best, s)
         r.update(rank=best[0], history=s.ledger[-6:], aligned_gap=gap(best[4]) if tot else None)
-    h.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
+    model_calls.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
                 **{k: r[k] for k in ('runs', 'replies', 'loop', 'seed_probes', 'restarts', 'local_runs', 'local', 'listings')})
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
@@ -464,5 +464,5 @@ def work_row(args, guide, matched, row):
 
 def brief(t):
     """A variant that was not the reply's best: its score and first differences."""
-    a, at, diff = h.aligned(t.out)
-    return h.feedback(t.out)[:400] if not at else '%d of %d instructions line up; %s' % (a, at, '; '.join(diff[:5]) or 'see the marked words')
+    a, at, diff = compile_compare.aligned(t.out)
+    return compile_compare.feedback(t.out)[:400] if not at else '%d of %d instructions line up; %s' % (a, at, '; '.join(diff[:5]) or 'see the marked words')

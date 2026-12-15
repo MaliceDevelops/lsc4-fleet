@@ -20,7 +20,7 @@ CODEX_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('\\'
 OPENCODE_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('\\', '/') + '/opencode'   # OpenCode's
 # managedConfigDir: its opencode.json there goes over every other config of OpenCode's, and any account may make the folder
 AGY_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('\\', '/') + '/Antigravity'   # the Antigravity CLI's
-# admin_settings.json: over the settings the fleet gives it (harness.cli_cmd), and any account may make the folder
+# admin_settings.json: over the settings the fleet gives it (cli_agents.cli_cmd), and any account may make the folder
 CLAUDE_POLICY = (os.environ.get('ProgramFiles') or 'C:\\Program Files').replace('\\', '/') + '/ClaudeCode/managed-settings.json'
 ACL_OK = config.STATE + '/acl_ok.json'   # you OK'd running the fleet from a folder others can change (once)
 

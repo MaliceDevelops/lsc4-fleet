@@ -54,7 +54,12 @@ The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (
 | `near_share.py` | Near misses shared in a PR's `near-misses/` |
 | `holds.py` | When the fleet waits for an OK (tools/ or the compiler changed on main) |
 | `night_routes.py` | Muse's overnight mode on the fleet's side |
-| `harness.py`, `harness_feedback.py` | Matching one row: the model writes C++, `tools/match.py` compiles it, the verdict goes back |
+| `harness.py` | Matching one row: the model writes C++, `tools/match.py` compiles it, the verdict goes back |
+| `model_calls.py`, `cli_agents.py` | Asking the model: over HTTP, or through the Codex, OpenCode and Antigravity CLIs |
+| `source_rules.py` | What a reply's C++ may hold before it is compiled or committed |
+| `compile_compare.py`, `harness_feedback.py` | A compile's verdict, what lines up with the game, and the feedback the model gets |
+| `seeds.py` | Starting a row from earlier work: a kept best source or a shared near miss |
+| `row_commit.py` | An exact row into the worktree, in one commit |
 | `search.py` | The other way to match a row (an agent's `loop: search`): several compiles out of each reply |
 | `helper.py` | Close-miss helpers: a strong model takes the rows another agent came close on |
 | `config.py`, `provider.py` | Settings, keys, workers, GitHub sign-in and the fleet's clones, the setup check; what some model providers need beyond one plain request |

@@ -237,7 +237,9 @@ lsc4-fleet/
     pr_text.py releases.py near_share.py holds.py night_routes.py                                  from fleet.py
     config.py                     settings, keys, workers, gh sign-in and clones, setup check   split: done
     pinning.py acls.py tools_hold.py runner.py litellm_proxies.py                                   from config.py
-    harness.py, report.py         then: one row's prompt/compile/feedback; the map board's pairing, payload, commands
+    harness.py                    one row's conversation, its prompt, the command line            split: done
+    source_rules.py model_calls.py cli_agents.py compile_compare.py seeds.py row_commit.py          from harness.py
+    report.py                     next: the map board's pairing, payload, commands
     search.py helper.py provider.py overnight.py holders.py sandbox.py harness_feedback.py   already one job each
     server.py                     the portal's code, out of the folder it serves: pass, routes, main  split: done
     page_state.py sessions.py batch_views.py standing.py pr_alerts.py usage_limits.py settings_api.py   from server.py
@@ -288,7 +290,8 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
   to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Then the
   portal's code moved out of `portal/` (which served it) into `lsc4fleet/server.py` and `worker_view.py`, their checks
   into `tests/`. Then `server.py` split into 8 files of 40 to 316
-  lines. `harness.py`'s and `report.py`'s checks moved to `tests/`; next, split those two. The open PRs that change these files get ported onto the new layout when they land.
+  lines. `harness.py`'s and `report.py`'s checks moved to `tests/`, then `harness.py` split
+  into 7 files of 82 to 405 lines. Next: `report.py`. The open PRs that change these files get ported onto the new layout when they land.
 
 The live Muse fleet keeps running `main` as it is until its free period ends (12-16, 01:59 local) or a quiet gap,
 and is restarted onto new code only after its tests pass.

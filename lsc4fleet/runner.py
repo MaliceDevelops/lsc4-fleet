@@ -85,7 +85,7 @@ def boxed(s=None):
 
 def match(wt, args, secs, cwd=config.HERE, s=None):
     """wt's tools/match.py with args, ended past secs: on this PC, or inside the sandbox (sandbox.py). Whoever calls it has
-    checked the sources it compiles and the flags it reads (harness.compile_bytes, smoke, checks.full_check)."""
+    checked the sources it compiles and the flags it reads (compile_compare.compile_bytes, smoke, checks.full_check)."""
     s = s or config.load()
     if boxed(s):
         from lsc4fleet import sandbox

@@ -1,6 +1,6 @@
 """Near misses shared in a batch's PR (near-misses/), so the next agent starts from the closest source."""
 import os, re
-from lsc4fleet import harness
+from lsc4fleet import harness, seeds
 from lsc4fleet import claiming, commits, common
 
 
@@ -21,13 +21,13 @@ def near_misses(ag, tip):
             elif (off > 0 and 100 * int(eq) >= pct * int(tot) and (r.get('early') or (r.get('runs') or 0) >= full) and r.get('src') and a in b['released']
                   and not r.get('shared') and (a not in best or off < best[a][0])):
                 best[a] = off, r
-    here = lambda rev: set(re.findall(r'([0-9A-F]{8})\.cpp', common.git('ls-tree', '--name-only', rev, harness.NEAR_DIR + '/')))
+    here = lambda rev: set(re.findall(r'([0-9A-F]{8})\.cpp', common.git('ls-tree', '--name-only', rev, seeds.NEAR_DIR + '/')))
     main, mine, out = here('origin/main'), here(tip), []
     for a, (off, r) in best.items():
         if a in done or a in main and a not in mine:   # (added on main meanwhile: the two would conflict)
             continue
         if a in main:
-            m = re.match(r'// near miss: (\d+)/(\d+) ', common.git('show', 'origin/main:%s/%s.cpp' % (harness.NEAR_DIR, a)))
+            m = re.match(r'// near miss: (\d+)/(\d+) ', common.git('show', 'origin/main:%s/%s.cpp' % (seeds.NEAR_DIR, a)))
             if not m or int(m[2]) - int(m[1]) <= off:
                 continue
         out.append((off, r))
@@ -44,18 +44,18 @@ def share(ag, b):
     common.git('read-tree', b['tip'], env=env)
     kept = []
     for _, r in near_misses(ag, b['tip']):
-        text = harness.near_text(r, '%s batch %d, %d compiles' % (ag.model, b['num'], r['runs']))
+        text = seeds.near_text(r, '%s batch %d, %d compiles' % (ag.model, b['num'], r['runs']))
         if text is None:
             continue
         blob = common.git('hash-object', '-w', '--stdin', inp=text.encode('utf-8')).strip()
-        common.git('update-index', '--add', '--cacheinfo', '100644,%s,%s/%s.cpp' % (blob, harness.NEAR_DIR, r['addr']), env=env)
+        common.git('update-index', '--add', '--cacheinfo', '100644,%s,%s/%s.cpp' % (blob, seeds.NEAR_DIR, r['addr']), env=env)
         kept.append(r)
         if len(kept) == NEAR_FILES:
             break
     if not kept:
         return
     tip = common.git('commit-tree', common.git('write-tree', env=env).strip(), '-p', b['tip'], '-m',
-              '%s: keep %d near misses (%s/)\n\nAgent: %s' % (b['issue'], len(kept), harness.NEAR_DIR, ag.line)).strip()
+              '%s: keep %d near misses (%s/)\n\nAgent: %s' % (b['issue'], len(kept), seeds.NEAR_DIR, ag.line)).strip()
     common.git(*common.CRED, 'push', '-q', common.remote(), '%s:refs/heads/%s' % (tip, b['branch']))
     with common.LOCK:
         b['tip'], b['near'] = tip, len(kept)

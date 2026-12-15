@@ -8,7 +8,8 @@ from lsc4fleet import config   # the real one: the checks of a source are the ha
 real_workers = config.workers
 STUBS = dict(workers=lambda s=None: {}, keys=lambda: {'mikus_1': 'a-saved-key'})   # no settings or keys of this PC
 with patch.multiple(config, **STUBS):   # harness reads config.workers() as it is imported
-    from lsc4fleet import harness as h
+    from lsc4fleet import compile_compare, model_calls, harness as h
+    from tests import harnessparts
     from lsc4fleet import provider
     from lsc4fleet import search
 
@@ -30,8 +31,8 @@ def listing(mine, game, verdict='NOT EXACT'):
 
 def compiled(text, addr='82000004'):
     """A stub compile's output with the verdict harness.py reads from a real one: match.py's exit code and last line."""
-    out = h.Run(text.replace('ADDR', addr))
-    out.verdict = h.verdict(addr, 0 if text.endswith('-> EXACT') and 'NOT EXACT' not in text.splitlines()[-1] else 1, out)
+    out = compile_compare.Run(text.replace('ADDR', addr))
+    out.verdict = compile_compare.verdict(addr, 0 if text.endswith('-> EXACT') and 'NOT EXACT' not in text.splitlines()[-1] else 1, out)
     return out
 
 
@@ -74,7 +75,7 @@ class Tests(unittest.TestCase):
                 k = next(n)
                 return answers(k) if callable(answers) else answers[min(k, len(answers) - 1)]
             args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=rounds, passes=2, used=used)
-            with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a: packet, ask=ask,
+            with harnessparts.patch(TOOLS=d, MAPLE=d, packet=lambda *a: packet, ask=ask,
                                 compile_text=lambda wt, src, addr, sym, flags: compiled(compiler(wt, src, addr, sym, flags), addr), BACKENDS={'w': dict(info, loop='search')}):
                 r = h.work(args, '## Register choice\n- **Wrong li** -> write the li constant (82000000)\n', {}, row)
                 self.assertEqual(Path(d, 'w/harness/%s.exact.json' % row[1]).exists(), r['exact'])
@@ -312,21 +313,21 @@ void f(int* p) {
         def urlopen(req, timeout):
             calls.append(now[0])
             if len(calls) == 1:
-                raise h.urllib.error.HTTPError('u', 429, 'slow down', {'Retry-After': '30'}, io.BytesIO(b'{}'))
+                raise model_calls.urllib.error.HTTPError('u', 429, 'slow down', {'Retry-After': '30'}, io.BytesIO(b'{}'))
             return contextlib.nullcontext()
         ok = types.SimpleNamespace(headers={}, read=lambda: b'{"choices": [{"message": {"content": "hi"}}]}')
 
         def answer(req, timeout):
             urlopen(req, timeout)
             return ok
-        fake = types.SimpleNamespace(time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s), strftime=h.time.strftime)
+        fake = types.SimpleNamespace(time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s), strftime=model_calls.time.strftime)
         w = dict(connect='direct', api_model='m', key='k', url='http://127.0.0.1/x', max_tokens=5)
-        with patch.object(h, 'time', fake), patch.object(h.urllib.request, 'urlopen', answer), \
-                patch.dict(h.BACKENDS, {'a': w, 'b': w}), patch.dict(h.REST, clear=True):
-            self.assertEqual(h.ask('a', [], [0, 0]), 'hi')
+        with patch.object(model_calls, 'time', fake), patch.object(model_calls.urllib.request, 'urlopen', answer), \
+                patch.dict(h.BACKENDS, {'a': w, 'b': w}), patch.dict(model_calls.REST, clear=True):
+            self.assertEqual(model_calls.ask('a', [], [0, 0]), 'hi')
             self.assertGreaterEqual(calls[1] - calls[0], 30)
-            self.assertGreaterEqual(h.REST['a'], 1030)
-            self.assertNotIn('b', h.REST)   # the other key goes on
+            self.assertGreaterEqual(model_calls.REST['a'], 1030)
+            self.assertNotIn('b', model_calls.REST)   # the other key goes on
 
 
     def test_effort(self):
@@ -383,9 +384,9 @@ void f(int* p) {
         try:
             with tempfile.TemporaryDirectory() as d, patch.dict(h.BACKENDS, mikus=b), patch.dict(provider.METERS, clear=True), \
                     patch.multiple(provider.config, STATE=d, write=write), patch.object(h, 'TOOLS', d), \
-                    patch.object(h.CALLER, 'addr', '82000000', create=True):
+                    patch.object(model_calls.CALLER, 'addr', '82000000', create=True):
                 Path(d, 'mikus/harness').mkdir(parents=True)
-                self.assertEqual(h.ask('mikus', [{'role': 'user', 'content': 'x'}], usage, effort='max'), 'ok')
+                self.assertEqual(model_calls.ask('mikus', [{'role': 'user', 'content': 'x'}], usage, effort='max'), 'ok')
                 calls = [json.loads(l) for l in Path(d, 'mikus/harness/calls.jsonl').read_text().splitlines()]
         finally:
             srv.shutdown()
@@ -563,13 +564,13 @@ class Pacing(unittest.TestCase):
         self.assertEqual(self.pace().limit, 10)
 
     def test_ask_and_slots(self):
-        """harness.ask() tells the Pace what came back, and the fleet takes as many rows as it says."""
+        """model_calls.ask() tells the Pace what came back, and the fleet takes as many rows as it says."""
         import io
         from lsc4fleet import claiming, common
         m = provider.Pace(self.file)
         m.spacing = 0
-        answers = [h.urllib.error.HTTPError('u', 502, 'bad gateway', {}, io.BytesIO(b'')), None,
-                   h.urllib.error.HTTPError('u', 401, 'no', {}, io.BytesIO(b'{}'))]
+        answers = [model_calls.urllib.error.HTTPError('u', 502, 'bad gateway', {}, io.BytesIO(b'')), None,
+                   model_calls.urllib.error.HTTPError('u', 401, 'no', {}, io.BytesIO(b'{}'))]
 
         def urlopen(req, timeout):
             self.assertEqual(m.active, 1)
@@ -577,12 +578,12 @@ class Pacing(unittest.TestCase):
                 raise e
             return types.SimpleNamespace(headers={}, read=lambda: b'{"choices": [{"message": {"content": "hi"}}], "usage": {"completion_tokens": 7}}')
         w = dict(agent='a', connect='direct', api_model='m', key='k', url='http://127.0.0.1/x', max_tokens=5, adaptive=True)
-        with patch.object(provider, 'pace', lambda b: m if b and b.get('adaptive') else None), patch.object(h.urllib.request, 'urlopen', urlopen), \
+        with patch.object(provider, 'pace', lambda b: m if b and b.get('adaptive') else None), patch.object(model_calls.urllib.request, 'urlopen', urlopen), \
                 patch.object(h.time, 'sleep', lambda s: self.assertEqual(m.active, 0)), patch.dict(h.BACKENDS, {'a': w, 'b': dict(w, adaptive=False)}):
-            self.assertEqual(h.ask('a', [], [0, 0]), 'hi')
+            self.assertEqual(model_calls.ask('a', [], [0, 0]), 'hi')
             self.assertEqual([(e[0], e[1], e[3]) for e in m.events], [(False, 502, 0), (True, 0, 7)])
             with self.assertRaisesRegex(RuntimeError, '401'):
-                h.ask('a', [], [0, 0])
+                model_calls.ask('a', [], [0, 0])
             self.assertEqual((len(m.events), m.active), (2, 0))   # a refused key says nothing about how many calls it takes
             ag = types.SimpleNamespace(jobs=3, keys=['a', 'b'], count=1)
             m.limit = 16

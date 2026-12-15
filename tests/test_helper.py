@@ -2,7 +2,7 @@
 helpers on.   python -I tests/test_helper.py"""
 import json, os, random, sys, types, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import fleet, harness, helper
+from lsc4fleet import cli_agents, compile_compare, fleet, harness, helper, model_calls
 from lsc4fleet import common, holds, lifecycle
 import test_rolling as R
 from tests import fleetparts
@@ -12,7 +12,7 @@ ROW = '%s 82000010  %-36s | %s'
 
 def listing(eq, tot):
     """A match.py run with eq of tot words right."""
-    out = harness.Run('\n'.join(ROW % ('  ' if i < eq else '**', 'addi r3, r3, %d' % i, 'addi r3, r3, %d' % (i if i < eq else 99)) for i in range(tot)))
+    out = compile_compare.Run('\n'.join(ROW % ('  ' if i < eq else '**', 'addi r3, r3, %d' % i, 'addi r3, r3, %d' % (i if i < eq else 99)) for i in range(tot)))
     out.verdict = eq, tot, eq == tot
     return out
 
@@ -162,13 +162,13 @@ class Helped(R.Rolling):
 class Line(unittest.TestCase):
     """Which rows wait, for whom, and for how long."""
     def setUp(t):
-        t.b, t.fl = dict(harness.BACKENDS), (helper.talk, harness.quota, helper.time)
+        t.b, t.fl = dict(harness.BACKENDS), (helper.talk, cli_agents.quota, helper.time)
         harness.BACKENDS.clear()
         harness.BACKENDS.update(muse=dict(agent='muse', litellm=None), big=dict(agent='big', model='m1', helps='muse', close=5, group=2, turns=3, keep=20, keep_week=10, connect='codex-cli'),
                                 other=dict(agent='other', model='m2', helps='ergo', close=5), old=dict(agent='old', model='m3', helps='muse'))
         t.keep = fleetparts.swap(save=lambda: None, log=lambda *a: None, on_hold=lambda: [], current_guide=lambda: '',
                                  helper_note=lambda w, s: common.ACTIVITY.__setitem__(harness.BACKENDS[w]['agent'], [s, 0]))
-        harness.quota = lambda i: dict(five=50, week=50, resets=0, week_resets=0)
+        cli_agents.quota = lambda i: dict(five=50, week=50, resets=0, week_resets=0)
         helper.REST.clear(); helper.FAILS.clear()
         t.now = 1e9
         helper.time = types.SimpleNamespace(time=lambda: t.now, sleep=lambda s: None, strftime=lambda *a: 'T', localtime=lambda *a: None)
@@ -177,7 +177,7 @@ class Line(unittest.TestCase):
     def tearDown(t):
         harness.BACKENDS.clear(); harness.BACKENDS.update(t.b)
         fleetparts.put_back(t.keep)
-        helper.talk, harness.quota, helper.time = t.fl
+        helper.talk, cli_agents.quota, helper.time = t.fl
         helper.REST.clear(); helper.FAILS.clear(); common.ACTIVITY.clear()
 
     def batch(t, rows):
@@ -265,7 +265,7 @@ class Line(unittest.TestCase):
     def test_quota_never_read(t):
         def broken(i):
             raise OSError('not signed in')
-        b, harness.quota = t.ag.batches[0], broken
+        b, cli_agents.quota = t.ag.batches[0], broken
         b['running']['Z'] = 'muse'
         helper.wait_for(t.ag, b, miss('A'))
         t0 = t.now
@@ -335,7 +335,7 @@ class Line(unittest.TestCase):
         for q, gone in ((dict(five=20, week=50, resets=t.now + 600, week_resets=0), False), (dict(five=20, week=50, resets=t.now + 9999, week_resets=0), True),
                         (dict(five=90, week=10, resets=0, week_resets=t.now + 99999), True)):
             helper.REST.clear(); helper.FAILS.clear(); b.update(line={}, running={}, results={})
-            harness.quota = lambda i, q=q: q
+            cli_agents.quota = lambda i, q=q: q
             helper.wait_for(t.ag, b, miss('A'))
             helper.step(t.ag, 'big'); helper.step(t.ag, 'big')
             t.assertEqual((called, 'A' in b['results']), ([], gone), q)
@@ -344,10 +344,10 @@ class Line(unittest.TestCase):
 
         def broken(i):
             raise OSError('gone')
-        harness.quota = broken   # unknown is never taken for enough
+        cli_agents.quota = broken   # unknown is never taken for enough
         helper.wait_for(t.ag, b, miss('A')); helper.step(t.ag, 'big')
         t.assertEqual(called, [])
-        harness.quota = lambda i: None   # a connection that can't say
+        cli_agents.quota = lambda i: None   # a connection that can't say
         helper.REST.clear(); helper.FAILS.clear(); helper.step(t.ag, 'big')
         t.assertEqual(called, [1])
 
@@ -362,7 +362,7 @@ class Line(unittest.TestCase):
         t.assertEqual((b['line']['A']['tried'], b['results']), (['big'], {}))   # the other one's turn, from the better source
         t.assertEqual(helper.pick(t.ag, 'big'), [])
         helper.talk = lambda w, wt, picked, *a: (rows(picked, w), 'codex: usage limit reached')   # it stops part-way
-        harness.quota = lambda i: dict(five=50, week=50, resets=t.now + 9000, week_resets=0)
+        cli_agents.quota = lambda i: dict(five=50, week=50, resets=t.now + 9000, week_resets=0)
         helper.step(t.ag, 'two')
         t.assertEqual((b['line'], b['results']['A']['runs'], b['results']['A']['score']), ({}, 206, '8/9'))
         t.assertEqual(helper.REST['two'], t.now + 9060)
@@ -371,18 +371,19 @@ class Line(unittest.TestCase):
 class Talk(unittest.TestCase):
     """One conversation, with a pretend model and compiler."""
     def test_cannot_match(t):   # a miss in line from before the harness skipped such rows: no compile, no model call
-        keep = harness.compile_text, harness.packet
-        harness.compile_text = lambda *a: t.fail('compiled')
+        keep = compile_compare.compile_text, harness.packet
+        compile_compare.compile_text = lambda *a: t.fail('compiled')
         harness.packet = lambda *a: "PACKET\n82000010  01010104  .long 0x01010104 \n82000014  02010104  .long 0x02010104 "
         try:
             with t.assertRaisesRegex(RuntimeError, '82000010: not tried: .*no PowerPC instruction'):
                 helper.Row('big', '', ('-', '82000010', 16, ''), dict(r=miss('82000010', '2/4')), '100', {})
         finally:
-            harness.compile_text, harness.packet = keep
+            compile_compare.compile_text, harness.packet = keep
 
     def test_talk(t):
         a, b, c = '82000010', '82000020', '82000030'
-        keep = {m: {k: getattr(m, k) for k in ks} for m, ks in ((harness, ('compile_text', 'packet', 'ask', 'log_event', 'TOOLS', 'RULES')), (common, ('log', 'helper_note')),
+        keep = {m: {k: getattr(m, k) for k in ks} for m, ks in ((harness, ('packet', 'TOOLS', 'RULES')), (compile_compare, ('compile_text',)),
+                                                               (model_calls, ('ask', 'log_event')), (common, ('log', 'helper_note')),
                                                                (harness.config, ('line',)))}
         ws, sent, won, d = dict(harness.BACKENDS), [], [], R.tempfile.mkdtemp()
         os.makedirs(d + '/big/harness')
@@ -400,11 +401,11 @@ class Talk(unittest.TestCase):
 
         def compile_text(wt, s, addr, sym, flags):
             if addr == c:
-                return harness.Run('error C2065: x')   # its source doesn't compile today
+                return compile_compare.Run('error C2065: x')   # its source doesn't compile today
             n = [int(x) for x in R.re.findall(r'return (\d)', s)]
             return listing(n[0] if n else 7, 9)
-        harness.compile_text, harness.packet, harness.ask, harness.TOOLS = compile_text, (lambda *x: 'PACKET'), ask, d
-        harness.log_event, common.log, common.helper_note, harness.config.line = (lambda *x, **k: None), (lambda *x: None), (lambda *x: None), (lambda w, i: 'u/big (m1)')
+        compile_compare.compile_text, harness.packet, model_calls.ask, harness.TOOLS = compile_text, (lambda *x: 'PACKET'), ask, d
+        model_calls.log_event, common.log, common.helper_note, harness.config.line = (lambda *x, **k: None), (lambda *x: None), (lambda *x: None), (lambda w, i: 'u/big (m1)')
         sleep, helper.time.sleep = helper.time.sleep, lambda s: None
         try:
             picked = [(x, ('-', x, 36, ''), dict(r=miss(x, tried=['1. x: 7 of 9']), since=0, tried=[]), '100') for x in (a, b, c)]
@@ -430,7 +431,7 @@ class Talk(unittest.TestCase):
         t.assertIn('Matched, drop them: %s' % a, sent[1][-1]['content'])
         t.assertIn('is a file you sent before', sent[2][-1]['content'])
         t.assertEqual([m['role'] for m in sent[-1]], ['system'] + ['user', 'assistant'] * 4 + ['user'])
-        t.assertEqual([open(d + '/big/harness/%s.cpp' % x).read() for x in (a, b)], ['int f() { return 9; }\n', 'int f() { return 8; }\n'])   # for harness.seed
+        t.assertEqual([open(d + '/big/harness/%s.cpp' % x).read() for x in (a, b)], ['int f() { return 9; }\n', 'int f() { return 8; }\n'])   # for seeds.seed
         t.assertEqual(len(json.load(open(d + '/big/harness/%s.json' % b, encoding='utf-8'))), 10)
 
 
