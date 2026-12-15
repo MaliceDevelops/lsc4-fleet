@@ -433,13 +433,15 @@ def osc_links(env):
 def show_links(url, t, s):
     """start.cmd's window (billy 12-15): the banner in a border, then each page as a link. A terminal that has links (OSC 8)
     shows a page's name as the link: osc_links(); any other gets the whole address to Ctrl+click (Cmd+double-click on a
-    Mac). Each of this PC's links carries the pass after '#' (never logged)."""
+    Mac). Each of this PC's links carries the pass after '#' (never logged). Each row has a number: pressing it opens that
+    page too (watch()), since a terminal opens a link only on Ctrl+click (billy 12-15: a plain click did nothing). Returns
+    the links, in that order."""
     if os.name == 'nt':
         os.system('')   # the old Windows console: turn colour codes on
     with contextlib.suppress(AttributeError, ValueError):
         sys.stdout.reconfigure(errors='replace')
     osc = osc_links(os.environ)
-    red, green, dim, bold, off = '\x1b[38;2;224;72;62m', '\x1b[38;2;143;220;120m', '\x1b[2m', '\x1b[1m', '\x1b[0m'
+    red, blue, dim, bold, off = '\x1b[38;2;224;72;62m', '\x1b[38;2;88;166;255m\x1b[4m', '\x1b[2m', '\x1b[1m', '\x1b[0m'
     link = lambda href, text: '\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\' % (href, text) if osc else text
     art = BANNER.strip('\n').splitlines()
     w = max(len(l) for l in art)
@@ -452,13 +454,17 @@ def show_links(url, t, s):
                            (('Your dashboard', 'index.html'), ('Settings', 'settings.html'), ('Agents', 'agents.html'), ('Workers', 'workers.html'))])]
     if s.get('map_url'):
         groups.append(('Team', [('LSC4 map fleet', s['map_url'] + '#fleet', s['map_url'].split('//', 1)[-1] + '#fleet')]))
+    hrefs = []
     for head, rows in groups:
         print('\n  ' + bold + head + off)
         for name, href, short in rows:
-            print('   %s\u25b8%s %s%s%s  %s' % (red, off, green + bold, link(href, name.ljust(16)), off, link(href, short) if osc else href))
-    print('\n  ' + dim + ('Cmd+click a link to open it.' if sys.platform == 'darwin' else 'Ctrl+click a link to open it.') +
-          ' Ctrl+C or closing this window stops the fleet program (every agent and these pages).\n  What it does shows below.'
+            hrefs.append(href)
+            print('   %s%d%s  %s%s%s%s  %s' % (red + bold, len(hrefs), off, blue + bold, link(href, name), off, ' ' * (16 - len(name)),
+                                          dim + link(href, short) + off if osc else href))
+    print('\n  ' + dim + 'Press a number to open that page (or %s a link).' % ('Cmd+click' if sys.platform == 'darwin' else 'Ctrl+click') +
+          ' Ctrl+C or closing this window stops the fleet program\n  (every agent and these pages). What it does shows below.'
           + off + '\n')
+    return hrefs
 
 
 def portal(open_page=False):
@@ -478,7 +484,7 @@ def portal(open_page=False):
                  "has it, or the page didn't start (state/portal.log). Nothing was opened. Stop that program, or set another "
                  "portal_port in settings.json, then run start.cmd again." % PORTAL[1])
     if open_page:   # billy 12-15: the links, in the window start.cmd leaves open, never a browser opened by itself
-        show_links(url, config.portal_token(PORTAL[1]), config.load())
+        return show_links(url, config.portal_token(PORTAL[1]), config.load())
 
 
 def feed(seen):
@@ -515,14 +521,16 @@ def quit_app(wait=True):
     print('stopped every agent and the dashboard: start.cmd starts the fleet program again')
 
 
-def watch():
-    """start.cmd's window is the fleet program's (billy 12-15): it shows what each fleet and the page log, and Ctrl+C or
-    closing it stops the whole program (quit_app), as the dashboard's KILL FLEET PROGRAM button and stop.bat do."""
+def watch(links=()):
+    """start.cmd's window is the fleet program's (billy 12-15): it shows what each fleet and the page log, a number key
+    opens that row of links in the browser, and Ctrl+C or closing it stops the whole program (quit_app), as the
+    dashboard's KILL FLEET PROGRAM button and stop.bat do."""
+    import webbrowser
     seen = {f: os.path.getsize(f) for f in glob.glob(T + '/*.log')}   # only what happens from now on
     dim, off, cols = '\x1b[2m', '\x1b[0m', 120
     with contextlib.suppress(OSError):
         cols = os.get_terminal_size().columns
-    key, undo = (lambda: False), (lambda: None)
+    key, undo = (lambda: ''), (lambda: None)
     if os.name == 'nt':
         import ctypes, msvcrt
         k32 = ctypes.windll.kernel32
@@ -537,13 +545,20 @@ def watch():
         if k32.GetConsoleMode(h, ctypes.byref(mode)):   # Ctrl+C comes in as a key, not a signal: cmd.exe would ask
             k32.SetConsoleMode(h, mode.value & ~1)      # "Terminate batch job (Y/N)?" after it
             undo = lambda: k32.SetConsoleMode(h, mode.value)
-        key = lambda: msvcrt.kbhit() and msvcrt.getwch() == '\x03'
+        key = lambda: msvcrt.getwch() if msvcrt.kbhit() else ''
     else:
-        import signal
+        import select, signal, termios, tty
         signal.signal(signal.SIGHUP, lambda *_: (quit_app(wait=False), os._exit(0)))   # the terminal window closed
+        if sys.stdin.isatty():   # keys one at a time, not after Enter (Ctrl+C stays a signal)
+            fd, old = sys.stdin.fileno(), termios.tcgetattr(sys.stdin.fileno())
+            tty.setcbreak(fd)
+            undo = lambda: termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            key = lambda: sys.stdin.read(1) if select.select([sys.stdin], [], [], 0)[0] else ''
     down = 0
     try:
-        while not key():
+        while (k := key()) != '\x03':
+            if k.isdigit() and 0 < int(k) <= len(links):
+                webbrowser.open(links[int(k) - 1])
             for name, line in feed(seen):
                 print(dim + name[:8].rjust(8) + ' │ ' + off + line[:max(cols - 12, 20)], flush=True)
             if port_up(PORTAL[1]):
@@ -3181,8 +3196,8 @@ def main():
     if a.up:
         return up()
     if a.portal:
-        portal(a.open)
-        return a.open and watch()
+        links = portal(a.open)
+        return a.open and watch(links)
     if a.quit:
         return quit_app()
     if a.status:
