@@ -25,6 +25,14 @@
 <div class="workspace">
   <div class="primaryColumn">
     <div id="progress" aria-label="Batch progress"></div>
+    <section class="team" id="team" hidden>
+      <h2>Team progress <small id="teamSub"></small></h2>
+      <div class="teamBody"><dl class="kv" id="teamKv"></dl>
+        <div class="bar"><b>Rust, by state</b></div>
+        <div class="stack" id="teamStack" aria-label="Every function by its Rust state, the map's colours"></div>
+        <div class="legend" id="teamLegend"></div>
+        <div id="teamCpp"></div></div>
+    </section>
     <section class="standing" id="standing" aria-labelledby="standingTitle" hidden>
       <h2 id="standingTitle">Matched so far <small id="standingAge"></small></h2>
       <div class="stTiles" id="stTiles"></div>
@@ -58,8 +66,11 @@
   <aside>
     <section class="solvers"><h2>Agent activity <small id="slotCount"></small></h2><div id="models"></div><div class="foot" id="routing"></div></section>
     <section class="quota"><h2>Claude usage <small id="plan"></small></h2><div id="bars"></div><div class="foot" id="quotaFoot"></div></section>
+    <section class="quota" id="otherUsage" hidden><h2>Codex and agent usage</h2><div id="usage"></div></section>
     <section class="log"><h2>Recent activity <small>Local time</small></h2><ol id="events"></ol></section>
-    <section class="log"><h2>Pull requests <small>yours, C++ and Rust</small></h2><ol id="prs"><li>Reading…</li></ol></section>
+    <section class="log"><h2>Pull requests <small id="prSlots">yours, C++ and Rust</small></h2><ol id="prs"><li>Reading…</li></ol></section>
+    <section class="log"><h2>Claimed issues <small>yours</small></h2><ol id="claims"><li>Reading…</li></ol></section>
+    <section class="log"><h2>Closest misses <small>85% or more, still unmatched</small></h2><ol id="near"><li>Reading…</li></ol></section>
   </aside>
 </div>
 <footer>LSC4 Fleet · Local session <span>Closing this page keeps workers running.</span></footer>

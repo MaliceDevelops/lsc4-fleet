@@ -119,25 +119,6 @@ function drawSizes(Z) {
     }).join('') + '</tbody></table>';
 }
 
-function drawTeam(F, mine) {
-  if (!F) return;
-  const T = F.team;
-  $('#team-sub').textContent = `${num(T.functions)} functions · ${kb(T.bytes)} of game code · from the live page's feed, generated ${ago(F.generated_at)}`;
-  const bytes = `<dl class="kv team-bytes">
-      <dt>Whole game</dt><dd><b>${num(T.bytes)}</b> bytes <span class="muted">(${kb(T.bytes)})</span></dd>
-      <dt>Matched in C++, whole team</dt><dd><b>${num(T.cpp[3])}</b> bytes <span class="muted">(${T.cpp[2]}%)</span></dd>
-      <dt>Matched in C++, yours</dt><dd>${mine ? `<b>${num(mine.bytes)}</b> bytes <span class="muted">(${(100 * mine.bytes / T.bytes).toFixed(2)}%)</span>` : '…'}</dd>
-    </dl>`;
-  // billy 12-15: no Written in Rust and Proven bars on top: the Rust bar by state below shows both
-  const rows = [['Matched in C++', T.cpp, 'cpp']].map(([name, v, k]) =>
-    `<div class="bar-row ${k}"><div class="bar-top"><b>${name}</b><span class="num">${num(v[0])} fns · <b>${v[1]}%</b> of functions · <b>${v[2]}%</b> of code</span></div>
-     <div class="track"><div class="fill" style="width:${v[1]}%"></div><div class="fill code" style="width:${v[2]}%" title="${v[2]}% of the code"></div></div></div>`);
-  $('#team-bars').innerHTML = bytes;   // the bytes, then the Rust bar by state, then C++
-  $('#team-cpp').innerHTML = rows[0];
-  $('#team-stack').innerHTML = T.groups.map((g, i) => `<i style="width:${100 * g[1] / T.functions}%;background:var(--g${i})" title="${esc(g[0])}: ${num(g[1])} functions, ${kb(g[2])}"></i>`).join('');
-  $('#team-legend').innerHTML = T.groups.map((g, i) => `<span style="--c:var(--g${i})">${esc(g[0])} <b class="num">${num(g[1])}</b></span>`).join('');
-}
-
 const spinner = '<span class="spinner"><span class="double-bounce1"></span><span class="double-bounce2"></span></span>';
 const pill = st => `<span class="pill ${st}">${st === 'working' ? spinner : '<span class="still"></span>'}${st[0].toUpperCase() + st.slice(1)}</span>`;
 
@@ -261,43 +242,6 @@ document.addEventListener('mousemove', e => {
 });
 addEventListener('scroll', () => TIP.classList.remove('on'), { passive: true });
 
-function drawPRs(P, gates) {
-  if (!P) return;
-  const slot = (key, p) => {
-    const g = key === 'rust' && gates?.[p.number];
-    return `<div class="slot"><div><a href="${esc(p.url)}" target="_blank" rel="noopener">#${p.number}</a> ${p.isDraft ? '<span class="chip mid">draft</span>' : ''}</div>
-      <div class="t">${esc(p.title)}</div>
-      ${p.held ? `<div class="bad small">Held by ${esc(p.held.by)}: ${esc(p.held.text)} <a href="${esc(p.held.url)}" target="_blank" rel="noopener">Read it</a></div>` : ''}
-      <div class="chips">${p.issues.map(i => `<span class="chip">#${i}</span>`).join('')}</div>
-      <div class="muted small">open ${ago(p.createdAt)}${g ? ` · gate: ${esc(g[1])} ${ago(g[0])}` : ''}</div></div>`;
-  };
-  let slots = '', claims = [], past = [];
-  for (const key of ['cpp', 'rust']) {
-    const R = P[key];
-    if (!R) continue;
-    const all = R.prs.filter(p => p.state === 'OPEN').sort((a, b) => a.createdAt < b.createdAt ? -1 : 1);
-    const draft = all.find(p => p.isDraft), open = all.filter(p => p !== draft);   // one draft is free; a second counts toward the 3
-    const cells = [0, 1, 2].map(i => open[i] ? slot(key, open[i]) : '<div class="slot free">Free slot</div>').concat(open.slice(3).map(p => slot(key, p)))
-      .concat(draft ? slot(key, draft) : '<div class="slot free">Free draft slot<span class="small">for one stuck PR</span></div>');
-    slots += `<div class="repo"><div class="repo-h"><b>${REPO[key]} repo</b><span class="${open.length >= 3 ? 'bad' : 'muted'}">${open.length} of 3 open &middot; ${draft ? 1 : 0} of 1 draft</span></div><div class="slots">${cells.join('')}</div></div>`;
-    claims.push(...R.claims.map(c => ({ ...c, key })));
-    past.push(...R.prs.filter(p => p.state !== 'OPEN').map(p => ({ ...p, key })));
-  }
-  $('#slots').innerHTML = slots;
-  $('#claims').innerHTML = claims.length ? '<div class="list">' + claims.map(c => `<div class="li"><span class="tag">${REPO[c.key]}</span>
-    <a href="${esc(c.url)}" target="_blank" rel="noopener">#${c.number} ${esc(c.title)}</a><span class="${days(c.updatedAt) >= 6 ? 'bad' : 'muted'}">${ago(c.updatedAt)}</span></div>`).join('') + '</div>'
-    : '<div class="small muted">No open issues assigned to you.</div>';
-  past.sort((a, b) => (b.mergedAt || b.closedAt) > (a.mergedAt || a.closedAt) ? 1 : -1);
-  $('#past').innerHTML = '<div class="list">' + past.slice(0, 14).map(p => `<div class="li"><span class="tag ${p.state}">${p.state.toLowerCase()}</span>
-    <a href="${esc(p.url)}" target="_blank" rel="noopener">${REPO[p.key]} #${p.number} ${esc(p.title)}</a><span class="muted">${ago(p.mergedAt || p.closedAt)}</span></div>`).join('') + '</div>';
-}
-
-function drawNear(N) {
-  if (!N) return;
-  $('#near').innerHTML = '<div class="list">' + N.map(r => `<div class="li"><span class="mono">0x${esc(r[0])}</span>
-    <span><b class="${band(r[1])}">${pct(r[1])}</b> <span class="muted">${esc(r[2])} · ${esc(r[3])}${r[4] && r[4] !== '-' ? ' · row ' + esc(r[4]) : ''}</span></span><span></span></div>`).join('') + '</div>';
-}
-
 function drawWarnings(S) {
   const w = [];
   for (const [k, R] of Object.entries(S.prs || {})) {
@@ -346,8 +290,8 @@ async function tick() {
     $('#pulse').title = S?.error ? 'The portal says ' + S.error : 'The portal server is not answering. Start it with start.cmd.';
     return;
   }
-  const draw = [() => drawAges(S), () => drawTeam(S.feed, S.mycpp), () => drawSizes(S.sizes), () => drawFleet(S.fleet), () => { if (S.agents) $('#agents').innerHTML = S.agents.map(agentCard).join(''); },
-    () => drawPRs(S.prs, S.feed?.gates), () => drawNear(S.near), () => drawWarnings(S), () => checkAlerts(S)];
+  const draw = [() => drawAges(S), () => drawSizes(S.sizes), () => drawFleet(S.fleet), () => { if (S.agents) $('#agents').innerHTML = S.agents.map(agentCard).join(''); },
+    () => drawWarnings(S), () => checkAlerts(S)];
   for (const f of draw) try { f(); } catch (e) { console.error(e); }  // one broken panel never blanks the rest
 }
 setInterval(() => {

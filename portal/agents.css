@@ -126,7 +126,7 @@ tbody tr:hover{background:#20262e}
 .meter.unknown{background:repeating-linear-gradient(-45deg,#333942,#333942 5px,#272d36 5px,#272d36 9px)}
 .window{margin-bottom:12px}
 .foot{border-top:1px solid var(--line);padding:12px 20px}
-#events,#prs{margin:0;padding:0 20px;list-style:none;max-height:370px;overflow:auto}
+#events,#prs,#claims,#near{margin:0;padding:0 20px;list-style:none;max-height:370px;overflow:auto}
 li{border-top:1px solid var(--line);padding:11px 0;font-size:13px;overflow-wrap:anywhere}
 li small{display:block;font:12px var(--mono);margin-bottom:4px}
 footer{padding:20px 0;justify-content:space-between;flex-wrap:wrap}
@@ -241,3 +241,17 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 @container standing (max-width:740px){.sizeRow{grid-template-columns:88px minmax(120px,1fr) 50px 170px}.sizeRow .sub:last-child{display:none}}
 @container standing (max-width:560px){.stTiles{grid-template-columns:1fr}.stTile+.stTile{border-left:0;border-top:1px solid var(--line)}
   .sizeRow{grid-template-columns:1fr auto;gap:0 10px;padding:5px 0}.segbar{grid-column:1/-1;grid-row:2}.sizeRow .sub{grid-column:1/-1}.sizeRow .sub:last-child{display:block}}
+/* moved from the Portal page (billy 12-15): team progress, Codex and agent usage, closest misses */
+.team{--g0:#4fa83d;--g1:#9be07a;--g2:#f0a93b;--g3:#d26a32;--g4:#4f7fc0;--g5:#2f333d}
+.teamBody{padding:0 20px 14px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:0 0 14px;font-size:13px}
+.kv dt{color:var(--muted)}.kv dd{margin:0;text-align:right}
+.stack{display:flex;height:14px;border-radius:7px;overflow:hidden;margin:6px 0}
+.stack i{display:block;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);margin-bottom:14px}
+.legend span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:var(--c)}
+.meter i.cpp{background:var(--blue)}
+#usage{padding:0 20px 8px}
+.u{border-top:1px solid var(--line);padding:10px 0}
+.u small,li small.bad{display:block}
+.bad,#near .lo{color:var(--red)}#near .hi{color:var(--mint)}#near .mid{color:var(--orange)}
