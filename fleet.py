@@ -1362,7 +1362,7 @@ def open_pr(ag, b, ex):
         b['num'] += 1
     if routed(ag):
         with LOCK:
-            b['publish_intent']=dict(tip=tip, addresses=[r['addr'] for r in kept],draft=bool(b['running'] or b['queue']))
+            b['publish_intent']=dict(tip=tip, addresses=[r['addr'] for r in kept],draft=bool(b['running'] or b['queue']),fork=FORK)
             save()
         return publish_intent(ag,b)
     with flock('fleet-pr', 300):   # both fleets: count and open as one step, so two can't make it four
@@ -1396,6 +1396,10 @@ def publish_intent(ag,b):
                 raise RuntimeError('Publication branch changed. Review '+branch)
             if open_prs()>=MAX_PRS:
                 return 'full'
+            if work.get('fork','')!=FORK:   # push rights changed since it was saved: its branch goes where this run pushes
+                with LOCK:
+                    work['fork']=FORK
+                    save()
             there=git(*CRED,'ls-remote','--heads',remote(),'refs/heads/'+branch).split()   # (your fork, when it pushes there)
             if there and there[0]!=tip:
                 raise RuntimeError('Unexpected remote tip for '+branch)
@@ -1409,7 +1413,7 @@ def publish_intent(ag,b):
         else:
             number=seen['number']
         with LOCK:
-            b.update(pr=number,tip=tip,pushed=work['addresses'],draft=work['draft'])
+            b.update(pr=number,tip=tip,pushed=work['addresses'],draft=work['draft'],fork=work.get('fork',''))   # (where its branch is: moved)
             del b['publish_intent']
             save()
     night.event('PR #%d · %d verified matches'%(number,len(work['addresses'])),b['num'])
