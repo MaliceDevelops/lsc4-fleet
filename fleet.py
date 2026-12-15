@@ -414,17 +414,31 @@ BANNER = """
 """
 
 
+def osc_links(env):
+    """True in a terminal whose links (OSC 8) can carry a page's name: Windows Terminal (on Windows 11 also when a
+    double-click hands start.cmd to it without WT_SESSION: billy's case), Apple's Terminal from macOS 13, iTerm2, VS Code,
+    WezTerm, Ghostty, kitty, Alacritty, foot, Konsole and GNOME's (VTE 0.50 on: GNOME Terminal, Tilix, Terminator, Xfce's).
+    ponytail: a list, as terminals go; one not on it just shows whole addresses."""
+    term, prog = env.get('TERM', ''), env.get('TERM_PROGRAM', '')
+    if os.name == 'nt':
+        return bool(env.get('WT_SESSION')) or prog == 'vscode' or sys.getwindowsversion().build >= 22000
+    if prog == 'Apple_Terminal':
+        import platform
+        return int((platform.mac_ver()[0] or '0').split('.')[0]) >= 13
+    return (prog in ('iTerm.app', 'vscode', 'WezTerm', 'ghostty') or bool(env.get('KONSOLE_VERSION'))
+            or term in ('xterm-kitty', 'xterm-ghostty', 'alacritty', 'foot', 'foot-extra')
+            or int(env.get('VTE_VERSION', '0') or 0) >= 5000)
+
+
 def show_links(url, t, s):
-    """start.cmd's window (billy 12-15): the banner in a border, then each page as a link. Windows Terminal, iTerm2, VS Code
-    and WezTerm show a page's name as the link (OSC 8); Apple's Terminal and the old Windows console get the whole address
-    to Ctrl+click (Cmd+double-click on a Mac). Each of this PC's links carries the pass after '#' (never logged)."""
+    """start.cmd's window (billy 12-15): the banner in a border, then each page as a link. A terminal that has links (OSC 8)
+    shows a page's name as the link: osc_links(); any other gets the whole address to Ctrl+click (Cmd+double-click on a
+    Mac). Each of this PC's links carries the pass after '#' (never logged)."""
     if os.name == 'nt':
         os.system('')   # the old Windows console: turn colour codes on
     with contextlib.suppress(AttributeError, ValueError):
         sys.stdout.reconfigure(errors='replace')
-    # (Windows 11 opens start.cmd in Windows Terminal, but a double-click hands it over without WT_SESSION: billy's case)
-    osc = (bool(os.environ.get('WT_SESSION')) or os.environ.get('TERM_PROGRAM') in ('iTerm.app', 'vscode', 'WezTerm')
-           or os.name == 'nt' and sys.getwindowsversion().build >= 22000)
+    osc = osc_links(os.environ)
     red, green, dim, bold, off = '\x1b[38;2;224;72;62m', '\x1b[38;2;143;220;120m', '\x1b[2m', '\x1b[1m', '\x1b[0m'
     link = lambda href, text: '\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\' % (href, text) if osc else text
     art = BANNER.strip('\n').splitlines()
@@ -442,7 +456,7 @@ def show_links(url, t, s):
         print('\n  ' + bold + head + off)
         for name, href, short in rows:
             print('   %s\u25b8%s %s%s%s  %s' % (red, off, green + bold, link(href, name.ljust(16)), off, link(href, short) if osc else href))
-    print('\n  ' + dim + ('Ctrl+click a link to open it.' if os.name == 'nt' else 'Cmd+click a link to open it.') +
+    print('\n  ' + dim + ('Cmd+click a link to open it.' if sys.platform == 'darwin' else 'Ctrl+click a link to open it.') +
           ' Ctrl+C or closing this window stops the fleet program (every agent and these pages).\n  What it does shows below.'
           + off + '\n')
 

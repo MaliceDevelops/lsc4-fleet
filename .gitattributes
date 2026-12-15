@@ -3,4 +3,6 @@ sandbox.sh text eol=lf
 # macOS: bash reads these
 start.command text eol=lf
 stop.command text eol=lf
+start.sh text eol=lf
+stop.sh text eol=lf
 xbox-cl.sh text eol=lf
