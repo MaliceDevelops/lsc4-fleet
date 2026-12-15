@@ -30,7 +30,8 @@ class Near(unittest.TestCase):
         t.ag.batches = [t.b]
         out = harness.Run('x'); out.verdict = (1, 1, True)
         env = {k: 't' for k in ('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL')}
-        t.on = [patch.object(fleet, 'WT', t.wt), patch.object(fleet, 'save', lambda: None), patch.object(fleet, 'log', lambda *a: None),
+        t.on = [patch.object(fleet, 'WT', t.wt), patch.object(fleet, 'T', t.d),   # T: state/, where the git index is
+                patch.object(fleet, 'save', lambda: None), patch.object(fleet, 'log', lambda *a: None),
                 patch.dict(harness.BACKENDS, {'muse': dict(share_near=True, runs=200)}, clear=True), patch.object(harness, 'compile_text', lambda *a: out),
                 patch.dict(os.environ, env)]
         [p.start() for p in t.on]
@@ -61,6 +62,11 @@ class Near(unittest.TestCase):
         fleet.share(t.ag, t.b)   # once a PR
         t.b.pop('near'); fleet.share(t.ag, t.b)   # and nothing twice
         t.assertEqual(t.b['tip'], tip)
+
+    def test_index_is_this_checkouts_own(t):   # in the system temp folder it was shared with every other checkout's 'muse':
+        # a test run there broke the live fleet's PR commits (12-15, 13:09 and 14:00: write-tree saw the test's near misses)
+        t.miss(row('82000040', '39/40')); fleet.share(t.ag, t.b)
+        t.assertTrue(os.path.exists(t.d + '/fleet-muse.idx'))
 
     def test_own_percent(t):   # the agent's near_pct (Share near misses at or above): a 55% miss is shared at 50, not at 80
         t.miss(row('82000040', '22/40'))

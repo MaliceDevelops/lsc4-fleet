@@ -1102,9 +1102,15 @@ def verify_all(rows, exact_for, jobs=8, step=None):
         return list(ex.map(one, rows))
 
 
+def index_file(ag):
+    """The git index build, share and merge_main write their trees with: in this checkout's state/, so a test run or a
+    second checkout never shares it with this fleet (in the system temp folder one did, and its PR commits failed)."""
+    return os.path.join(T, 'fleet-%s.idx' % ag.name)
+
+
 def build(ag, parent, rows):
     """One commit per EXACT row on top of parent, each compiled again from its committed text; returns (tip, rows kept)."""
-    env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tempfile.gettempdir(), 'fleet-%s.idx' % ag.name))
+    env = dict(os.environ, GIT_INDEX_FILE=index_file(ag))
     csvt, readme, tip, kept = git('show', parent + ':matches.csv'), git('show', parent + ':README.md'), parent, []
     rows, head = sorted(rows, key=lambda r: int(r['addr'], 16)), ACTIVITY.get(ag.name)
     line = lambda r: '%s,%s,%s' % (r['addr'], r['sym'], r['flags'])
@@ -1188,7 +1194,7 @@ def share(ag, b):
     too, as that PR's, so a draft would keep everyone else off them for hours."""
     if not harness.BACKENDS.get(ag.keys[0], {}).get('share_near') or not b.get('tip') or b.get('near') or moved(b):
         return
-    env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tempfile.gettempdir(), 'fleet-%s.idx' % ag.name))
+    env = dict(os.environ, GIT_INDEX_FILE=index_file(ag))
     git('read-tree', b['tip'], env=env)
     kept = []
     for _, r in near_misses(ag, b['tip']):
@@ -1624,7 +1630,7 @@ def merge_main(ag, b):
         return False
     if odd := [f for f in clash if f not in LISTS and not f.startswith(near)]:
         raise RuntimeError('both sides changed %s' % ', '.join(odd[:3]))
-    old, env = git('merge-base', main, tip).strip(), dict(os.environ, GIT_INDEX_FILE=os.path.join(tempfile.gettempdir(), 'fleet-%s.idx' % ag.name))
+    old, env = git('merge-base', main, tip).strip(), dict(os.environ, GIT_INDEX_FILE=index_file(ag))
     git('read-tree', tree, env=env)
     for f in clash:
         if f in LISTS:
