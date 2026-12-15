@@ -789,7 +789,7 @@ def check_line(r):
     return '\u2026 ' + r[0] if r[1] is None else '%s %s  %s' % ('ok' if r[1] else 'NO', r[0], r[2])
 
 
-HELP = {'close': (1, 50, 'close misses only'), 'group': (1, 10, 'functions per conversation'), 'turns': (1, 30, 'replies per conversation'),
+HELP = {'close': (1, 50, 'close misses only'), 'close_pct': (0, 99, 'or at least matched'), 'group': (1, 10, 'functions per conversation'), 'turns': (1, 30, 'replies per conversation'),
         'keep': (0, 95, 'keep of the 5-hour limit'), 'keep_week': (0, 95, 'keep of the weekly limit')}   # an agent that `helps` another: helper.py
 NAME = re.compile(r'^[a-z][a-z0-9]{0,15}$')   # agent names go into worker names, folder names and branch names
 STOP = config.STATE + '/fleet.stop'   # fleet.py's: finish the batches in hand and claim no more
@@ -1592,7 +1592,10 @@ def selftest():
             a = config.load()['agents'][1]
             assert tuple(a.get(k) for k in ('close', 'keep', 'keep_week')) == want, (sent, a)
             assert (w := config.workers()['big'])['close'] == (want[0] or 0) and w['keep'] == (20 if want[1] is None else want[1]) and w['keep_week'] == 10, w
-        for bad in ({'close': '0'}, {'close': '99'}, {'group': '11'}, {'keep': '96'}, {'turns': '-1'}):
+        for sent, want in (({'close': '5', 'close_pct': '90'}, 90), ({'close': '5', 'close_pct': '0'}, 0), ({'close': '5', 'close_pct': ''}, 95)):
+            save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}, dict({'name': 'big', 'connect': 'agy-cli', 'helps': 'muse'}, **sent)]})
+            assert config.workers()['big']['close_pct'] == want and config.load()['agents'][1].get('close_pct', 95) == want, (sent, config.load()['agents'][1])
+        for bad in ({'close': '0'}, {'close': '99'}, {'group': '11'}, {'keep': '96'}, {'turns': '-1'}, {'close_pct': '100'}, {'close_pct': '-5'}):
             try:
                 save_settings({'agents': [dict({'name': 'big', 'connect': 'agy-cli', 'helps': 'muse'}, **bad)]})
                 assert False, bad

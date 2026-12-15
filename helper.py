@@ -1,5 +1,6 @@
 """Close-miss helpers: an agent whose settings say `helps: <agent>` and `close: <n>` claims nothing. It takes the functions
-that agent used all its tries on and got within n instructions, several per conversation (`group`), for up to `turns`
+that agent used all its tries on and got within n instructions, or at least `close_pct` % of them matched (a big function can be
+close with more left), several per conversation (`group`), for up to `turns`
 replies, while the claim is still held. Made for a strong model on a subscription: it stops while less than `keep` % of the
 5-hour limit or `keep_week` % of the weekly one is left (harness.quota; a connection that can't say is never asked).
 
@@ -22,6 +23,8 @@ GATHER, WAIT = 900, 7200   # seconds: how long the first rows wait for a full gr
 ALONE = 900                # ... and the most, a conversation included, once its batch has nothing else left to wait for (only_line)
 TALK, HUNG = 7200, 14400    # a conversation asks for no new reply after this long; one past HUNG is taken for dead, its rows go on
 MOST = 40                  # rows waiting at once; a miss past that goes out as before
+PCT = 95                   # `close_pct` when it isn't set: a miss this much matched waits however many instructions it's short
+                           # (12-15: 827B8198 at 566/584, 97% but 18 short, never got a helper; 0 turns it off)
 SOON = 3600                # a helper back from its rest within this still counts as there
 REST = {}                  # helper worker -> when it may go on
 FAILS = {}                 # helper worker -> conversations in a row that an error ended
@@ -56,9 +59,22 @@ def short(r):
     return int(tot) - int(eq) if eq.isdigit() and tot.isdigit() and r.get('src') and r.get('sym') else 0
 
 
+def matched(r):
+    """The share of a miss's instructions that match the game's, in percent; 0 when it has no score."""
+    eq, _, tot = (r.get('score') or '').partition('/')
+    return 100 * int(eq) / int(tot) if eq.isdigit() and tot.isdigit() and int(tot) else 0
+
+
+def takes(w, r):
+    """Whether helper w is for miss r: one with a source to go on from, at most `close` instructions short or at least
+    `close_pct` % matched."""
+    i, n = h.BACKENDS[w], short(r)
+    return 0 < n and (n <= i['close'] or 0 < i.get('close_pct', PCT) <= matched(r))
+
+
 def left(ag, x):
     """The helpers that may still try the waiting row x."""
-    return [w for w in helpers(ag.name) if there(w) and h.BACKENDS[w]['agent'] not in x['tried'] and short(x['r']) <= h.BACKENDS[w]['close']]
+    return [w for w in helpers(ag.name) if there(w) and h.BACKENDS[w]['agent'] not in x['tried'] and takes(w, x['r'])]
 
 
 def wait_for(ag, b, r):
@@ -127,7 +143,7 @@ def pick(ag, w, take=True):
     me, want = h.BACKENDS[w]['agent'], h.BACKENDS[w]['group']
     with F.LOCK:
         free = [(not only_line(b), len(x['tried']), short(x['r']), a, b, x) for b in ag.batches for a, x in (b.get('line') or {}).items()
-                if not x.get('by') and me not in x['tried'] and a not in b.get('released', []) and short(x['r']) <= h.BACKENDS[w]['close']]
+                if not x.get('by') and me not in x['tried'] and a not in b.get('released', []) and takes(w, x['r'])]
         if not free:
             return []
         more = any(b['queue'] or set(b['running']) - set(b.get('line') or {}) for b in ag.batches)   # the agent still works: more may miss

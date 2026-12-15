@@ -41,6 +41,7 @@ function helperFields(a) {
   const quota = ['codex-cli', 'agy-cli'].includes(a.connect);
   return [
     field(a, 'close', 'Close misses only: at most', 'this many instructions short, after all the tries of the agent it helps. Empty: every miss, one at a time', 'type="number" min="1" max="50"'),
+    !a.close ? '' : field(a, 'close_pct', '... or at least matched (%)', 'a bigger function goes to it this much matched, however many instructions are left. Empty: 95. 0: only the count above', 'type="number" min="0" max="99"'),
     !a.close ? '' : field(a, 'group', 'Functions per conversation', 'Empty: 5', 'type="number" min="1" max="10"'),
     !a.close ? '' : field(a, 'turns', 'Replies per conversation', 'at most. It ends sooner when four in a row bring nothing closer. Empty: 10', 'type="number" min="1" max="30"'),
     !a.close || !quota ? '' : field(a, 'keep', 'Quota to keep, 5 hours (%)', 'no new conversation when this much or less is left. Empty: 20', 'type="number" min="0" max="95"'),
