@@ -3,7 +3,7 @@
 // one way only: typed here, stored by the server, never sent back.
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const CONNECT = { direct: 'API key, direct', litellm: 'API key or cloud login, through LiteLLM', 'claude-cli': 'Claude subscription (claude CLI)', 'codex-cli': 'ChatGPT subscription (codex CLI)', 'opencode-cli': 'OpenCode free models (OpenCode app)' };
+const CONNECT = { direct: 'API key, direct', litellm: 'API key or cloud login, through LiteLLM', 'claude-cli': 'Claude subscription (claude CLI)', 'codex-cli': 'ChatGPT subscription (codex CLI)', 'opencode-cli': 'OpenCode free models (OpenCode app)', 'agy-cli': 'Google AI subscription (Antigravity CLI)' };
 let V = null;   // the last /api/settings answer
 let dirty = false;
 
@@ -33,47 +33,65 @@ const logo = p => p.logo ? `<div class="logo"><img src="${esc(p.logo)}" alt=""><
 const field = (a, k, label, help, attrs = '') => `<label class="f"><span>${label}</span><input data-k="${k}" value="${esc(a[k] ?? '')}" ${attrs} spellcheck="false">${help ? `<small>${help}</small>` : ''}</label>`;
 const pill = (on, off) => off ? '<span class="pill off">off</span>' : on ? '<span class="pill working"><span class="still"></span>running</span>' : '<span class="pill">stopped</span>';
 
+// a helper runs inside the fleet of the agent it helps
+const agentPill = (a, running) => a.helps && a.enabled !== false ? `<span class="pill ${running.includes(a.helps) ? 'working' : ''}">helps ${esc(a.helps)}</span>` : pill(running.includes(a.name), a.enabled === false);
+
+// a helper's own few settings: the rest of the form says nothing about it
+function helperFields(a) {
+  const quota = ['codex-cli', 'agy-cli'].includes(a.connect);
+  return [
+    field(a, 'close', 'Close misses only: at most', 'this many instructions short, after all the tries of the agent it helps. Empty: every miss, one at a time', 'type="number" min="1" max="50"'),
+    !a.close ? '' : field(a, 'group', 'Functions per conversation', 'Empty: 5', 'type="number" min="1" max="10"'),
+    !a.close ? '' : field(a, 'turns', 'Replies per conversation', 'at most. It ends sooner when four in a row bring nothing closer. Empty: 10', 'type="number" min="1" max="30"'),
+    !a.close || !quota ? '' : field(a, 'keep', 'Quota to keep, 5 hours (%)', 'no new conversation when this much or less is left. Empty: 20', 'type="number" min="0" max="95"'),
+    !a.close || !quota ? '' : field(a, 'keep_week', 'Quota to keep, week (%)', 'the same for the week. Empty: 10', 'type="number" min="0" max="95"'),
+  ].join('');
+}
+
 function agentForm(a, i) {
   const p = V.presets[a.preset] || {}, cli = a.connect.endsWith('-cli'), nokey = p.nokey || cli;
+  const jobs = V.settings.agents.filter(x => x.name && x.name !== a.name && !x.helps).map(x => x.name);
+  if (a.helps && !jobs.includes(a.helps)) jobs.push(a.helps);
+  const effort = cli && a.connect !== 'codex-cli' ? '' : `<label class="f"><span>Reasoning effort</span><select data-k="effort">${['', 'low', 'medium', 'high', 'max'].map(k => `<option value="${k}" ${(a.effort || '') === k ? 'selected' : ''}>${k || 'not sent'}</option>`).join('')}</select>${a.helps || cli ? '' : '<small>the several-variants loop asks for max on near misses and low after an unusable reply</small>'}</label>`;
   const keys = (a.keys || []).map((k, n) => `<span class="chip ${k.set ? 'hi' : 'lo'}">key ${n + 1} ${k.set ? 'saved' : 'empty'}<button class="x" data-drop="${esc(k.name)}" title="Remove key ${n + 1}" aria-label="Remove key ${n + 1}">✕</button></span>`).join('');
   const more = [
     a.connect === 'litellm' ? field(a, 'litellm_model', 'LiteLLM model', 'provider/model, as LiteLLM names it') : '',
     a.connect === 'litellm' ? field(a, 'base_url', 'API address', 'empty unless the provider needs one') : '',
     field(a, 'model', 'Model in your Agent line', 'empty: the model id'),
-    `<label class="f"><span>Search loop</span><select data-k="loop">${[['', 'One file per reply'], ['search', 'Several variants per reply']].map(([k, v]) => `<option value="${k}" ${(a.loop || '') === k ? 'selected' : ''}>${v}</option>`).join('')}</select><small>several variants: more compiles per reply, best with the Docker sandbox's open containers</small></label>`,
-    field(a, 'runs', 'Tries per function', 'compiles of the model\'s code, with several variants per reply. Empty: 20, 24 or 30 by size. More tries hold a hard function\'s slot longer', 'type="number" min="1" max="1000"'),
-    field(a, 'early_stop', 'Stop early after', 'with several variants per reply: a function below 80% of its instructions right is released after this many tries without a better score, and any function after 5 hours. Empty: never', 'type="number" min="0" max="1000"'),
-    field(a, 'pr_rows', 'Matches per PR', 'this many matches go out for review as soon as they are there, while the batch\'s slow functions run on in a draft. Empty: one PR per batch, a draft until its last function ends', 'type="number" min="1" max="200"'),
-    `<label class="f"><span>Rolling claims</span><input type="checkbox" class="switch" data-k="rolling" ${a.rolling === true ? 'checked' : ''}><small>free slots get new functions while slow ones keep running: small claims, and a PR for about every 20 matches (or Matches per PR). Off: a whole batch per claim</small></label>`,
-    `<label class="f"><span>Share near misses</span><input type="checkbox" class="switch" data-k="share_near" ${a.share_near === true ? 'checked' : ''}><small>the best code for functions that used all their tries and got 80% or more of the instructions right goes in the C++ repo\'s near-misses folder, with its PRs</small></label>`,
-    a.name === 'muse' ? `<label class="f"><span>Overnight mode</span><input type="checkbox" class="switch" data-k="overnight" ${a.overnight === true ? 'checked' : ''}><small>the Agents page runs this agent: rows sorted into tiers, and the hard ones handed to one Claude subscription (Sonnet, Opus) through the Claude CLI, after you confirm its usage credits are off. Off: the fleet's own loop, no Claude</small></label>` : '',
-    cli ? '' : `<label class="f"><span>Reasoning effort</span><select data-k="effort">${['', 'low', 'medium', 'high', 'max'].map(k => `<option value="${k}" ${(a.effort || '') === k ? 'selected' : ''}>${k || 'not sent'}</option>`).join('')}</select><small>the several-variants loop asks for max on near misses and low after an unusable reply</small></label>`,
+    a.helps && a.close ? '' : `<label class="f"><span>Search loop</span><select data-k="loop">${[['', 'One file per reply'], ['search', 'Several variants per reply']].map(([k, v]) => `<option value="${k}" ${(a.loop || '') === k ? 'selected' : ''}>${v}</option>`).join('')}</select><small>several variants: more compiles per reply, best with the Docker sandbox's open containers</small></label>`,
+    a.helps && a.close ? '' : field(a, 'runs', 'Tries per function', 'compiles of the model\'s code, with several variants per reply. Empty: 20, 24 or 30 by size. More tries hold a hard function\'s slot longer', 'type="number" min="1" max="1000"'),
+    a.helps ? '' : field(a, 'early_stop', 'Stop early after', 'with several variants per reply: a function below 80% of its instructions right is released after this many tries without a better score, and any function after 5 hours. Empty: never', 'type="number" min="0" max="1000"'),
+    a.helps ? '' : `<label class="f"><span>Share near misses</span><input type="checkbox" class="switch" data-k="share_near" ${a.share_near === true ? 'checked' : ''}><small>the best code for functions that used all their tries and got 80% or more of the instructions right goes in the C++ repo\'s near-misses folder, with its PRs</small></label>`,
+    a.name === 'muse' && !a.helps ? `<label class="f"><span>Overnight mode</span><input type="checkbox" class="switch" data-k="overnight" ${a.overnight === true ? 'checked' : ''}><small>the Agents page runs this agent: rows sorted into tiers, and the hard ones handed to one Claude subscription (Sonnet, Opus) through the Claude CLI, after you confirm its usage credits are off. Off: the fleet\'s own loop, no Claude</small></label>` : '',
+    a.helps ? '' : effort,
     cli ? '' : `<label class="f"><span>Stream replies</span><input type="checkbox" class="switch" data-k="stream" ${a.stream === true ? 'checked' : ''}><small>for a provider that drops long requests</small></label>`,
     p.usage_url ? field(a, 'usd_per_hour', 'Spending limit, dollars an hour', 'of the whole account, whoever uses it. 0: no limit', 'type="number" min="0" step="any"') : '',
-    field(a, 'helps', 'Only retries the misses of', 'another agent\'s name: this one then claims nothing and gives each row that agent misses one more try. Empty: it claims its own rows'),
     cli ? '' : field(a, 'max_tokens', 'Max tokens per reply', 'empty: 24000. Lower it if the provider refuses; 0 sends none', 'type="number" min="0"'),
   ].join('');
   return `<div class="agent agent-form${a.enabled === false ? ' offline' : ''}" data-i="${i}" data-name="${esc(a.name)}">
     <div class="a-head">${logo(p)}
       <div><div class="a-name">${esc(a.name || 'new agent')}</div><div class="a-model">${esc(a.api_model || p.label || 'Custom')}</div></div>
-      ${a.helps && a.enabled !== false ? `<span class="pill">helps ${esc(a.helps)}</span>` : pill(V.running.includes(a.name), a.enabled === false)}
+      ${agentPill(a, V.running)}
       <input type="checkbox" class="switch" data-k="enabled" ${a.enabled === false ? '' : 'checked'} title="Enabled" aria-label="${esc(a.name)} enabled"></div>
     <div class="fields">
       ${field(a, 'name', 'Name', 'Lowercase. Names your claims, branches and PRs.')}
       <label class="f"><span>How it connects</span><select data-k="connect">${Object.entries(CONNECT).map(([k, v]) => `<option value="${k}" ${a.connect === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       ${a.connect === 'direct' ? field(a, 'base_url', 'API address', 'base URL, before /chat/completions') : ''}
       ${field(a, 'api_model', 'Model id', cli ? 'empty: the CLI\'s default' : 'exactly as the provider names it')}
-      ${!cli && a.adaptive === true ? '' : field(a, 'jobs', 'Functions at the same time', '', 'type="number" min="1" max="16"')}
+      <label class="f"><span>Its job</span><select data-k="helps"><option value="">Claims functions of its own</option>${jobs.map(n => `<option value="${esc(n)}" ${a.helps === n ? 'selected' : ''}>Helps ${esc(n)}</option>`).join('')}</select><small>${a.helps ? `claims nothing: it takes over functions ${esc(a.helps)} missed, and its matches go in ${esc(a.helps)}'s PRs. Restart ${esc(a.helps)} after a change here` : 'or takes over functions another agent missed'}</small></label>
+      ${a.helps ? effort + helperFields(a) : `${!cli && a.adaptive === true ? '' : field(a, 'jobs', 'Functions at the same time', (a.keys || []).length > 1 ? `for each key: with your ${a.keys.length} keys, up to ${a.keys.length} times as many` : 'for each key', 'type="number" min="1" max="16"')}
       ${cli ? '' : `<label class="f"><span>As many as the provider keeps up with</span><input type="checkbox" class="switch" data-k="adaptive" ${a.adaptive === true ? 'checked' : ''}><small>${a.adaptive === true ? 'on: functions at the same time rise while more of them bring more output, and drop when the provider refuses' : 'sets the functions at the same time by itself, from the replies that come back'}</small></label>`}
-      ${field(a, 'batch', 'Functions per batch (one PR)', a.rolling === true ? 'not used: rolling claims are on (More options)' : '', 'type="number" min="1" max="200"')}
-      ${field(a, 'max_bytes', 'Biggest function, bytes', 'the agent claims none bigger, and the smallest first. Empty: 256. Bigger ones match less often and make longer prompts', 'type="number" min="1" max="100000"')}
+      <label class="f"><span>Rolling claims</span><input type="checkbox" class="switch" data-k="rolling" ${a.rolling === true ? 'checked' : ''}><small>${a.rolling === true ? 'on: free slots get new functions while slow ones keep running' : 'off: a whole batch per claim, once half the slots are free. On: free slots get new functions while slow ones keep running. Ask the repo manager first: more, smaller claims'}</small></label>
+      ${a.rolling === true ? '' : field(a, 'batch', 'Functions per claim', a.pr_rows ? 'claimed together, as one batch' : 'claimed together, as one batch with one PR', 'type="number" min="1" max="200"')}
+      ${field(a, 'pr_rows', 'Matches per PR', `a PR goes out for review at this many matches, while slow functions run on in a draft. It grows past that while your other open PRs reach the PR limit. Empty: ${a.rolling === true ? '20' : 'one PR per batch'}`, 'type="number" min="1" max="200"')}
+      ${field(a, 'max_bytes', 'Biggest function, bytes', 'the agent claims none bigger, and the smallest first. Empty: 256. Bigger ones match less often and make longer prompts', 'type="number" min="1" max="100000"')}`}
     </div>
     <details class="more"><summary>More options</summary><div class="fields">${more}</div></details>
     <div class="row">${nokey ? `<span class="small muted">${a.connect === 'opencode-cli' ? 'No key: OpenCode\'s free models, through the OpenCode app on this PC. Its daily free limit applies. Its agent can\'t run commands, edit files, fetch web pages or read your files here, and none of your own OpenCode settings, plugins or MCP servers load.' : cli ? 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.' : 'No key: it signs in with <span class="mono">aws login</span>.'}</span>`
       : `<div class="keys">${keys || '<span class="chip lo">no key yet</span>'}</div>
          <div class="keyrow"><input type="password" class="newkey" placeholder="Paste an API key" autocomplete="off" aria-label="New API key for ${esc(a.name)}"><button data-act="key">Add key</button></div>`}</div>
     <div class="a-foot"><button data-act="test" title="One tiny request through the same code the fleet uses">Test</button>
-      <button data-act="dryrun" title="nextbatch picks rows for this agent and posts nothing">Dry-run claim</button>
+      <button data-act="dryrun" ${a.helps ? 'hidden' : ''} title="nextbatch picks rows for this agent and posts nothing">Dry-run claim</button>
       <button data-act="restart" ${V.running.includes(a.name) ? '' : 'hidden'}>Restart</button>
       <button data-act="remove" class="quiet">Remove</button></div>
     <div class="joblog" data-log="${esc(a.name)}"></div></div>`;
@@ -100,7 +118,7 @@ function readForm() {
 function draw(o) {
   V = o;
   const s = o.settings;
-  $('#me').innerHTML = o.me ? `<span class="dot on"></span> ${esc(o.me)}` : '<span class="bad">not signed in: run <span class="mono">gh auth login</span></span>';
+  $('#me').innerHTML = o.me ? `<span class="dot on"></span> ${esc(o.me)}${o.push == null ? '' : ` <span class="small muted">· pushing to ${o.push ? `your fork <span class="mono">${esc(o.push)}</span>` : 'the C++ repo'}</span>`}` : '<span class="bad">not signed in: run <span class="mono">gh auth login</span></span>';
   for (const k of ['xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs']) $('#' + k).value = s[k] ?? '';
   $('#report_to_map').checked = !!s.report_to_map;
   $('#agents').innerHTML = s.agents.map(agentForm).join('') + addTile(o);
@@ -184,7 +202,7 @@ function drawAcl(a) {   // this app's folder, code or keys that other accounts o
   const pol = Object.entries(a?.policy || {});   // Codex's or OpenCode's settings folder (an admin's step) or files there (your OK),
   $('#aclwarn').hidden = !o.length && !pol.length;   // each only while an enabled agent uses it
   $('#aclwarn').innerHTML = pol.map(([n, w]) => {
-    const name = n === 'codex' ? 'Codex' : 'OpenCode', [why, ...fix] = w.split('\n');
+    const name = { codex: 'Codex', opencode: 'OpenCode', agy: 'The Antigravity CLI' }[n], [why, ...fix] = w.split('\n');
     return hid.has(n) ? fold(n, `${name} stays off on this PC until an admin runs lock-ai-settings.cmd.`) : `<div class="warn mapwait">
     <b>${name} won't run on this PC yet:</b> ${/haven't OK'd/.test(why) ? 'its machine-wide settings folder holds files you haven\'t OK\'d.' : 'other accounts on this PC could change the settings it obeys.'}
     <details class="fix"><summary>Show the fix</summary><p>${esc(why)}</p><p>${esc(fix.join(' '))}
@@ -265,12 +283,12 @@ function drawLive(o) {
   $('#fleet-state').className = 'fleet-state ' + (on ? 'on' : 'off');
   $('#fleet-state').textContent = on ? 'Running' : 'Stopped';
   $('#b-up').classList.toggle('primary', !on);   // the button that matters now stands out
-  $('#fleet-agents').innerHTML = V.settings.agents.map(a => `<span class="fa">${esc(a.name)} ${pill(o.running.includes(a.name), a.enabled === false)}</span>`).join('')
+  $('#fleet-agents').innerHTML = V.settings.agents.map(a => `<span class="fa">${esc(a.name)} ${agentPill(a, o.running)}</span>`).join('')
     || '<span class="muted small">No agents yet: add one below.</span>';
   $('#fleet-age').textContent = 'checked ' + new Date().toLocaleTimeString();
   for (const el of document.querySelectorAll('.agent-form')) {   // pills and Restart follow the fleet without redrawing the forms
     const a = V.settings.agents[+el.dataset.i], run = o.running.includes(a.name);
-    el.querySelector('.pill').outerHTML = pill(run, a.enabled === false);
+    el.querySelector('.pill').outerHTML = agentPill(a, o.running);
     el.querySelector('[data-act="restart"]').hidden = !run;
   }
   // the setup card shows whichever of Check setup / Set up repos ran last
@@ -363,7 +381,13 @@ $('#agents').onclick = async e => {
   } catch (err) { /* shown in #err */ }
 };
 // a change of connection shows that connection's fields
-$('#agents').onchange = e => { if (['connect', 'adaptive'].includes(e.target.dataset.k)) { V.settings = readForm(); draw(V); } };
+$('#agents').onchange = e => {
+  const k = e.target.dataset.k, i = e.target.closest('.agent-form')?.dataset.i;
+  if (!['connect', 'adaptive', 'helps', 'close', 'rolling', 'pr_rows'].includes(k)) return;
+  V.settings = readForm();
+  if (k === 'helps' && e.target.value && V.settings.agents[+i].close === undefined) V.settings.agents[+i].close = 5;   // a new helper: close misses
+  draw(V);
+};
 const fleet = action => async () => {
   try {
     if (dirty) await save();

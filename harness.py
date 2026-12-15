@@ -16,7 +16,7 @@ Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: 
 (the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
 matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
 """
-import argparse, concurrent.futures as cf, contextlib, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, concurrent.futures as cf, contextlib, datetime, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config
 import harness_feedback as hf
@@ -88,6 +88,11 @@ CODEX_OFF = ('shell_tool', 'unified_exec', 'code_mode_host', 'apps', 'plugins', 
              'skill_mcp_dependency_install')
 OPENCODE_DENY = ('bash', 'edit', 'glob', 'grep', 'list', 'webfetch', 'websearch', 'task', 'external_directory', 'todowrite', 'lsp', 'skill',
                  'question', 'doom_loop')
+# The Antigravity CLI has no switch for no tools, so each kind of action they ask leave for is denied by name (a deny goes over
+# every other rule, for its subagents too; tried on 1.5.30: files, commands, web pages and MCP all refused). Its web search
+# asks no leave: it sees the prompt alone
+AGY_SETTINGS = json.dumps({'toolPermission': 'strict', 'allowNonWorkspaceAccess': False, 'permissions': {'deny': [
+    x + '(*)' for x in ('command', 'read_file', 'write_file', 'read_url', 'execute_url', 'mcp')]}})
 CODEX_FEATURES = {}   # `codex features list` with CODEX_OFF, read once: code_mode_host must be off
 
 
@@ -130,28 +135,43 @@ def codex_home_done(real, home, before):
         shutil.rmtree(home, ignore_errors=True)
 
 
+def own_home(home):
+    """The environment that gives a CLI a home, data and temp folders of its own in `home`, so none of the user's settings,
+    rules, plugins, MCP servers or conversations load, and what it writes goes with the folder."""
+    u = os.path.join(home, 'profile')
+    os.makedirs(os.path.join(u, 'tmp'), exist_ok=True)
+    return dict(USERPROFILE=u, HOME=u, APPDATA=os.path.join(u, 'AppData', 'Roaming'), LOCALAPPDATA=os.path.join(u, 'AppData', 'Local'),
+                XDG_DATA_HOME=os.path.join(u, 'data'), XDG_CACHE_HOME=os.path.join(u, 'cache'), XDG_STATE_HOME=os.path.join(u, 'state'),
+                TMP=os.path.join(u, 'tmp'), TEMP=os.path.join(u, 'tmp'))
+
+
+def agy_env(home):
+    return dict(os.environ, **own_home(home), AGY_CLI_DISABLE_AUTO_UPDATE='1')   # (its sign-in is in Windows' own credential store)
+
+
 def cli_cmd(b, work, home):
     """(argv, stdin prefix, env) for one CLI run in the empty folder `work`, with its config in the throwaway folder `home`."""
+    if b['connect'] == 'agy-cli':
+        return ([config.exe('agy'), '--disable-slash-commands', '--sandbox', '--settings', AGY_SETTINGS, '--output-format', 'json',
+                 *(['--model=' + b['api_model']] if b['api_model'] else [])],
+                'Answer in text only. Do not use any tools or subagents, search the web, run commands, or read or write files.\n\n', agy_env(home))
     if b['connect'] == 'opencode-cli':
         # OpenCode serves its free models only to its stock agent, which has tools: denied, and its config is an empty folder
         # (each model goes as --model=VALUE: one that starts with '-' is a value, never a switch such as --share). Its home,
         # data, cache, state and temp folders are throwaway ones too: it reads ~/.opencode as config, opencode.json merged
         # in and plugin/*.js run as code, and other accounts may write there. --pure: no plugin, so none is installed
-        u = os.path.join(home, 'profile')
-        os.makedirs(os.path.join(u, 'tmp'), exist_ok=True)
         return ([config.exe('opencode'), 'run', '--pure', '--format', 'json', '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')],
                 'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n',
                 dict(os.environ, OPENCODE_PERMISSION=opencode_permission(work), OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_CLAUDE_CODE='1',
                      OPENCODE_DISABLE_AUTOUPDATE='1',   # (it runs from its copy: config.copy_in, which an update would change)
-                     XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode', USERPROFILE=u, HOME=u, APPDATA=os.path.join(u, 'AppData', 'Roaming'),
-                     LOCALAPPDATA=os.path.join(u, 'AppData', 'Local'), XDG_DATA_HOME=os.path.join(u, 'data'), XDG_CACHE_HOME=os.path.join(u, 'cache'),
-                     XDG_STATE_HOME=os.path.join(u, 'state'), TMP=os.path.join(u, 'tmp'), TEMP=os.path.join(u, 'tmp')))
+                     XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode', **own_home(home)))
     if b['connect'] == 'claude-cli':   # --safe-mode: no CLAUDE.md, skills, plugins, hooks, MCP servers or custom agents
         return ([config.exe('claude'), '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
                  '--no-session-persistence', '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
                  *(['--model=' + b['api_model']] if b['api_model'] else [])], '', dict(os.environ, DISABLE_AUTOUPDATER='1'))
     return ([config.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--strict-config', '--ignore-rules',
              '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', work,
+             *(['-c', 'model_reasoning_effort="%s"' % {'max': 'xhigh'}.get(b['effort'], b['effort'])] if b.get('effort') else []),
              '--json', '-o', work + '/reply.txt', *(['--model=' + b['api_model']] if b['api_model'] else []), '-'], '', dict(os.environ, CODEX_HOME=home))
 
 
@@ -424,8 +444,91 @@ def opencode_reply(out, usage):
     return reply
 
 
+def agy_reply(out, err, usage):
+    """The reply in the Antigravity CLI's --output-format json answer."""
+    try:
+        o = json.loads(out[out.index('{'):])
+    except ValueError:
+        raise RuntimeError('agy: %s' % (out or err)[-300:]) from None
+    u = o.get('usage') or {}
+    usage[0] += u.get('input_tokens', 0) + u.get('cache_read_tokens', 0); usage[1] += u.get('output_tokens', 0)
+    if o.get('status') != 'SUCCESS' or not (o.get('response') or '').strip():
+        raise RuntimeError('agy: %s' % (o.get('error') or o.get('response') or err or out)[-300:])
+    return o['response']
+
+
+def quota(b):
+    """What's left of a subscription, from its CLI, without a model call: {'five': % of the 5-hour limit, 'week': % of the weekly
+    one, 'resets': when the 5-hour one starts over, 'week_resets'} (a limit the plan doesn't have: 100, 0). None for a
+    connection that can't say."""
+    if b['connect'] == 'agy-cli':
+        home = tempfile.mkdtemp(prefix='lsc4-cfg-')
+        try:
+            r = subprocess.run([config.exe('agy'), 'usage'], stdin=subprocess.DEVNULL, cwd=home, capture_output=True, text=True, encoding='utf-8',
+                               errors='replace', timeout=120, creationflags=config.NOWIN, env=agy_env(home))
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+        return agy_quota(r.stdout, b['api_model'])
+    if b['connect'] == 'codex-cli':
+        real, home, before = codex_home()
+        try:
+            return codex_quota(home)
+        finally:
+            codex_home_done(real, home, before)
+    return None
+
+
+def agy_quota(out, model):
+    """quota() from `agy usage`: lines of group, limit, % left and reset time, by tabs; Gemini's models have limits of their own."""
+    group = 'Gemini Models' if model.startswith('gemini') or not model else 'Claude and GPT models'
+    got = {c[1].strip(): c[2:] for c in (l.split('\t') for l in out.splitlines()) if len(c) >= 3 and c[0].strip() == group}
+    def one(name):
+        c = got[name]
+        at = c[1].strip() if len(c) > 1 else ''
+        return float(c[0].strip().rstrip('%')), datetime.datetime.fromisoformat(at.replace('Z', '+00:00')).timestamp() if at else 0
+    try:
+        (five, resets), (week, wr) = one('Five Hour Limit Remaining'), one('Weekly Limit Remaining')
+    except (KeyError, ValueError, IndexError):
+        raise RuntimeError('agy usage: no limits in its answer') from None
+    return dict(five=five, week=week, resets=resets, week_resets=wr)
+
+
+def codex_quota(home):
+    """quota() from `codex app-server` (JSON-RPC account/rateLimits/read)."""
+    p = subprocess.Popen([config.exe('codex'), 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                         encoding='utf-8', cwd=home, env=dict(os.environ, CODEX_HOME=home), creationflags=config.NOWIN)
+    timer = threading.Timer(60, p.kill)
+    timer.start()
+    try:
+        for o in ({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'lsc4-fleet', 'version': '1'}}},
+                  {'method': 'initialized'}, {'id': 2, 'method': 'account/rateLimits/read'}):
+            p.stdin.write(json.dumps(dict(o, jsonrpc='2.0')) + '\n')
+        p.stdin.flush()
+        for line in p.stdout:
+            o = json.loads(line)
+            if o.get('id') == 2:
+                return codex_windows((o.get('result') or {}).get('rateLimits') or {})
+        raise RuntimeError('codex app-server gave no answer')
+    finally:
+        timer.cancel()
+        p.kill()
+        p.wait()
+
+
+def codex_windows(rl):
+    """Codex's limits as quota gives them: a window of up to a day is the short one, a longer one the week's, and one that
+    doesn't say its length counts as both. The fuller one counts when two are of a kind."""
+    w = [x for x in (rl.get('primary'), rl.get('secondary')) if x]
+    if not w:
+        raise RuntimeError('codex app-server: no limits in its answer')
+    used = lambda x: x.get('usedPercent') or 0
+    five, week = (max([x for x in w if not x.get('windowDurationMins') or (x['windowDurationMins'] <= 1440) == day], key=used, default={}) for day in (True, False))
+    return dict(five=100 - (five.get('usedPercent') or 0), week=100 - (week.get('usedPercent') or 0), resets=five.get('resetsAt') or 0,
+                week_resets=week.get('resetsAt') or 0)
+
+
 def ask_cli(b, messages, usage):
-    """One reply from your Claude or ChatGPT subscription, or OpenCode's free models, through its CLI, run in an empty folder."""
+    """One reply from your Claude, ChatGPT or Google AI subscription, or OpenCode's free models, through its CLI, run in an empty folder."""
     tmp = tempfile.mkdtemp(prefix='lsc4-')
     real, home, before = codex_home() if b['connect'] == 'codex-cli' else (None, tempfile.mkdtemp(prefix='lsc4-cfg-'), b'')
     try:
@@ -435,6 +538,9 @@ def ask_cli(b, messages, usage):
         if b['connect'] == 'opencode-cli':
             r = run()
             return opencode_reply(r.stdout + r.stderr[-300:] * (not r.stdout.strip()), usage)
+        if b['connect'] == 'agy-cli':
+            r = run()
+            return agy_reply(r.stdout, r.stderr, usage)
         if b['connect'] == 'claude-cli':
             r = run()
             o = json.loads(r.stdout or '{}')
@@ -1379,7 +1485,7 @@ def selftest():
         compile_text(wt, '#include "8221CA08.cpp"\nint f();', '82000010', 'Sub_82000010', '/O2')
         assert [s[1] for s in seen] == [['82000010.cpp'], ['82000010.cpp', '8221CA08.cpp', 'common.h']], [s[1] for s in seen]
         c = config.pins()['cl']
-        assert c.startswith(config.RUN + '/xdk-') and all(s[2]['env']['INCLUDE'] == c + '/include/xbox' and s[2]['env']['XBOX_CL'] == c + '/bin/win32/cl.exe'
+        assert c.startswith(config.RUN + '/xdk-') and all(s[2]['env']['INCLUDE'] == c + '/include/xbox' and s[2]['env'].get('LSC4_CL', s[2]['env']['XBOX_CL']) == c + '/bin/win32/cl.exe'
                                                        and s[2]['cwd'] == os.path.dirname(s[0]) and s[3] == config.COMPILE_SECS for s in seen)
         assert seen[1][4] == open(wt + '/src/8221CA08.cpp', 'rb').read()   # the bytes the check read, as they are
         # shared structs (STRUCTS.md): the folder holds them as src/ does, so "../../common.h" in a header reads src/'s
@@ -1416,7 +1522,7 @@ def selftest():
     os.makedirs(x + '/bin/win32'); os.makedirs(x + '/include/xbox'); open(x + '/bin/win32/cl.exe', 'w').write('cl')
     config.run_tree = lambda a, secs, **k: type('R', (), {'returncode': 2, 'stdout': '82000010.cpp\n%s(1) : error C2065: \'q\' : undeclared identifier\n'
                                                           '%s/include\\xbox/xtl.h(9) : error C2143: syntax error : missing \';\'\n' % (
-                                                              a[2], k['env']['XBOX_CL'][:-len('/bin/win32/cl.exe')].upper()), 'stderr': ''})   # (its copy's)
+                                                              a[2], k['env'].get('LSC4_CL', k['env']['XBOX_CL'])[:-len('/bin/win32/cl.exe')].upper()), 'stderr': ''})   # (its copy's)
     try:
         f = feedback(compile_text(tempfile.gettempdir(), 'int f();', '82000010', 'Sub_82000010', '/O2'))
     finally:
@@ -1692,10 +1798,12 @@ def selftest_lockdown():
             h = k['env']['CODEX_HOME']
             cfg.append(open(h + '/config.toml', encoding='utf-8').read())
             open(h + '/new', 'wb').write(b'new sign-in'); os.replace(h + '/new', h + '/auth.json')
-        return types.SimpleNamespace(stdout='{"type":"text","part":{"text":"reply"},"result":"reply"}', stderr='', returncode=0)
+        return types.SimpleNamespace(stdout='{"type":"text","part":{"text":"reply"},"result":"reply","status":"SUCCESS","response":"reply"}', stderr='', returncode=0)
     subprocess.run, os.environ['CODEX_HOME'], ke = fake, cx_real, config.exe
     config.exe = lambda n: 'C:/run/%s-1/%s.exe' % (n, n)   # each from its checked copy (config.exe; its own test is config's)
     try:
+        assert ask_cli({'connect': 'agy-cli', 'api_model': 'gemini-x'}, [{'role': 'user', 'content': 'x'}], [0, 0]) == 'reply'
+        (ag, ag_env), got[:] = got[0], []
         for c in ('opencode-cli', 'claude-cli', 'codex-cli'):
             assert ask_cli({'connect': c, 'api_model': ''}, [{'role': 'user', 'content': 'x'}], [0, 0]) == 'reply'
         CODEX_FEATURES.clear(); feats[0] = feats[0].replace('false', 'true'); n = len(got)
@@ -1709,8 +1817,34 @@ def selftest_lockdown():
     assert [c[0] for c in (oc, cl, ft, cx)] == ['C:/run/%s-1/%s.exe' % (n, n) for n in ('opencode', 'claude', 'codex', 'codex')]
     assert oc_env['OPENCODE_DISABLE_AUTOUPDATE'] == '1' and cl_env['DISABLE_AUTOUPDATER'] == '1'   # an update would change the copy
     config.exe = lambda n: 'C:/run/%s-1/%s.exe' % (n, n)
-    for c in ('opencode-cli', 'claude-cli', 'codex-cli'):   # the review's case: a model that starts with '-' stays a value
-        argv = cli_cmd({'connect': c, 'api_model': '--share'}, 'W', 'H')[0]
+    # the Antigravity CLI: every kind of action denied by name, a home of its own (gone afterwards), no update of its copy
+    deny = json.loads(ag[ag.index('--settings') + 1])
+    assert set(deny['permissions']['deny']) == {x + '(*)' for x in ('command', 'read_file', 'write_file', 'read_url', 'execute_url', 'mcp')} and \
+        'allow' not in deny['permissions'] and deny['toolPermission'] == 'strict' and '--sandbox' in ag and not [x for x in ag if 'skip-permissions' in x], ag
+    assert ag_env['AGY_CLI_DISABLE_AUTO_UPDATE'] == '1' and ag_env['USERPROFILE'] != os.environ.get('USERPROFILE') and not os.path.exists(ag_env['USERPROFILE'])
+    u = [0, 0]
+    assert agy_reply('note\n{"status":"SUCCESS","response":"hi","usage":{"input_tokens":5,"output_tokens":2,"cache_read_tokens":7}}', '', u) == 'hi' and u == [12, 2]
+    for bad in ('', 'x {', '{"status":"ERROR","error":"usage limit reached"}', '{"status":"SUCCESS","response":" "}'):
+        try:
+            agy_reply(bad, 'why', [0, 0]); assert False, bad
+        except RuntimeError as e:
+            assert str(e).startswith('agy: '), e
+    out = ('Gemini Models\tWeekly Limit Remaining\t75%\t2026-12-19T22:31:34Z\r\nGemini Models\tFive Hour Limit Remaining\t15%\t2026-12-14T23:56:00Z\r\n'
+           'Claude and GPT models\tWeekly Limit Remaining\t100%\t\r\nClaude and GPT models\tFive Hour Limit Remaining\t100%\r\n')
+    assert agy_quota(out, 'gemini-4') == dict(five=15, week=75, resets=1797292560, week_resets=1797719494), agy_quota(out, 'gemini-4')
+    assert agy_quota(out, 'claude-opus-5-5-high') == dict(five=100, week=100, resets=0, week_resets=0)
+    for f, x in ((lambda: agy_quota('Sign in first', ''), 'agy usage'), (lambda: codex_windows({}), 'codex app-server')):
+        try:
+            f(); assert False
+        except RuntimeError as e:
+            assert x in str(e)
+    assert codex_windows({'primary': {'usedPercent': 87, 'windowDurationMins': 300, 'resetsAt': 9}, 'secondary': None}) == dict(five=13, week=100, resets=9, week_resets=0)
+    for mins, want in ((43200, (100, 5)), (None, (5, 5)), (60, (5, 100))):
+        assert tuple(codex_windows({'primary': {'usedPercent': 95, 'windowDurationMins': mins}})[k] for k in ('five', 'week')) == want, mins
+    assert 'model_reasoning_effort="xhigh"' in cli_cmd({'connect': 'codex-cli', 'api_model': '', 'effort': 'max'}, 'W', 'H')[0] and not any(
+        'effort' in x for x in cli_cmd({'connect': 'codex-cli', 'api_model': ''}, 'W', 'H')[0])
+    for c in ('opencode-cli', 'claude-cli', 'codex-cli', 'agy-cli'):   # the review's case: a model that starts with '-' stays a value
+        argv = cli_cmd({'connect': c, 'api_model': '--share'}, 'W', tempfile.mkdtemp())[0]
         assert '--model=--share' in argv and '--share' not in argv and '-m' not in argv, argv
     config.exe = ke
     deny = json.loads(oc_env['OPENCODE_PERMISSION'])

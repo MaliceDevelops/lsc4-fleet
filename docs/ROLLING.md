@@ -3,7 +3,7 @@
 Normally an agent claims a batch, works through it, opens one PR and claims again once half its slots are free. A few hard
 functions at the end leave the other slots empty, and misses go back to everyone only when the batch closes.
 
-With `"rolling": true` (**Rolling claims**, under the agent's More options; off unless you turn it on) one batch goes on:
+With `"rolling": true` (**Rolling claims**, on the agent's card; off unless you turn it on) one batch goes on:
 
 1. The first claim has one row per slot.
 2. The first match opens a **draft PR**. Its text lists every row still running: `nextbatch.py` refuses a new claim while you

@@ -19,7 +19,19 @@ os.environ['NoDefaultCurrentDirectoryInExePath'] = '1'
 # time (find).
 FIND_PATH = os.environ.setdefault('LSC4_FIND_PATH', os.environ.get('PATH', ''))
 WINDIR = os.environ.get('SystemRoot') or 'C:\\Windows'
-SYS_PATH = [WINDIR + '\\System32', WINDIR, WINDIR + '\\System32\\Wbem', WINDIR + '\\System32\\WindowsPowerShell\\v1.0']
+SYS_PATH = ([WINDIR + '\\System32', WINDIR, WINDIR + '\\System32\\Wbem', WINDIR + '\\System32\\WindowsPowerShell\\v1.0']
+            if os.name == 'nt' else ['/usr/bin', '/bin', '/usr/sbin', '/sbin'])   # (macOS/Linux: the system's own, root's only)
+VBIN, EXT = ('Scripts', '.exe') if os.name == 'nt' else ('bin', '')   # a venv's programs folder, and a program's suffix
+if os.name != 'nt':   # macOS starts a process with room for 256 open files: a fleet of hundreds of workers (each with its
+    import resource   # pipes, logs and sockets) runs out at once ("Too many open files"). Raise it as far as we may.
+    _soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    for _n in (65536, 24576, 10240, 4096):
+        if _n > _soft and (_hard == resource.RLIM_INFINITY or _n <= _hard):
+            try:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (_n, _hard))
+                break
+            except (ValueError, OSError):
+                continue
 
 HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/')
 STATE = HERE + '/state'
@@ -29,16 +41,19 @@ PY = sys.executable.replace('\\', '/')
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker after it
 
-DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4',
+DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'agents': [], 'report_to_map': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
 # (on for a new install, see load(); an older settings.json without it keeps it off)
+# The project's repos before they moved to LSC4Team. GitHub forwards most calls, but not its search, so with the old name
+# `gh pr list --author` finds none of your PRs: the PR limit and the conflict merge saw none. load() reads them as the new.
+MOVED = {'supersloppers/large-steal-car-4-cpp': DEFAULTS['cpp_repo'], 'supersloppers/large-steal-car-4': DEFAULTS['rust_repo']}
 
 # What the settings page offers. connect: direct (OpenAI-format chat completions, key sent to base_url), litellm (a local
 # LiteLLM proxy translates; for providers that don't speak that format), claude-cli / codex-cli (your subscription),
-# opencode-cli (OpenCode's free models, through the OpenCode app).
+# opencode-cli (OpenCode's free models, through the OpenCode app), agy-cli (your Google AI subscription).
 PRESETS = {
     'muse': dict(label='Meta Muse', connect='direct', base_url='https://api.meta.ai/v1', api_model='muse-ember-1.1', logo='meta.svg'),
     'deepseek': dict(label='DeepSeek', connect='direct', base_url='https://api.deepseek.com/v1', api_model='deepseek-chat'),
@@ -68,6 +83,7 @@ PRESETS = {
     'claude-cli': dict(label='Claude subscription (claude CLI)', connect='claude-cli', api_model='claude-opus-5-5', nokey=True,
                        logo='claude-code.svg'),
     'codex-cli': dict(label='ChatGPT subscription (codex CLI)', connect='codex-cli', api_model='', nokey=True, logo='openai.svg'),
+    'agy-cli': dict(label='Google AI subscription (Antigravity CLI)', connect='agy-cli', api_model='gemini-4-neon-high', nokey=True),
 }
 
 
@@ -75,6 +91,8 @@ def load():
     s = dict(DEFAULTS)
     if os.path.exists(SETTINGS_FILE):
         s.update(json.load(open(SETTINGS_FILE, encoding='utf-8')))
+        for k in ('cpp_repo', 'rust_repo'):
+            s[k] = MOVED.get(str(s[k]).lower(), s[k])
     else:
         s['report_to_map'] = True   # a new install shows its board on the LSC4 website; existing ones keep what they had
     return s
@@ -240,6 +258,19 @@ def me():
     return ME[0]
 
 
+PUSH = {}
+
+
+def can_push(repo):
+    """Whether your gh account may push branches to repo (Triage may not: the fleet then pushes to your fork). Asked once."""
+    if repo not in PUSH:
+        r = subprocess.run([exe('gh'), 'api', 'repos/' + repo, '--jq', '.permissions.push'], capture_output=True, text=True, creationflags=NOWIN)
+        if r.returncode:
+            raise RuntimeError('gh api repos/%s: %s' % (repo, (r.stderr or r.stdout).strip()[-200:]))
+        PUSH[repo] = r.stdout.strip() == 'true'
+    return PUSH[repo]
+
+
 def workers(s=None):
     """Every enabled agent's workers, one per API key (one for key-less connects), in settings order:
     {worker: dict(agent, model, connect, url, key, api_model, port, line, logo, litellm)}."""
@@ -262,6 +293,8 @@ def workers(s=None):
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
                      share_near=a.get('share_near') is True,   # fleet.share
                      overnight=a.get('overnight') is True,   # fleet.routed: a muse agent's overnight mode (overnight.py, the Agents page)
+                     close=int(a.get('close') or 0), group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),   # helper.py
+                     keep=int(a.get('keep', 20)), keep_week=int(a.get('keep_week', 10)),
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
                      # (asked with the key, so only while the calls go to the preset's own address)
                      usage_url=p.get('usage_url') if a.get('base_url', '').rstrip('/') == p.get('base_url') else None, line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
@@ -306,14 +339,14 @@ def litellm_config(a):
 LITELLM = 'litellm[proxy]==1.112.2'   # pinned: a new LiteLLM release runs here only once this line and the file below name it
 LITELLM_REQ = HERE + '/litellm-requirements.txt'   # it and every package it pulls in (botocore[crt] too), each by hash
 LITELLM_VENV = STATE + '/litellm'
-UV = os.path.dirname(PY) + '/uv.exe'   # uv as requirements.txt pins it, by its hash, in this app's .venv (start.cmd): Astral
+UV = os.path.dirname(PY) + '/uv' + EXT   # uv as requirements.txt pins it, by its hash, in this app's .venv (start.cmd): Astral
 # doesn't sign uv.exe, so the one on your PATH can't be checked as claude, codex and opencode are (SIGNERS)
 
 
 def litellm_exe(install=False):
     """LiteLLM as LITELLM_REQ pins it, in its own venv. With install (Start fleet, one process for all the fleets): made
     again when that file changed, with uv (UV) pip install --require-hashes, so a package that isn't the one pinned stops it."""
-    lx, mark = LITELLM_VENV + '/Scripts/litellm.exe', LITELLM_VENV + '/pinned.sha256'
+    lx, mark = LITELLM_VENV + '/%s/litellm%s' % (VBIN, EXT), LITELLM_VENV + '/pinned.sha256'
     h = hashlib.sha256(open(LITELLM_REQ, 'rb').read()).hexdigest()
     try:
         if os.path.exists(lx) and open(mark, encoding='ascii').read() == h:
@@ -330,7 +363,7 @@ def litellm_exe(install=False):
         raise OSError("uv isn't in this app's .venv: run start.cmd again (it installs uv from requirements.txt)")
     for a in (['venv', '-q', '--no-config', '--python', getattr(sys, '_base_executable', sys.executable), LITELLM_VENV],
               ['pip', 'install', '-q', '--no-config', '--no-build', '--index-url', 'https://pypi.org/simple', '--require-hashes',
-               '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/Scripts/python.exe']):
+               '-r', LITELLM_REQ, '--python', LITELLM_VENV + '/%s/python%s' % (VBIN, EXT)]):
         r = subprocess.run([UV, *a], cwd=HERE, env=env, capture_output=True, text=True, errors='replace', timeout=900, creationflags=NOWIN)
         if r.returncode:
             raise OSError('uv %s: %s' % (a[0], (r.stdout + r.stderr).strip()[-300:]))
@@ -363,6 +396,8 @@ COMPILE_SECS = 120   # one compile's limit: a template that doubles at each step
 def run_tree(argv, secs, **kw):
     """subprocess.run with text output that, past secs, ends argv's whole process tree (cl.exe under match.py too),
     then returns what it printed, with a line saying so; returncode is then not 0."""
+    if os.name != 'nt':
+        kw.setdefault('start_new_session', True)   # (its own process group: stop_tree ends all of it)
     with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace', creationflags=NOWIN, **kw) as p:
         job = job_of(p)
         try:
@@ -395,7 +430,15 @@ def job_of(p):
 
 def stop_tree(p, job=None):
     """End p and all it started: taskkill /T, and its job as well (job_of), so that a taskkill that can't run (changed
-    since you OK'd it, or gone) still leaves nothing of it running; p itself last."""
+    since you OK'd it, or gone) still leaves nothing of it running; p itself last. (macOS/Linux: its process group.)"""
+    if os.name != 'nt':
+        import signal
+        try:
+            os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+        except OSError:
+            pass
+        p.kill()
+        return
     try:
         subprocess.run([exe('taskkill'), '/PID', str(p.pid), '/T', '/F'], capture_output=True, timeout=60, creationflags=NOWIN)
     except (RuntimeError, OSError, subprocess.SubprocessError):
@@ -410,6 +453,9 @@ def stop_tree(p, job=None):
 def launch(argv, cwd, logpath, env=None):
     """Start a process with no window that outlives this one and the terminal or Claude Code session (breaks away from its job)."""
     with open(logpath, 'ab') as f:   # CREATE_NO_WINDOW (children share its hidden console) | NEW_PROCESS_GROUP | BREAKAWAY_FROM_JOB
+        if os.name != 'nt':   # (macOS/Linux: a session of its own, so closing the terminal doesn't end it)
+            return subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+                                    start_new_session=True).pid
         return subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
                                 creationflags=0x08000000 | 0x200 | 0x01000000).pid
 
@@ -441,8 +487,32 @@ def compile_env(s=None):
     INCLUDE the headers only, as the C++ repo's SETUP.md has it (with src/ on it too, an XDK header that asks for one the
     XDK doesn't ship, xbcrash.h for <xboxdbg.h>, would read a src/ file no check saw), and PATH safe_path."""
     s, c = s or load(), pins()['cl']
-    return dict(os.environ, XBOX_CL=c + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'), INCLUDE=c + '/include/xbox',
-                PATH=safe_path(), **dict.fromkeys(('TMP', 'TEMP'), cl_tmp()))
+    e = dict(os.environ, XBOX_CL=c + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'), INCLUDE=c + '/include/xbox',
+             PATH=safe_path(), **dict.fromkeys(('TMP', 'TEMP'), cl_tmp()))
+    if os.name != 'nt':   # macOS/Linux: cl.exe is a Windows program: xbox-cl.sh runs that same copy under Wine
+        w, bottle = wine()
+        e.update(XBOX_CL=HERE + '/xbox-cl.sh', LSC4_CL=c + '/bin/win32/cl.exe', LSC4_WINE=w, LSC4_BOTTLE=bottle)
+    return e
+
+
+CROSSOVER = '/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/'   # CrossOver's Wine (macOS)
+BOTTLE = 'lsc4-xdk'   # CrossOver's bottle that runs the XDK's compiler, made at first use, nothing else in it
+
+
+def wine():
+    """macOS/Linux: (the wine that runs cl.exe, the CrossOver bottle for it or ''): LSC4_WINE if set, else CrossOver's,
+    else a wine found on your PATH. CrossOver's bottle is made the first time (about 15 s)."""
+    w = os.environ.get('LSC4_WINE') or (CROSSOVER + 'wine' if os.path.isfile(CROSSOVER + 'wine') else find('wine'))
+    if not w:
+        raise RuntimeError("cl.exe is a Windows program: on this Mac it runs under Wine. Install CrossOver, or Wine "
+                           "(brew install --cask wine-stable), or set the sandbox (docs/DOCKER.md)")
+    if not w.startswith(CROSSOVER):
+        return w, ''
+    with locked(STATE + '/bottle'):
+        if not os.path.isdir(os.path.expanduser('~/Library/Application Support/CrossOver/Bottles/' + BOTTLE)):
+            subprocess.run([CROSSOVER + 'cxbottle', '--bottle', BOTTLE, '--create', '--template', 'win10_64',
+                            '--description', 'LSC4 fleet: runs the XDK compiler'], capture_output=True, timeout=300)
+    return w, BOTTLE
 
 
 def cl_tmp():
@@ -466,13 +536,16 @@ def cl_tmp():
 PINS = STATE + '/pins.json'   # what you OK'd (or what was first used): each program's path and where it came from, every
 # file's hash, and the XDK the compiler's copy came from
 RUN = STATE + '/run'   # the copies it runs: made at your OK (or first use), where only this app's folder's accounts may write
-EXES = ('git', 'gh', 'powershell', 'taskkill')   # run where they're installed (Program Files, Windows: admins only there)
+EXES = ('git', 'gh', 'powershell', 'taskkill') if os.name == 'nt' else ('git', 'gh')   # run where they're installed (Program Files, Windows: admins only there)
 DOCKER = ('docker',)   # one of EXES while compiles run in the sandbox (exes)
-COPY = ('claude', 'codex', 'opencode')   # run from a copy (copy_in): where these are installed (.local\bin, ...)
-SIGNERS = {'claude': 'Anthropic, PBC', 'codex': 'OpenAI OpCo, LLC', 'opencode': 'Anomaly Innovations, Inc https://anoma.ly/'}   # (each
+COPY = ('claude', 'codex', 'opencode', 'agy')   # run from a copy (copy_in): where these are installed (.local\bin, ...)
+SIGNERS = {'claude': 'Anthropic, PBC', 'codex': 'OpenAI OpCo, LLC', 'opencode': 'Anomaly Innovations, Inc https://anoma.ly/',
+           'agy': 'Google LLC'}   # (each
 # .exe of theirs: whom Windows names as its signer, a signature it checks out; another, or none, isn't run)
+if sys.platform == 'darwin':   # macOS: the Developer ID team each one's binaries are signed by (codesign checks them)
+    SIGNERS = {'claude': 'Anthropic PBC (Q6L2SF6YDW)', 'codex': 'OpenAI OpCo, LLC (2DC432GLL2)', 'opencode': 'Anomaly Innovations, Inc. (5NZ4Q7NXJ4)'}
 SIGNED = {}   # a file's sha256 -> its signer's name ('' for none that checks out): signers
-SETTINGS = {'codex': 'codex settings', 'opencode': 'opencode settings'}   # the record's names for the files in each one's
+SETTINGS = {'codex': 'codex settings', 'opencode': 'opencode settings', 'agy': 'agy settings'}   # the record's names for the files in each one's
 SETTING_OF = {v: k for k, v in SETTINGS.items()}   # machine-wide settings folder, as you OK'd them (policy)
 # others may write, and a program loads a DLL from its own folder first, so the program's own hash would not be enough
 CL_FILES = ('cl.exe', 'cl.exe.manifest', 'c1.dll', 'c1xx.dll', 'c2.dll', 'mspdb80.dll', 'mspdbcore.dll', 'msobj80.dll', 'tlbref.dll',
@@ -485,13 +558,18 @@ SEEN = {}   # (path, size, times) -> hash, for the settings page only (changed)
 @contextlib.contextmanager
 def locked(path, secs=300):
     """One process at a time through this, by a lock file beside path, waiting up to secs for another to finish."""
-    import msvcrt
+    if os.name == 'nt':
+        import msvcrt
+        lock, unlock = (lambda f: msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)), (lambda f: msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1))
+    else:
+        import fcntl
+        lock, unlock = (lambda f: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)), (lambda f: fcntl.flock(f, fcntl.LOCK_UN))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + '.lock', 'a') as f:
         end = time.time() + secs
         while True:
             try:
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                lock(f)
                 break
             except OSError:
                 if time.time() > end:
@@ -501,7 +579,7 @@ def locked(path, secs=300):
             yield
         finally:
             f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            unlock(f)
 
 
 def sha(p, seen=None):
@@ -546,6 +624,12 @@ def exes(s=None):
     return EXES + (DOCKER if boxed(s) else ())
 
 
+def copies(s=None):
+    """COPY, and the Antigravity CLI (agy) only while an agent uses it: a PC that merely has it installed is asked nothing."""
+    uses = any(a.get('connect') == 'agy-cli' and a.get('enabled', True) for a in (s or load()).get('agents') or [])
+    return tuple(n for n in COPY if n != 'agy' or uses)
+
+
 def find(name):
     """Where Windows finds name on the PATH this started with (never in the working folder: see the top); opencode, else
     as the OpenCode desktop app ships it. Git for Windows' own mingw64/bin/git.exe, first on PATH in Git Bash, gives way to
@@ -559,7 +643,8 @@ def find(name):
         native = os.path.join(os.path.dirname(p), 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
         return native.replace('\\', '/') if os.path.isfile(native) else ''
     oc = os.path.expandvars(r'%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe')
-    return (p or (oc if name == 'opencode' and os.path.isfile(oc) else '')).replace('\\', '/')
+    ag = os.path.expandvars(r'%LOCALAPPDATA%\agy\bin\agy.exe')   # (where its installer puts it, on PATH or not)
+    return (p or next((f for n, f in (('opencode', oc), ('agy', ag)) if n == name and os.path.isfile(f)), '')).replace('\\', '/')
 
 
 def files(w):
@@ -581,7 +666,7 @@ def source(n, s=None):
     if not p:
         return '', []
     base = os.path.dirname(p)
-    return base, [os.path.basename(p)] + (sorted(f for f in os.listdir(base) if re.fullmatch(re.escape(n) + r'-[\w.-]+\.exe', f, re.I))
+    return base, [os.path.basename(p)] + (sorted(f for f in os.listdir(base) if re.fullmatch(re.escape(n) + r'-[\w.-]+' + re.escape(EXT), f, re.I))
                                           if n in COPY else [])
 
 
@@ -600,6 +685,21 @@ def signers(fs, known=None):
     taken already). A file that changed while it was checked counts as unsigned."""
     hs = {f: (known or {}).get(f) or sha(f) for f in fs}
     todo = [f for f in fs if hs[f] not in SIGNED]
+    if todo and os.name != 'nt':   # macOS: codesign, a Developer ID chain to Apple's root; '' anywhere it can't check
+        for f in todo:
+            name = ''
+            if sys.platform == 'darwin':
+                try:
+                    ok = subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '-R=anchor apple generic', f],
+                                        capture_output=True, timeout=120).returncode == 0
+                    d = subprocess.run(['/usr/bin/codesign', '-dvv', f], capture_output=True, text=True, timeout=120).stderr
+                    m = re.search(r'^Authority=Developer ID Application: (.+)$', d, re.M)
+                    name = m[1].strip() if ok and m else ''
+                except (OSError, subprocess.SubprocessError):
+                    name = ''
+            if sha(f) == hs[f]:
+                SIGNED[hs[f]] = name
+        todo = []
     if todo:
         try:
             r = subprocess.run([WINDIR + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
@@ -621,8 +721,9 @@ def unsigned(n, base, names, known=None):
     """'' when n isn't one of SIGNERS, or each .exe of names in base is signed by its publisher; else why not."""
     if n not in SIGNERS:
         return ''
-    got = signers([base + '/' + f for f in names if f.lower().endswith('.exe')], known)
-    bad = ['%s: %s' % (os.path.basename(f), 'signed by ' + s if s else 'no signature Windows accepts') for f, s in got.items() if s != SIGNERS[n]]
+    got = signers([base + '/' + f for f in names if os.name != 'nt' or f.lower().endswith('.exe')], known)
+    bad = ['%s: %s' % (os.path.basename(f), 'signed by ' + s if s else 'no signature %s accepts' % ('Windows' if os.name == 'nt' else 'this OS'))
+           for f, s in got.items() if s != SIGNERS[n]]
     return 'not signed by %s (%s)' % (SIGNERS[n], ', '.join(bad)) if bad else ''
 
 
@@ -639,6 +740,8 @@ def copy_in(n, s=None):
     for f in names:
         os.makedirs(os.path.dirname(d + '/' + f), exist_ok=True)
         shutil.copyfile(base + '/' + f, d + '/' + f)
+        if os.name != 'nt':
+            os.chmod(d + '/' + f, os.stat(base + '/' + f).st_mode & 0o755)
     h = set_sha(d, names)
     m = d + '/bin/win32/cl.exe.manifest'
     if n == 'cl' and os.path.isfile(m) and b'requestedExecutionLevel' not in (b := open(m, 'rb').read()) and b'</assembly>' in b:
@@ -684,6 +787,12 @@ def usn(f):
 def copy_open(d):
     """Whether an account besides you may write the copy d, or the files in it (its folder's permissions, and its first
     file's, which inherit them); True when they can't be read."""
+    if os.name != 'nt':   # macOS/Linux: owned by you, and no group or other write bit
+        try:
+            return any((st := os.stat(q)).st_uid != os.getuid() or st.st_mode & 0o022
+                       for q in dict.fromkeys([d, *sorted(files(d))[:1]]))
+        except OSError:
+            return True
     me = my_sid()
     fine = lambda sid: not other(sid, me)
     return any(who_may(q, CHANGE, fine) != [] for q in dict.fromkeys([d, *sorted(files(d))[:1]]))
@@ -698,7 +807,7 @@ def unlike(p, w, seen=None, fast=False):
                   and sha(f, seen) != p['sha'].get(f))
 
 
-def pin(names=EXES + COPY, cl=True, fresh=True, s=None, want=None):
+def pin(names=EXES + tuple(n for n in COPY if n != 'agy'), cl=True, fresh=True, s=None, want=None):
     """Record where each named program is (find), copying those of COPY and with cl the XDK's compiler and headers
     (copy_in), with every file's hash and NTFS change number (usn): all of it anew when the record can't be read and you
     OK (fresh), else only what's named, keeping the rest as it was. At first use that's each as found then; at your OK
@@ -806,7 +915,7 @@ def safe_path(p=None):
         if git and os.path.isfile(up + '\\usr\\bin\\sh.exe'):   # Git's own sh, for its `!gh auth git-credential` sign-in
             sh = [up + '\\usr\\bin']
             break
-    return os.pathsep.join(dict.fromkeys([os.path.dirname(e).replace('/', '\\') for e in p['exe'].values() if e] + SYS_PATH + sh))
+    return os.pathsep.join(dict.fromkeys([os.path.dirname(e).replace('/', os.sep) for e in p['exe'].values() if e] + SYS_PATH + sh))
 
 
 os.environ['PATH'] = safe_path()   # (as this loads, before it runs anything)
@@ -860,7 +969,7 @@ def changes(p, s=None):
     for n, w in [(n, os.path.dirname(e)) for n, e in p['exe'].items() if e and n in COPY] + ([('cl', p['cl'])] if p['cl'] else []):
         out += [(f, "(gone since you OK'd it)" if not os.path.exists(f) else "(added since you OK'd it)" if f not in p['sha']
                  else "(changed since you OK'd it)", n, None) for f in unlike(p, w, SEEN)]
-    for n in list(dict.fromkeys([*p['exe'], *exes(s), *COPY])) + (['cl'] if p['cl'] and p['xdk'] == xdk(s) else []):
+    for n in list(dict.fromkeys([*(n for n in p['exe'] if n not in COPY or n in copies(s)), *exes(s), *copies(s)])) + (['cl'] if p['cl'] and p['xdk'] == xdk(s) else []):
         base, fs = source(n, s)
         inst = n not in COPY and n != 'cl'   # (run where it's installed, as EXES)
         if not fs:
@@ -868,13 +977,13 @@ def changes(p, s=None):
                 out.append((p['exe'][n], "(gone since you OK'd it: the OK records it as missing)", n, ''))
             continue
         here = base if n == 'cl' else base + '/' + fs[0]
-        if (h := set_sha(base, fs, SEEN)) != p['set'].get(n) or inst and here != p['exe'].get(n):
+        if (h := set_sha(base, fs, SEEN)) != p['set'].get(n) or inst and os.path.normcase(here) != os.path.normcase(p['exe'].get(n) or ''):   # (git.EXE from cmd, git.exe from Git Bash: one file)
             new, why = n != 'cl' and not p['exe'].get(n), unsigned(n, base, fs)   # (one not signed by its publisher: h '!', never OK'd)
             out.append((here, "(%s: %s, sha256 %s%s)" % (
                 "installed, not OK'd yet" if new else "changed where it's installed since you OK'd it",
                 why + ", so the OK won't take it" if why else 'the OK records it' if new else 'the OK takes it as it is now',
                 h, ', signed by ' + SIGNERS[n] if n in SIGNERS and not why else ''), n, '!' if why else h))
-    for n, k in SETTINGS.items():   # (one that can't be read isn't listed: it can't be OK'd as it is; policy says so)
+    for n, k in ((n, k) for n, k in SETTINGS.items() if n in copies(s)):   # (one that can't be read isn't listed: it can't be OK'd as it is; policy says so)
         if find(n) and (h := settings_sha(n, SEEN))[1] and h[1] != p['set'].get(k):
             out.append((pdir(n)[0], "(%s's machine-wide settings, which it must obey over its others (%s): %s. %s isn't run until "
                                     "you OK them as they are. If neither you nor your admin wrote them, don't)" % (
@@ -899,7 +1008,7 @@ def pin_ok(seen, s=None):
     try:
         p = pins()
     except RuntimeError:
-        return pin([n for n in exes(s) + COPY if not unsigned(n, *source(n, s))], s=s) if (
+        return pin([n for n in exes(s) + copies(s) if not unsigned(n, *source(n, s))], s=s) if (
             PINS, "(can't be read: OK records the programs again)") in shown else None
     want, cur = {}, changes(p, s)
     if {(f, w) for f, w in shown if w.startswith('(')} - {(f, why) for f, why, _, _ in cur}:
@@ -926,7 +1035,7 @@ def gh_login():
         if ' OK' in str(e):
             print(e)
             return 2
-        print('Install the GitHub CLI first: winget install GitHub.cli  then run this again.')
+        print('Install the GitHub CLI first: %s  then run this again.' % ('winget install GitHub.cli' if os.name == 'nt' else 'brew install gh'))
         return 1
     if subprocess.run([g, 'auth', 'status'], capture_output=True).returncode == 0:
         return 0
@@ -1370,6 +1479,8 @@ CODEX_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('\\'
 # requirements.toml here; the folder isn't there on most PCs, and ProgramData lets every account make one
 OPENCODE_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('\\', '/') + '/opencode'   # OpenCode's
 # managedConfigDir: its opencode.json there goes over every other config of OpenCode's, and any account may make the folder
+AGY_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('\\', '/') + '/Antigravity'   # the Antigravity CLI's
+# admin_settings.json: over the settings the fleet gives it (harness.cli_cmd), and any account may make the folder
 CLAUDE_POLICY = (os.environ.get('ProgramFiles') or 'C:\\Program Files').replace('\\', '/') + '/ClaudeCode/managed-settings.json'
 ACL_OK = STATE + '/acl_ok.json'   # you OK'd running the fleet from a folder others can change (once)
 
@@ -1379,7 +1490,7 @@ def programs():
     folder searched before it: whoever can write one of those can put a program of their own in its place."""
     dirs, out = [d for d in FIND_PATH.split(os.pathsep) if d], []   # (where your OK finds them: find)
     key = lambda p: os.path.normcase(os.path.abspath(p))
-    for p in [find(n) for n in exes() + COPY]:
+    for p in [find(n) for n in exes() + copies()]:
         if p and os.path.exists(p):
             k = next((i for i, d in enumerate(dirs) if key(d) == key(os.path.dirname(p))), 0)
             out += dirs[:k] + [os.path.dirname(p), p]
@@ -1516,17 +1627,18 @@ def acl_open(paths=None):
     return out + (changed() if paths is None else [])
 
 
-NAMES = {'codex': 'Codex', 'opencode': 'OpenCode'}
+NAMES = {'codex': 'Codex', 'opencode': 'OpenCode', 'agy': 'The Antigravity CLI'}
 OBEYS = {'codex': 'other model providers, a gateway, even a program it runs for each request',
-         'opencode': "MCP servers it starts, its agents' prompts, its permissions"}
+         'opencode': "MCP servers it starts, its agents' prompts, its permissions",
+         'agy': 'MCP servers it starts, a gateway, its permissions'}
 # The admin's step: a file in this folder anyone can read first, never a line to paste from a page (the way scams go)
-FIX = ("Only if you use Codex or OpenCode: an admin runs lock-ai-settings.cmd, in this app's folder, once (right-click it > "
+FIX = ("Only if you use Codex, OpenCode or the Antigravity CLI: an admin runs lock-ai-settings.cmd, in this app's folder, once (right-click it > "
        "Run as administrator). It renames any old folder there aside, never deletes one, and makes each anew, admins only.")
 
 
 def pdir(n):
-    """(n's machine-wide settings folder, the folder an admin makes for it): Codex's in OpenAI's, OpenCode's its own."""
-    return (CODEX_POLICY, os.path.dirname(CODEX_POLICY)) if n == 'codex' else (OPENCODE_POLICY, OPENCODE_POLICY)
+    """(n's machine-wide settings folder, the folder an admin makes for it): Codex's in OpenAI's, the others' their own."""
+    return {'codex': (CODEX_POLICY, os.path.dirname(CODEX_POLICY)), 'opencode': (OPENCODE_POLICY, OPENCODE_POLICY), 'agy': (AGY_POLICY, AGY_POLICY)}[n]
 
 
 def settings_sha(n, seen=None):
@@ -1550,7 +1662,7 @@ def folder_why(n):
 
 
 def policy(n):
-    """'' when n (codex or opencode) may run: its machine-wide settings folder is there, an admin's, and changeable by no
+    """'' when n (codex, opencode or agy) may run: its machine-wide settings folder is there, an admin's, and changeable by no
     other account (folder_why), and the files in it, if any, are as you OK'd them, by their hashes (settings_sha: the
     settings page lists them, changes); else why it isn't run, and what fixes it. Each obeys what's there over all its
     other settings (OBEYS: Codex's requirements.toml, OpenCode's opencode.json). The folder isn't there on most PCs and
@@ -1650,6 +1762,8 @@ def check(on=None):
         add('codex CLI', find('codex'), '', 'install Codex and sign in: codex login')
     if 'opencode-cli' in conns:
         add('OpenCode CLI', find('opencode'), find('opencode'), 'install the OpenCode app (opencode.ai/download)')
+    if 'agy-cli' in conns:
+        add('Antigravity CLI', find('agy'), '', 'install the Antigravity CLI (antigravity.google) and sign in: agy login')
     return out
 
 
@@ -1737,6 +1851,20 @@ def selftest_find():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def selftest_moved():
+    """A settings.json saved with the repos' old names reads as LSC4Team's; any other repo stays as it was."""
+    import tempfile
+    global SETTINGS_FILE
+    keep, SETTINGS_FILE = SETTINGS_FILE, tempfile.mkdtemp() + '/settings.json'
+    try:
+        write(SETTINGS_FILE, {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'supersloppers/large-steal-car-4'})
+        assert (load()['cpp_repo'], load()['rust_repo']) == ('LSC4Team/large-steal-car-4-cpp', 'LSC4Team/large-steal-car-4')
+        write(SETTINGS_FILE, {'cpp_repo': 'someone/fork-cpp'})
+        assert load()['cpp_repo'] == 'someone/fork-cpp' and load()['rust_repo'] == 'LSC4Team/large-steal-car-4'
+    finally:
+        SETTINGS_FILE = keep
+
+
 def selftest_r10():
     """Round 10: programs by checked full path, never from the working folder; a compile's whole process tree ends at its
     limit; folders above a guarded one and its owner count; a place on this PC is found in any spelling."""
@@ -1779,6 +1907,8 @@ def selftest_r10():
             assert "isn't among the programs you OK'd" in str(e) and 'git' not in pins()['exe'], e
         assert [w for _, w, n, h in changes(pins()) if n == 'git'] == ["(installed, not OK'd yet: the OK records it, sha256 %s)" % set_sha(*source('git'))]
         pin_ok(mine('git'))   # listed: the OK records it
+        q = pins(); q['exe']['git'] = q['exe']['git'][:-3] + 'EXE'   # found as git.EXE from cmd, git.exe from Git Bash: one file, not a change
+        assert [w for _, w, n, _ in changes(q) if n == 'git'] == [], changes(q)
         assert argv(['git', '-C', 'x'])[0] == exe('git') and os.path.isabs(exe('git'))
     finally:
         os.chdir(cwd); FIND_PATH = kp; shutil.rmtree(d)
@@ -1817,7 +1947,10 @@ def selftest_r10():
             up.append(os.path.dirname(up[-1].rstrip('/')).replace('\\', '/'))
         assert all(u in o for u in [f] + up), (sorted(o), up)
         assert any(w.endswith(' (owner)') for w in o[f])
-        assert acl_open([f]) == []   # (a file of yours in your temp folder: nothing to show)
+        subprocess.run([WINDIR + '\\System32\\icacls.exe', os.path.dirname(f), '/inheritance:r', '/grant', '*%s:(OI)(CI)F' % my_sid(),
+                        '/T', '/Q'], capture_output=True, creationflags=NOWIN)   # (the temp folder may be open to others: Codex's sandbox opens it to its own accounts)
+        assert [x for x in acl_open([f]) if x[0] in (f, os.path.dirname(f))] == []   # (a file of yours in a folder of yours: neither shows; the
+        # folders above are this PC's: Codex's sandbox opens the temp folder to its own accounts, which acl_open rightly shows)
         shutil.rmtree(os.path.dirname(f))
 
 
@@ -1905,7 +2038,7 @@ def selftest_r11():
                                                       '/bin/win32/cl.exe.manifest', '/include/xbox/xtl.h', '/include/xbox/sub/a.h'))
     assert b'level="asInvoker"' in open(c + '/bin/win32/cl.exe.manifest', 'rb').read() and b'\r\n </trustInfo>\r\n</assembly>' in open(c + '/bin/win32/cl.exe.manifest', 'rb').read()
     ce = compile_env(s)
-    assert (ce['XBOX_CL'], ce['INCLUDE'], ce['PATH']) == (c + '/bin/win32/cl.exe', c + '/include/xbox', safe_path())
+    assert (ce.get('LSC4_CL', ce['XBOX_CL']), ce['INCLUDE'], ce['PATH']) == (c + '/bin/win32/cl.exe', c + '/include/xbox', safe_path())
     ce2 = compile_env(s)   # each run's compiles get a temp folder of their own, in state/cltmp
     assert ce['TMP'] == ce['TEMP'] != ce2['TMP'] and os.path.isdir(ce2['TMP']) and os.path.dirname(ce2['TMP']) == os.path.dirname(RUN) + '/cltmp'
     kpath, called = os.environ['PATH'], []   # match.py and nextbatch.py get the safe PATH whatever this process has; git and gh are checked first
@@ -2138,7 +2271,7 @@ def selftest_r13():
             open(src + '/p.exe', 'wb').write(b)
             assert signers([src + '/p.exe'])[src + '/p.exe'] == ''
         for n, signer in SIGNERS.items():   # and the real ones on this PC: each as its publisher signs it
-            if f := find(n):
+            if (f := find(n)) and f.lower().endswith('.exe'):   # (npm's opencode.cmd is a script: unsigned, refused, not checked here)
                 assert signers([f])[f] == signer, (f, signers([f]))
         assert unsigned('claude', src, ['h.exe', 'x.exe', 'h.dll']) == (
             'not signed by Anthropic, PBC (h.exe: signed by Microsoft Windows, x.exe: no signature Windows accepts)')
@@ -2309,7 +2442,7 @@ def selftest_lock():
     assert b'\n' not in t.replace(b'\r\n', b'') and t.isascii()   # (cmd misreads a file with bare LFs)
     code = [l for l in t.decode().split('\r\n') if l.strip() and not re.match(r'(?i)\s*rem\b', l)]
     assert not [l for l in code if re.search(r'(?i)\b(rd|rmdir|del|erase|move|takeown)\b', l)], code   # never deletes
-    assert pdir('codex')[0].lower().endswith('/openai/codex') and pdir('opencode')[0].lower().endswith('/opencode')
+    assert [pdir(n)[0].lower().rsplit('programdata', 1)[-1] for n in ('codex', 'opencode', 'agy')] == ['/openai/codex', '/opencode', '/antigravity']
     pd = tempfile.mkdtemp()
     run = lambda f: subprocess.run([WINDIR + '\\System32\\cmd.exe', '/d', '/c', f], env=dict(os.environ, ProgramData=pd), cwd=pd,
                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, creationflags=NOWIN)
@@ -2323,11 +2456,24 @@ def selftest_lock():
         assert r.returncode == 0, r.stdout + r.stderr
         old = [n for n in os.listdir(pd) if n.startswith('OpenAI.old-')]
         assert len(old) == 1 and open('%s/%s/Codex/requirements.toml' % (pd, old[0])).read() == 'x\n', os.listdir(pd)   # aside, as it was
-        assert os.listdir(pd + '/OpenAI') == ['Codex'] and os.listdir(pd + '/OpenAI/Codex') == [] == os.listdir(pd + '/opencode')
-        want = [w % (pd, f) for f in ('OpenAI', 'opencode') for w in (
+        assert os.listdir(pd + '/OpenAI') == ['Codex'] and os.listdir(pd + '/OpenAI/Codex') == [] == os.listdir(pd + '/opencode') == os.listdir(pd + '/Antigravity')
+        want = [w % (pd, f) for f in ('OpenAI', 'opencode', 'Antigravity') for w in (
             'ICACLS "%s\\%s" /setowner *S-1-5-32-544 /T /Q',
             'ICACLS "%s\\%s" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /Q')]
         assert [l.strip() for l in r.stdout.splitlines() if l.startswith('ICACLS')] == want, r.stdout
+        # run again: a folder that's an admin's already (here: yours) stays, with what's in it; one somebody else may change doesn't
+        open(pd + '/OpenAI/Codex/requirements.toml', 'w').write('y\n')
+        me = subprocess.run([WINDIR + '\\System32\\whoami.exe', '/user', '/fo', 'csv', '/nh'], capture_output=True, text=True, creationflags=NOWIN).stdout.strip().split('"')[-2]
+        dry = open(pd + '/dry.cmd', 'rb').read()
+        assert dry.count(b"$ok = 'S-1-5-32-544',") == 1
+        open(pd + '/dry.cmd', 'wb').write(dry.replace(b"$ok = 'S-1-5-32-544',", b"$ok = '%s', 'S-1-5-32-544'," % me.encode()))
+        subprocess.run([WINDIR + '\\System32\\icacls.exe', pd + '\\opencode', '/grant', '*S-1-5-32-545:(OI)(CI)M', '/Q'], capture_output=True, creationflags=NOWIN)
+        for f in ('OpenAI', 'Antigravity'):   # (a temp folder may let other accounts in: CodexSandboxUsers)
+            subprocess.run([WINDIR + '\\System32\\icacls.exe', pd + '\\' + f, '/inheritance:r', '/grant', '*%s:(OI)(CI)F' % me, '/Q'], capture_output=True, creationflags=NOWIN)
+        r = run(pd + '\\dry.cmd')
+        assert r.returncode == 0 and r.stdout.count('left as it is') == 2, r.stdout + r.stderr
+        assert open(pd + '/OpenAI/Codex/requirements.toml').read() == 'y\n' and len([n for n in os.listdir(pd) if n.startswith('opencode.old-')]) == 1 == len([
+            n for n in os.listdir(pd) if n.startswith('OpenAI.old-')]), os.listdir(pd)
     finally:
         shutil.rmtree(pd, ignore_errors=True)
 
@@ -2351,6 +2497,7 @@ def selftest():
     kpo, policy = policy, lambda n: '' if n == 'opencode' else kpo(n)   # (and OpenCode's settings folder came later: round 14)
     try:
         selftest_find()
+        selftest_moved()
         selftest_r10()
         selftest_r11()
         selftest_r12()

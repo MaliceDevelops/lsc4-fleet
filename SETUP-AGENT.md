@@ -96,10 +96,11 @@ Check each one. Install only what's missing, and only once they say OK.
 | Python 3.12+ | `py -3 --version` | `winget install Python.Python.3.13` |
 | Git | `git --version` | `winget install Git.Git` |
 | GitHub CLI, signed in | `gh auth status` | `winget install GitHub.cli`, then **them**: `gh auth login` in a browser |
-| Access to both repos | `gh repo view SuperSloppers/large-steal-car-4-cpp` and `gh repo view SuperSloppers/large-steal-car-4` | **Them**: ask in the group's channel for an invite |
+| Access to both repos | `gh repo view LSC4Team/large-steal-car-4-cpp` and `gh repo view LSC4Team/large-steal-car-4` | **Them**: ask in the group's channel for an invite |
 | AWS CLI, signed in (Bedrock only) | `aws sts get-caller-identity` | `winget install Amazon.AWSCLI`, then **them**: `aws login` |
 | `claude` CLI (Claude subscription only) | `claude --version` | Claude Code, signed in |
 | `codex` CLI (ChatGPT subscription only) | `codex --version` | Codex, then `codex login` |
+| `agy` CLI (Google AI subscription only) | `agy --version` | the Antigravity CLI, then **them**: `agy login` |
 
 ## Step 2: their compiler and image
 
@@ -107,7 +108,7 @@ You can't download these. Both come from things they own, and neither may be sha
 
 - **XDK compiler** (cl 14.00.6251): look for a folder holding `bin\win32\cl.exe` under an `xdk6274` or `XDK` folder,
   and ask them. If they have none, follow the C++ repo's
-  [SETUP.md](https://github.com/SuperSloppers/large-steal-car-4-cpp/blob/main/SETUP.md):
+  [SETUP.md](https://github.com/LSC4Team/large-steal-car-4-cpp/blob/main/SETUP.md):
   `7z x XDKSetupXenon6274.3.exe -oxdk6274 "XDK\bin\win32" "XDK\include"`. Never run the installer. The path you save
   is the `XDK` folder.
 - **image.bin**: if `$env:GTA4_IMAGE` is set, that's it. Otherwise ask them. If they have none, follow the Rust
@@ -174,6 +175,7 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | AWS credits | `bedrock` | no key: **them**, `aws login` |
 | A Claude subscription | `claude-cli` | no key: the signed-in `claude`. Uses their plan's limits |
 | A ChatGPT subscription | `codex-cli` | no key: the signed-in `codex`. Uses their plan's limits |
+| A Google AI subscription | `agy-cli` | no key: the signed-in `agy`. Uses their plan's limits |
 | The OpenCode app, and wants its free models | `opencode-free` | no key: the app's own CLI (on PATH as `opencode`, or the one the desktop app installs). Uses OpenCode's daily free limit. **Tell them first:** OpenCode serves free models only to its own agent, which can run commands and edit files on this PC. The fleet runs it in an empty folder and tells it to use no tools, but it is not sandboxed. Only add it if they say yes |
 
 **Create the agent.** Send the whole agent list back; an agent left out is removed. Keys stay with their agent by name.
@@ -193,6 +195,8 @@ Send-Portal /api/settings @{ agents = @($v.settings.agents) + @($new) } | Out-Nu
   conversation on this one's model, from the best source so far, one row at a time. A match goes in the other agent's
   PR with this agent's own Agent line on its commit. When its calls fail (a daily limit ran out) it rests an hour and
   misses go out as usual. Use it for a big model with a small allowance, so it isn't spent on rows the main one can do.
+- `close`: optional, with `helps`: it takes only misses at most this many instructions short (5 is a good start), a few per
+  conversation, and keeps part of the subscription's quota. The other settings: docs/HELPERS.md.
 
 **Add the key.** Either way, you never see it:
 - **Them:** on that agent's card in the settings page, paste the key into "Paste an API key" and press **Add key**.
