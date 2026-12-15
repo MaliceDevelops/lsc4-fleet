@@ -7,7 +7,8 @@ tick() every 3 s while it runs. How often it talks to the mailbox depends on the
                every 15 (a new PR alert goes at once)
   open         posts every 15 s
   just pressed asks every 3 s for a minute after a button press, and posts each change
-`python -I report.py` posts once now, flag or not, and prints the mailbox's answer (it runs no commands).
+`python -I report.py` posts once now, flag or not, and prints the mailbox's answer (it runs no commands); with any
+argument but --pick it posts nothing.
 
 This file is the loop (tick) and the command line. Its parts, each with its rules: board_payload (what goes on the
 board), map_pairing (this PC's mailbox token), map_keylock (keys typed on the map, locked to this PC), map_commands
@@ -83,12 +84,19 @@ def answer(cid, fn):
     LAST['ask'] = LAST['post'] = 0   # the board sees what changed at the next tick, 3 s on
 
 
+USAGE = '''usage: python -I report.py                 post this portal's board to the map once, and print the answer
+       python -I report.py --pick xdk|image   a file picker (the settings page's Browse runs it)
+Its checks: python -I tests/report_checks.py'''
+
+
 def cli():
-    """The command line: the launcher report.py in the app's folder runs this."""
-    if '--selftest' in sys.argv:   # moved; refused here, since any other argument posts the board
-        sys.exit('report.py has no --selftest now: its checks are python -I tests/report_checks.py')
-    elif '--pick' in sys.argv:   # browse(): in its own process, so a picker nobody answers can be closed
-        print(map_commands.pick(sys.argv[-1]))
+    """The command line: the launcher report.py in the app's folder runs this. Only a bare `report.py` posts: posting
+    is what it does, so an argument it doesn't know (--help, say) must not."""
+    # --pick: browse() runs it in its own process, so a picker nobody answers can be closed
+    if sys.argv[1:2] == ['--pick'] and len(sys.argv) == 3:
+        print(map_commands.pick(sys.argv[2]))
+    elif sys.argv[1:]:
+        sys.exit(USAGE)
     else:
         body = board_payload.payload(board_payload.portal('/api/state'), board_payload.setup(), board_payload.read_workers())[0]
         print('posting %d bytes (cap %d)' % (len(body.encode()), board_payload.MAX))
