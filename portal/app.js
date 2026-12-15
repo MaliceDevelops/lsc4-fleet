@@ -384,7 +384,7 @@ async function overnightSummary() {
     const res = await fetch('/api/agents', {cache:'no-store',headers:{'X-Portal-Token':PASS}});
     const d = await res.json();
     const count = state => (d.rows || []).filter(x=>x.status===state).length;
-    $('#overnight').textContent = !d.heartbeat || d.now-d.heartbeat>25 ? 'Fleet offline' :
+    $('#overnight').textContent = !d.heartbeat ? 'Off: no agent has run in Overnight mode on this PC' : d.now-d.heartbeat>25 ? 'Fleet offline' :
       [d.hold.length?'Tools approval needed':({run:'Running',drain:'Draining',pause:'Paused',complete:'Complete'})[d.policy.mode],
        count('Active')+' active',count('Queued')+' queued',count('Exact')+' verified','Claude '+d.windows.map(w=>w&&w.reset>d.now?w.pct+'%':'—').join(' / ')+' (5h / week)'].join('   ·   ');
   } catch { $('#overnight').textContent='Worker status unavailable'; }
