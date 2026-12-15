@@ -126,7 +126,7 @@ tbody tr:hover{background:#20262e}
 .meter.unknown{background:repeating-linear-gradient(-45deg,#333942,#333942 5px,#272d36 5px,#272d36 9px)}
 .window{margin-bottom:12px}
 .foot{border-top:1px solid var(--line);padding:12px 20px}
-#events{margin:0;padding:0 20px;list-style:none;max-height:370px;overflow:auto}
+#events,#prs,#claims,#near{margin:0;padding:0 20px;list-style:none;max-height:370px;overflow:auto}
 li{border-top:1px solid var(--line);padding:11px 0;font-size:13px;overflow-wrap:anywhere}
 li small{display:block;font:12px var(--mono);margin-bottom:4px}
 footer{padding:20px 0;justify-content:space-between;flex-wrap:wrap}
@@ -241,3 +241,109 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 @container standing (max-width:740px){.sizeRow{grid-template-columns:88px minmax(120px,1fr) 50px 170px}.sizeRow .sub:last-child{display:none}}
 @container standing (max-width:560px){.stTiles{grid-template-columns:1fr}.stTile+.stTile{border-left:0;border-top:1px solid var(--line)}
   .sizeRow{grid-template-columns:1fr auto;gap:0 10px;padding:5px 0}.segbar{grid-column:1/-1;grid-row:2}.sizeRow .sub{grid-column:1/-1}.sizeRow .sub:last-child{display:block}}
+/* moved from the Portal page (billy 12-15): team progress, Codex and agent usage, closest misses */
+.team{--g0:#4fa83d;--g1:#9be07a;--g2:#f0a93b;--g3:#d26a32;--g4:#4f7fc0;--g5:#2f333d}
+.teamBody{padding:0 20px 14px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:0 0 14px;font-size:13px}
+.kv dt{color:var(--muted)}.kv dd{margin:0;text-align:right}
+.stack{display:flex;height:14px;border-radius:7px;overflow:hidden;margin:6px 0}
+.stack i{display:block;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);margin-bottom:14px}
+.legend span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:var(--c)}
+.meter i.cpp{background:var(--blue)}
+#usage{padding:0 20px 8px}
+.u{border-top:1px solid var(--line);padding:10px 0}
+.u small,li small.bad{display:block}
+.bad,#near .lo{color:var(--red)}#near .hi{color:var(--mint)}#near .mid{color:var(--orange)}
+.sizeTable summary{cursor:pointer;color:var(--mint);padding:6px 20px;font-size:13px}
+.sizeTable .scroll{max-height:none;padding:0 8px}
+
+/* ---- the old Portal page's panels (app.js), scoped to .portal so they keep their own look (billy 12-15) ---- */
+.portal,#tip,#overlay{--ink: #eeece6; --ink-2: #cbc9c2; --muted: #979a9f; --faint: #6c7076; --line: rgba(255, 255, 255, .09); --glass: rgba(14, 15, 20, .74); --glass-2: rgba(255, 255, 255, .05); --amber: #f0a93b; --cash: #6cc35a; --fg-cash: #8fdc78; --wasted: #e0483e; --fg-wasted: #ff8b80; --cop: #4f93e0; --fg-cop: #8cbcf3; --grad: linear-gradient(90deg, #ffd36b 0%, #f0a93b 50%, #e06a35 100%); --grad-cash: linear-gradient(90deg, #a8ec8e, #5cb848); --grad-cop: linear-gradient(90deg, #8ec4f7, #3f7fd0); --radius: 22px; --radius-sm: 14px; --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35); --display: "Inter Tight", "Inter", system-ui, "Segoe UI", sans-serif; --body: "Inter", system-ui, "Segoe UI", sans-serif; --gta: "Pricedown Black", "Pricedown", "Inter Tight", sans-serif; --g0: #4fa83d; --g1: #9be07a; --g2: #f0a93b; --g3: #d26a32; --g4: #4f7fc0; --g5: #2f333d;}
+.portal .muted{color: var(--muted);}
+.portal .small{font-size: 12px;}
+.portal .num{font-variant-numeric: tabular-nums;}
+.portal .warn{background: rgba(224, 72, 62, .14); border: 1px solid rgba(224, 72, 62, .45); color: #ffd6d1; border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 18px; backdrop-filter: blur(10px);}
+.portal .warn div + div{margin-top: 4px;}
+.portal .warn details.fix{margin: 6px 0;}
+.portal .warn details.fix > summary{cursor: pointer; width: fit-content; text-decoration: underline;}
+.portal .warn details.fix p{margin: 6px 0 0;}
+.portal .track{height: 12px; border-radius: 999px; background: rgba(255, 255, 255, .08); overflow: hidden; position: relative;}
+.portal .fill{height: 100%; border-radius: 999px; background: var(--grad); transition: width .6s;}
+.portal .claim{margin: 10px 0 2px;}
+.portal .claim .row-h{margin-bottom: 5px;}
+.portal .legend{display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: 12px; color: var(--ink-2);}
+.portal .legend span::before{content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; background: var(--c);}
+.portal .agents{display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px;}
+.portal .agent{background: var(--glass); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow); backdrop-filter: blur(14px); display: flex; flex-direction: column; gap: 10px; min-height: 170px;}
+.portal .agent.working{border-color: rgba(108, 195, 90, .5);}
+.portal .agent.offline{opacity: .62;}
+.portal .a-head{display: flex; align-items: center; gap: 12px;}
+.portal .logo{width: 40px; height: 40px; border-radius: 12px; background: #f1f0ec; display: grid; place-items: center; flex: none;}
+.portal .logo img{width: 26px; height: 26px; object-fit: contain;}
+.portal .a-name{font-family: var(--display); font-size: 17px; font-weight: 700;}
+.portal .a-model{font-size: 12px; color: var(--muted);}
+.portal .pill{margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; padding: 4px 10px 4px 8px; border-radius: 999px; background: rgba(79, 147, 224, .12); color: var(--fg-cop);}
+.portal .pill.working{color: var(--fg-cash); background: rgba(108, 195, 90, .12);}
+.portal .pill.offline{color: var(--fg-wasted); background: rgba(224, 72, 62, .12);}
+.portal .row{border-top: 1px solid var(--line); padding-top: 10px;}
+.portal .row-h{display: flex; justify-content: space-between; gap: 8px; font-size: 13px;}
+.portal .row-h b{font-family: var(--display);}
+.portal .chips{display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px;}
+.portal .chip{font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(255, 255, 255, .07); color: var(--ink-2); font-variant-numeric: tabular-nums;}
+.portal .chip.hi{background: rgba(108, 195, 90, .16); color: var(--fg-cash);}
+.portal .chip.mid{background: rgba(240, 169, 59, .15); color: var(--amber);}
+.portal .chip.lo{background: rgba(224, 72, 62, .15); color: var(--fg-wasted);}
+.portal .chip.best{outline: 1px solid var(--amber);}
+.portal .a-line{font-size: 12.5px; color: var(--ink-2); word-break: break-word;}
+.portal .a-line b{color: var(--muted); font-weight: 500; margin-right: 4px;}
+.portal .mono{font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px;}
+.portal .a-foot{margin-top: auto; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px;}
+.portal .ok{color: var(--fg-cash);}
+.portal .bad{color: var(--fg-wasted);}
+.portal .mid{color: var(--amber);}
+.portal .spinner{width: 14px; height: 14px; position: relative; flex: none;}
+.portal .double-bounce1,.portal .double-bounce2{width: 100%; height: 100%; border-radius: 50%; background-color: currentColor; opacity: .6; position: absolute; top: 0; left: 0; animation: sk-bounce 2s infinite ease-in-out;}
+.portal .double-bounce2{animation-delay: -1s;}
+.portal .still{width: 9px; height: 9px; border-radius: 50%; background: currentColor; flex: none;}
+.portal .tag{font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(255, 255, 255, .07); white-space: nowrap;}
+.portal .tag.MERGED,.portal .tag.EXACT,.portal .tag.merged{background: rgba(108, 195, 90, .15); color: var(--fg-cash);}
+.portal .tag.CLOSED,.portal .tag.miss,.portal .tag.closed,.portal .tag.gaveup{background: rgba(224, 72, 62, .15); color: var(--fg-wasted);}
+.portal .tag.OPEN,.portal .tag.pr{background: rgba(79, 147, 224, .16); color: var(--fg-cop);}
+#overlay{position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: rgba(4, 5, 8, .58); backdrop-filter: blur(4px);}
+#overlay[hidden]{display: none;}
+.ov-box{text-align: center;}
+#anim{width: 320px; height: 320px; margin: 0 auto;}
+#ov-text{font-family: var(--gta); font-size: 44px; font-weight: 900; letter-spacing: .01em; text-transform: uppercase; color: #f5b942; max-width: 720px; margin-top: -20px; text-shadow: 0 4px 28px rgba(0, 0, 0, .85);}
+#overlay[data-kind="fail"] #ov-text{color: #ff6b5f;}
+#ov-text small{display: block; font-family: var(--body); font-size: 15px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--ink); margin-top: 8px;}
+.portal .doing{color: #f2c94c;}
+.portal .tl + .tl{margin-top: 14px;}
+.portal .tl .row-h{margin-bottom: 6px;}
+.portal .fleet-cfg{margin: -2px 0 7px; font-size: 12.5px;}
+.portal .strip{display: flex; gap: 1px; height: 18px; border-radius: 4px; overflow: hidden; background: rgba(0, 0, 0, .25);}
+.portal .strip i{flex: 1; min-width: 1px; background: rgba(255, 255, 255, .12); transition: background .4s;}
+.portal .strip i.e{background: var(--cash);}
+.portal .strip i.m{background: var(--wasted);}
+.portal .strip i.r{background: var(--amber);}
+.portal .strip.slim{height: 8px; gap: 1px; border-radius: 3px;}
+#tip{position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none; max-width: 340px; padding: 9px 12px; border-radius: 10px; background: rgba(14, 16, 22, .94); backdrop-filter: blur(12px); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0, 0, 0, .5); font-size: 12px; line-height: 1.5; color: var(--ink); opacity: 0; transform: translateY(4px); transition: opacity .12s, transform .12s;}
+#tip.on{opacity: 1; transform: none;}
+#tip .tip-h{display: flex; align-items: center; gap: 7px; font-weight: 600;}
+#tip .tip-addr{font: 600 15px/1.4 ui-monospace, Consolas, monospace; letter-spacing: .02em; margin: 2px 0 1px;}
+#tip .tip-sub{color: var(--ink-2);}
+#tip .sw{width: 10px; height: 10px; border-radius: 3px; background: rgba(255, 255, 255, .25);}
+#tip .sw.e{background: var(--cash);}
+#tip .sw.m{background: var(--wasted);}
+#tip .sw.r{background: var(--amber);}
+.portal .strip i:hover{filter: brightness(1.7); box-shadow: 0 0 0 1px #fff inset;}
+.portal .timer{font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink);}
+.portal .timer.done{color: var(--ink-2);}
+.portal .logo.letter{font: 700 18px var(--display); color: #2b2d33;}
+.portal .pill.off{color: var(--faint); background: rgba(255, 255, 255, .06);}
+@keyframes sk-bounce{0%, 100% { transform: scale(0); } 50% { transform: scale(1); }}
+.portal .pbody{padding:0 20px 16px}
+.portal details>summary{padding:16px 20px;cursor:pointer;font-weight:650}
+.portal details .agents{padding:0 20px 18px}
+.portal .warn{margin:0 0 18px}
+.stNote{grid-column:1/-1;margin:0;padding:14px 20px;color:var(--muted)}

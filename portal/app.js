@@ -1,5 +1,7 @@
+(() => {
 'use strict';
-// Polls /api/state (server.py) every 3 s and draws every panel from it. All text from outside goes through esc().
+// The old Portal page's panels, now on Agents (billy 12-15): batch timeline, process details, warnings, merge alerts.
+// Its own scope, so its helpers never clash with agents.js. Polls /api/state (server.py) every 3 s and draws every panel from it. All text from outside goes through esc().
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = n => (n ?? 0).toLocaleString();
@@ -16,7 +18,6 @@ const until = t => {
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
 };
-const kb = b => b >= 1048576 ? (b / 1048576).toFixed(2) + ' MB' : b >= 1024 ? (b / 1024).toFixed(1) + ' KB' : (b || 0) + ' B';
 const tok = n => n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n || 0);
 const band = r => r >= 0.85 ? 'hi' : r >= 0.6 ? 'mid' : 'lo';
 const pct = r => Math.round(r * 100) + '%';
@@ -26,14 +27,8 @@ const LOGO = { Codex: 'openai.svg', Claude: 'claude-code.svg' };
 // an agent's provider logo when its preset has one (server sends it), else its initial
 const logo = (n, src) => (src = src || LOGO[n] || LOGO[String(n).split(' ')[0]]) ? `<span class="logo"><img src="${esc(src)}" alt=""></span>`
   : `<span class="logo letter">${esc(String(n || '?')[0].toUpperCase())}</span>`;
-const EVERY = { me: 300, agents: 5, fleet: 3, feed: 60, prs: 60, usage: 60, mycpp: 1800, near: 600, sizes: 300 };
 const REPO = { cpp: 'C++', rust: 'Rust' };
 
-// ---- wallpaper: images in portal/walls/, listed in walls/walls.json; add your own or empty the list ----
-let WALLS = [], wall = +(localStorage.getItem('portal-wall') || 0);
-const setWall = () => { if (!WALLS.length) return; wall %= WALLS.length; $('#bg').style.backgroundImage = `url("walls/${encodeURI(WALLS[wall])}")`; localStorage.setItem('portal-wall', wall); };
-fetch('walls/walls.json').then(r => r.ok ? r.json() : []).then(w => { WALLS = w; $('#btn-wall').hidden = !w.length; setWall(); }).catch(() => {});
-$('#btn-wall').onclick = () => { wall++; setWall(); };
 
 // ---- alerts: Done.json for a merge, Fail.json (the same without confetti, red, a cross) for a close or a give-up ----
 const queue = [];
@@ -42,7 +37,7 @@ function playNext() {
   if (playing || !queue.length || document.hidden) return;  // a hidden tab draws no frames: wait until it is looked at
   playing = true;
   const a = queue.shift(), ok = a.kind === 'merged';
-  const head = ok ? 'Merged' : a.kind === 'gaveup' ? 'Row given up' : 'Closed without merging';
+  const head = ok ? 'Merged' : a.kind === 'gaveup' ? 'Row given up' : a.kind === 'held' ? 'PR held: read the comment' : 'Closed without merging';
   $('#ov-text').innerHTML = `${head}<small>${a.n ? esc((REPO[a.repo] || '') + ' #' + a.n + ' · ') : ''}${esc(a.title)}</small>`;
   $('#overlay').dataset.kind = ok ? 'pass' : 'fail';
   $('#overlay').hidden = false;
@@ -62,7 +57,7 @@ function playNext() {
 }
 function raise(a) {
   queue.push(a);
-  if (notifyOn() && document.hidden) new Notification(a.kind === 'merged' ? 'PR merged' : a.kind === 'gaveup' ? 'Row given up' : 'PR closed',
+  if (notifyOn() && document.hidden) new Notification(a.kind === 'merged' ? 'PR merged' : a.kind === 'gaveup' ? 'Row given up' : a.kind === 'held' ? 'PR held: read the comment' : 'PR closed',
     { body: (a.n ? `${REPO[a.repo] || ''} #${a.n}: ` : '') + a.title, icon: 'claude-code.svg' });
   playNext();
 }
@@ -75,12 +70,6 @@ $('#btn-notify').onclick = async () => {
   drawNotify();
 };
 drawNotify();
-$('#btn-kill').onclick = async () => {   // billy 12-15: the whole fleet program off; only start.cmd brings it back
-  if (!confirm('KILL FLEET PROGRAM?\n\nThis stops every agent on this PC and shuts down this dashboard too. It stays off until you start it again from start.cmd (start.command on a Mac).')) return;
-  const r = await fetch('/api/quit', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json', 'X-Portal': '1', 'X-Portal-Token': PASS } }).catch(e => ({ ok: false, statusText: e.message }));
-  if (!r.ok) return alert('The dashboard did not stop: ' + (r.statusText || r.status));
-  document.body.innerHTML = '<main class="wrap"><div class="card"><h1>Fleet program stopped</h1><p class="muted">Every agent on this PC and this dashboard are off. Start it again from start.cmd (start.command on a Mac).</p></div></main>';
-};
 $('#btn-test').onclick = () => {
   raise({ kind: 'merged', repo: 'cpp', n: 0, title: 'Test: this is how a merged PR looks' });
   raise({ kind: 'closed', repo: 'rust', n: 0, title: 'Test: this is how a PR closed without merging looks' });
@@ -100,65 +89,6 @@ function checkAlerts(S) {
 }
 
 // ---- panels ----
-function drawAges(S) {
-  document.querySelectorAll('.age[data-at]').forEach(el => {
-    const k = el.dataset.at, at = S.at?.[k], err = S.err?.[k];
-    el.classList.toggle('stale', !!err || (at && (S.now - at) > 3 * EVERY[k] + 15));
-    el.textContent = err ? 'error: ' + err.slice(0, 120) : at ? 'read ' + ago(at) : 'reading…';
-    el.title = err || '';
-  });
-}
-
-function drawSizes(Z) {
-  $('#sizes-sec').hidden = !(Z && Z.length);
-  if (!Z || !Z.length) return;
-  const pc = (a, b) => b ? 100 * a / b : 0;
-  $('#sizes').innerHTML = `<table class="sizes"><thead><tr><th scope="col">Size</th><th scope="col" class="w">Matched</th>
-    <th scope="col">Done</th><th scope="col">Left</th><th scope="col" title="Free for you to claim now, tried before or not">Open to you</th><th scope="col" title="A fleet batch runs it, a first-list queues it for the next claim, or you claimed it">Yours now</th><th scope="col" title="The network system: not handed out yet (JOIN.md section 7)">Network</th><th scope="col" title="In another manager's hand-out table: ask its owner first">Others' hand-outs</th><th scope="col" title="Someone else's live claim (under 7 days old)">Claimed by others</th><th scope="col" title="Named in an open pull request, or SDK-supplied / not here yet">Other</th><th scope="col">Total</th><th scope="col">Muse tried</th>
-    <th scope="col">Muse matched</th><th scope="col">Typical compiles</th><th scope="col">Typical time a row</th></tr></thead><tbody>` +
-    Z.map(r => {
-      const p = pc(r.matched, r.total), m = r.muse, h = r.held, hc = k => h ? num(h[k] || 0) : '…';
-      return `<tr${r.hi === 256 ? ' class="cap"' : ''}><th scope="row">${esc(r.label)}</th>
-        <td class="w" title="${kb(r.matched_bytes)} of ${kb(r.bytes)} of code matched"><div class="track slim"><div class="fill" style="width:${p}%"></div></div><span class="num small">${p.toFixed(1)}%</span></td>
-        <td class="num ok">${num(r.matched)}</td><td class="num">${num(r.total - r.matched)}</td>
-        <td class="num"><b>${hc('open')}</b></td><td class="num">${hc('yours')}</td><td class="num muted">${hc('network')}</td>
-        <td class="num muted">${hc('handout')}</td><td class="num muted">${hc('claimed')}</td>
-        <td class="num muted" title="${h ? `${num(h.pr || 0)} named in open pull requests, ${num(h.not_out || 0)} SDK or not here yet` : ''}">${h ? num((h.pr || 0) + (h.not_out || 0)) : '…'}</td>
-        <td class="num muted">${num(r.total)}</td>
-        ${m ? `<td class="num">${num(m.tried)}</td><td class="num">${Math.round(pc(m.exact, m.tried))}%</td><td class="num">${num(m.compiles)}</td>
-        <td class="num">${m.minutes == null ? '–' : m.minutes + ' min'}</td>` : '<td colspan="4" class="muted">not tried</td>'}</tr>`;
-    }).join('') + '</tbody></table>';
-}
-
-function drawTeam(F, mine) {
-  if (!F) return;
-  const T = F.team;
-  $('#team-sub').textContent = `${num(T.functions)} functions · ${kb(T.bytes)} of game code · from the live page's feed, generated ${ago(F.generated_at)}`;
-  const bytes = `<dl class="kv team-bytes">
-      <dt>Whole game</dt><dd><b>${num(T.bytes)}</b> bytes <span class="muted">(${kb(T.bytes)})</span></dd>
-      <dt>Matched in C++, whole team</dt><dd><b>${num(T.cpp[3])}</b> bytes <span class="muted">(${T.cpp[2]}%)</span></dd>
-      <dt>Matched in C++, yours</dt><dd>${mine ? `<b>${num(mine.bytes)}</b> bytes <span class="muted">(${(100 * mine.bytes / T.bytes).toFixed(2)}%)</span>` : '…'}</dd>
-    </dl>`;
-  const rows = [['Written in Rust', T.rust, 'rust'], ['Proven', T.proven, 'proven'], ['Matched in C++', T.cpp, 'cpp']].map(([name, v, k]) =>
-    `<div class="bar-row ${k}"><div class="bar-top"><b>${name}</b><span class="num">${num(v[0])} fns · <b>${v[1]}%</b> of functions · <b>${v[2]}%</b> of code</span></div>
-     <div class="track"><div class="fill" style="width:${v[1]}%"></div><div class="fill code" style="width:${v[2]}%" title="${v[2]}% of the code"></div></div></div>`);
-  $('#team-bars').innerHTML = bytes + rows.slice(0, 2).join('');   // the bytes, the Rust rows, then the Rust bar by state, then C++
-  $('#team-cpp').innerHTML = rows[2];
-  $('#team-stack').innerHTML = T.groups.map((g, i) => `<i style="width:${100 * g[1] / T.functions}%;background:var(--g${i})" title="${esc(g[0])}: ${num(g[1])} functions, ${kb(g[2])}"></i>`).join('');
-  $('#team-legend').innerHTML = T.groups.map((g, i) => `<span style="--c:var(--g${i})">${esc(g[0])} <b class="num">${num(g[1])}</b></span>`).join('');
-  const me = F.me, p14 = me.prs14 || [], top = Math.max(1, ...p14);
-  $('#me').innerHTML = `<div class="big num">${num(me.cpp_fns)}</div>
-    <div class="muted">C++ functions matched${me.cpp_rank ? ` · #${me.cpp_rank} of ${me.cpp_people} people` : ''} · ${me.cpp_share}% of the team's C++</div>
-    <dl class="kv">
-      <dt>Code size of my C++ matches</dt><dd>${mine ? `<b>${kb(mine.bytes)}</b> <span class="muted">(${num(mine.bytes)} bytes)</span>` : '…'}</dd>
-      <dt>Share of all game code</dt><dd>${mine ? (100 * mine.bytes / T.bytes).toFixed(2) + '%' : '…'}</dd>
-      <dt>Rust code written</dt><dd>${kb(me.rust_bytes)}</dd>
-      <dt>Rust code proven</dt><dd>${kb(me.proven_bytes)}</dd>
-      <dt>PRs merged, last 14 days</dt><dd>${num(p14.reduce((a, b) => a + b, 0))}</dd>
-    </dl>
-    <div class="spark" title="PRs merged per day, today on the right">${p14.map(x => `<i class="${x ? '' : 'z'}" style="height:${Math.max(8, 100 * x / top)}%" title="${x}"></i>`).join('')}</div>`;
-}
-
 const spinner = '<span class="spinner"><span class="double-bounce1"></span><span class="double-bounce2"></span></span>';
 const pill = st => `<span class="pill ${st}">${st === 'working' ? spinner : '<span class="still"></span>'}${st[0].toUpperCase() + st.slice(1)}</span>`;
 
@@ -270,7 +200,7 @@ function tipFor(el) {
   return el.dataset.title ? esc(el.dataset.title) : null;
 }
 document.addEventListener('mouseover', e => {
-  const el = e.target.closest?.('[data-t],[title],[data-title]'), h = el && tipFor(el);
+  const el = e.target.closest?.('.portal [data-t],.portal [title],.portal [data-title]'), h = el && tipFor(el);
   TIP.classList.toggle('on', !!h);
   if (h) TIP.innerHTML = h;
 });
@@ -281,87 +211,6 @@ document.addEventListener('mousemove', e => {
   TIP.style.top = (e.clientY + 18 + hgt > innerHeight ? e.clientY - hgt - 12 : e.clientY + 18) + 'px';
 });
 addEventListener('scroll', () => TIP.classList.remove('on'), { passive: true });
-
-function drawPRs(P, gates) {
-  if (!P) return;
-  const slot = (key, p) => {
-    const g = key === 'rust' && gates?.[p.number];
-    return `<div class="slot"><div><a href="${esc(p.url)}" target="_blank" rel="noopener">#${p.number}</a> ${p.isDraft ? '<span class="chip mid">draft</span>' : ''}</div>
-      <div class="t">${esc(p.title)}</div>
-      ${p.held ? `<div class="bad small">Needs a fix before it can merge (<a href="${esc(p.held.url)}" target="_blank" rel="noopener">on GitHub</a>):</div><div class="oddrows small">${esc(p.held.text)}</div>` : ''}
-      <div class="chips">${p.issues.map(i => `<span class="chip">#${i}</span>`).join('')}</div>
-      <div class="muted small">open ${ago(p.createdAt)}${g ? ` · gate: ${esc(g[1])} ${ago(g[0])}` : ''}</div></div>`;
-  };
-  let slots = '', claims = [], past = [];
-  for (const key of ['cpp', 'rust']) {
-    const R = P[key];
-    if (!R) continue;
-    const all = R.prs.filter(p => p.state === 'OPEN').sort((a, b) => a.createdAt < b.createdAt ? -1 : 1);
-    const draft = all.find(p => p.isDraft), open = all.filter(p => p !== draft);   // one draft is free; a second counts toward the 3
-    const cells = [0, 1, 2].map(i => open[i] ? slot(key, open[i]) : '<div class="slot free">Free slot</div>').concat(open.slice(3).map(p => slot(key, p)))
-      .concat(draft ? slot(key, draft) : '<div class="slot free">Free draft slot<span class="small">for one stuck PR</span></div>');
-    slots += `<div class="repo"><div class="repo-h"><b>${REPO[key]} repo</b><span class="${open.length >= 3 ? 'bad' : 'muted'}">${open.length} of 3 open &middot; ${draft ? 1 : 0} of 1 draft</span></div><div class="slots">${cells.join('')}</div></div>`;
-    claims.push(...R.claims.map(c => ({ ...c, key })));
-    past.push(...R.prs.filter(p => p.state !== 'OPEN').map(p => ({ ...p, key })));
-  }
-  $('#slots').innerHTML = slots;
-  $('#claims').innerHTML = claims.length ? '<div class="list">' + claims.map(c => `<div class="li"><span class="tag">${REPO[c.key]}</span>
-    <a href="${esc(c.url)}" target="_blank" rel="noopener">#${c.number} ${esc(c.title)}</a><span class="${days(c.updatedAt) >= 6 ? 'bad' : 'muted'}">${ago(c.updatedAt)}</span></div>`).join('') + '</div>'
-    : '<div class="small muted">No open issues assigned to you.</div>';
-  past.sort((a, b) => (b.mergedAt || b.closedAt) > (a.mergedAt || a.closedAt) ? 1 : -1);
-  $('#past').innerHTML = '<div class="list">' + past.slice(0, 14).map(p => `<div class="li"><span class="tag ${p.state}">${p.state.toLowerCase()}</span>
-    <a href="${esc(p.url)}" target="_blank" rel="noopener">${REPO[p.key]} #${p.number} ${esc(p.title)}</a><span class="muted">${ago(p.mergedAt || p.closedAt)}</span></div>`).join('') + '</div>';
-}
-
-const gauge = (label, w) => !w || w.pct == null ? '' : `<div class="gauge"><span>${label}</span><div class="track"><div class="fill${w.pct >= 90 ? ' hot' : ''}" style="width:${Math.min(100, w.pct)}%"></div></div>
-  <span class="num">${Math.round(w.pct)}% · ${w.resets == null ? 'not started' : 'resets in ' + until(w.resets)}</span></div>`;
-
-function drawUsage(U) {
-  if (!U) return;
-  const box = (name, title, tag, inner) => `<div class="u"><div class="u-h">${logo(name, (U.agents || []).find(a => a.name === name)?.logo)}<b>${title}</b>${tag ? `<span class="tag">${esc(tag)}</span>` : ''}</div>${inner}</div>`;
-  const err = e => `<div class="small err">${esc(e.err)}</div>${e.hint ? `<div class="small muted">Sign it in once: <span class="mono">${esc(e.hint)}</span></div>` : ''}`;
-  let h = '';
-  for (const k of Object.keys(U).filter(k => k.startsWith('Claude'))) {
-    const C = U[k], old = Date.now() - ms(C.read) > 3600e3;
-    h += box('Claude', k, C.plan && C.plan + ' plan', C.err ? err(C) : gauge('5 hours', C.windows[0]) + gauge('Week', C.windows[1]) +
-      `<div class="small ${old ? 'mid' : 'muted'}">${C.cost != null ? `this session $${C.cost.toFixed(2)} at API prices (your plan covers it) · ` : ''}` +
-      `as of ${ago(C.read)}${C.src === 'cache' ? ', when Claude Code last started' : ', from the status line'}</div>`);
-  }
-  for (const k of Object.keys(U).filter(k => k.startsWith('Codex'))) {
-    const X = U[k];
-    h += box('Codex', k, X.plan && X.plan + ' plan', X.err ? err(X) : gauge('5 hours', X.windows[0]) + gauge('Week', X.windows[1]) +
-      `<div class="small ${X.reached ? 'bad' : 'muted'}">${X.reached ? 'Limit reached · ' : ''}credits: ${esc(X.credits?.unlimited ? 'unlimited' : X.credits?.balance ?? '0')}</div>`);
-  }
-  for (const M of U.agents || []) {   // one box per agent in the settings
-    const A = M.aws, free = M.free_until && ms(M.free_until) > Date.now();
-    const rl = Object.entries(M.rl || {}).filter(([, v]) => v);
-    const title = `${M.name[0].toUpperCase() + M.name.slice(1)} (${M.keys > 1 ? M.keys + ' API keys' : M.connect.endsWith('-cli') ? 'subscription' : M.connect === 'litellm' ? 'via LiteLLM' : 'API key'})`;
-    h += box(M.name, title, M.model, (A ? (A.err ? err(A) : `<div class="gauge"><span>Credits</span>
-      <b class="num ${A.credits < 20 ? 'bad' : 'ok'}" style="grid-column:span 2">$${(+A.credits).toFixed(2)} ${esc(A.unit || '')} left · plan ends ${esc((A.expires || '').slice(0, 10))}</b></div>`) : '') +
-      (M.free_until ? `<div class="small ${free ? 'ok' : ''}">${free ? `muse-ember-1.1 is free until Dec 15, 11:59 PM PT (${until(M.free_until)} left)` : `this week $${M.cost_week.toFixed(2)} at $0.07 / $0.35 per 1M tokens`}</div>` : '') +
-      `<div class="small muted">tokens today ${tok(M.today[0])} in / ${tok(M.today[1])} out · week ${tok(M.week[0])} / ${tok(M.week[1])}</div>` +
-      rl.map(([w, v]) => `<div class="small muted">${esc(w)} per-minute room: ${esc(Object.entries(v).filter(([k]) => k.includes('remaining')).map(([k, x]) => k.replace(/.*remaining-/, '') + ' ' + x).join(', '))}</div>`).join('') +
-      (M.billing ? `<div class="small muted"><a href="${esc(M.billing)}" target="_blank" rel="noopener">billing page</a></div>` : ''));
-  }
-  $('#usage').innerHTML = h || '<div class="small muted">No agents yet: add one on the <a href="settings.html">settings page</a>.</div>';
-}
-
-function drawActivity(S) {
-  const items = [];
-  for (const a of S.alerts || []) items.push({ t: ms(a.t), tag: a.kind, text: `${REPO[a.repo] || ''} #${a.n} ${a.title}` });
-  for (const a of S.agents || []) for (const r of a.recent || [])
-    items.push({ t: ms(r.done), tag: r.exact ? 'EXACT' : 'miss', text: `${a.name}${a.lane ? ' ' + a.lane : ''}: ${r.n && r.n !== '-' ? 'row ' + r.n + ' ' : ''}0x${r.addr} ${(r.score || []).join('/')}` });
-  for (const e of S.feed?.mine || []) items.push({ t: ms(e.t), tag: e.k, text: (e.n ? '#' + e.n + ' ' : '') + (e.x || '') });
-  items.sort((a, b) => b.t - a.t);
-  $('#activity').innerHTML = items.length ? '<div class="list">' + items.slice(0, 30).map(i => `<div class="li"><span class="tag ${esc(i.tag)}">${esc(i.tag)}</span>
-    <span>${esc(i.text)}</span><span class="muted">${ago(i.t)}</span></div>`).join('') + '</div>' : '<div class="small muted">Nothing yet. PR merges and closes since the portal started, your events in the live feed, and harness compiles land here.</div>';
-}
-
-function drawNear(N) {
-  if (!N) return;
-  $('#near').innerHTML = '<div class="list">' + N.map(r => `<div class="li"><span class="mono">0x${esc(r[0])}</span>
-    <span><b class="${band(r[1])}">${pct(r[1])}</b> <span class="muted">${esc(r[2])} · ${esc(r[3])}${r[4] && r[4] !== '-' ? ' · row ' + esc(r[4]) : ''}</span></span><span></span></div>`).join('') + '</div>';
-}
 
 function drawWarnings(S) {
   const w = [];
@@ -383,21 +232,7 @@ function drawWarnings(S) {
   $('#warn').innerHTML = w.map(x => `<div>${esc(x)}</div>`).join('');
 }
 
-// this start's pass for the portal (start.cmd opens this page with it after '#'): kept for this portal's own pages only
-const PASS = (h => { if (/^[\w-]{20,}$/.test(h)) { localStorage.setItem('portal-pass', h); history.replaceState(null, '', location.pathname + location.search); }
-  return localStorage.getItem('portal-pass') || ''; })(location.hash.slice(1));
-async function overnightSummary() {
-  try {
-    const res = await fetch('/api/agents', {cache:'no-store',headers:{'X-Portal-Token':PASS}});
-    const d = await res.json();
-    const count = state => (d.rows || []).filter(x=>x.status===state).length;
-    $('#overnight').textContent = !d.heartbeat ? 'Off: no agent has run in Overnight mode on this PC' : d.now-d.heartbeat>25 ? 'Fleet offline' :
-      [d.hold.length?'Tools approval needed':({run:'Running',drain:'Draining',pause:'Paused',complete:'Complete'})[d.policy.mode],
-       count('Active')+' active',count('Queued')+' queued',count('Exact')+' verified','Claude '+d.windows.map(w=>w&&w.reset>d.now?w.pct+'%':'—').join(' / ')+' (5h / week)'].join('   ·   ');
-  } catch { $('#overnight').textContent='Worker status unavailable'; }
-}
-overnightSummary();
-setInterval(overnightSummary,10000);
+const PASS = localStorage.getItem('portal-pass') || '';
 // ---- loop ----
 async function tick() {
   let S;
@@ -405,20 +240,16 @@ async function tick() {
     const r = await fetch('/api/state', { cache: 'no-store', headers: { 'X-Portal-Token': PASS } });
     S = await r.json();
     if (!r.ok) throw new Error(S.error);
-    $('#pulse').className = 'dot on';
   } catch (e) {
-    $('#pulse').className = 'dot off';
-    $('#pulse').title = S?.error ? 'The portal says ' + S.error : 'The portal server is not answering. Start it with start.cmd.';
     return;
   }
-  if (S.me) $('#me-name').textContent = S.me;
-  const draw = [() => drawAges(S), () => drawTeam(S.feed, S.mycpp), () => drawSizes(S.sizes), () => drawFleet(S.fleet), () => { if (S.agents) $('#agents').innerHTML = S.agents.map(agentCard).join(''); },
-    () => drawPRs(S.prs, S.feed?.gates), () => drawUsage(S.usage), () => drawActivity(S), () => drawNear(S.near), () => drawWarnings(S), () => checkAlerts(S)];
+  const draw = [() => drawFleet(S.fleet), () => { if (S.agents) $('#agents').innerHTML = S.agents.map(agentCard).join(''); },
+    () => drawWarnings(S), () => checkAlerts(S)];
   for (const f of draw) try { f(); } catch (e) { console.error(e); }  // one broken panel never blanks the rest
 }
 setInterval(() => {
-  $('#clock').textContent = new Date().toLocaleTimeString();
   for (const el of document.querySelectorAll('.timer:not(.done)')) el.textContent = clock(+el.dataset.t0);  // batch clocks tick between polls
 }, 1000);
 tick();
 setInterval(tick, 3000);
+})();

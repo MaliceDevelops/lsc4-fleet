@@ -7,15 +7,6 @@ const CONNECT = { direct: 'API key, direct', litellm: 'API key or cloud login, t
 let V = null;   // the last /api/settings answer
 let dirty = false;
 
-// the portal's wallpaper, the same one it shows (app.js keeps the choice in localStorage); resolves once it has loaded
-const wallReady = fetch('walls/walls.json').then(r => r.ok ? r.json() : []).then(w => new Promise(done => {
-  if (!w.length) return done();
-  const url = `walls/${encodeURI(w[(+(localStorage.getItem('portal-wall') || 0)) % w.length])}`, img = new Image();
-  img.onload = img.onerror = done;
-  img.src = url;
-  $('#bg').style.backgroundImage = `url("${url}")`;
-})).catch(() => {});
-
 // this start's pass for the portal (start.cmd opens this page with it after '#'): kept for this portal's own pages only
 const PASS = (h => { if (/^[\w-]{20,}$/.test(h)) { localStorage.setItem('portal-pass', h); history.replaceState(null, '', location.pathname + location.search); }
   return localStorage.getItem('portal-pass') || ''; })(location.hash.slice(1));
@@ -404,13 +395,13 @@ const fleet = action => async () => {
 $('#b-up').onclick = fleet('up');
 $('#b-stop').onclick = fleet('stop');
 
-// the loader covers the page until the settings are drawn and the wallpaper is in (at most 1.5 s for a slow image),
-// so it all appears at once; a failed load lifts it too, to show the error
-Promise.all([api('/api/settings').then(o => {
+// the loader covers the page until the settings are drawn, so it all appears at once; a failed load lifts it too, to
+// show the error
+api('/api/settings').then(o => {
   draw(o);
   if (!o.jobs.check && !o.jobs.setup) job('check').catch(() => {});   // the checklist fills itself the first time
   else if (Object.values(o.jobs).some(j => j.running)) poll();
-}), Promise.race([wallReady, new Promise(r => setTimeout(r, 1500))])]).finally(() => $('#loader').classList.add('done'));
+}).finally(() => $('#loader').classList.add('done'));
 // a setup agent (or another tab) changed the settings: show them, unless this page holds unsaved edits of its own
 setInterval(() => api('/api/settings').then(o => !dirty && JSON.stringify(o.settings) !== JSON.stringify(V.settings) ? draw(o) : drawLive(o))
   .catch(() => {}), 10000);

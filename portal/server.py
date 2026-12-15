@@ -1112,7 +1112,8 @@ def quit_all():
 
 
 TOKEN = ['']   # this start's pass (main() makes it); every /api/* call carries it
-NOPASS = "this page doesn't have this start's pass: open it with start.cmd (or python -I fleet.py --portal --open)"
+NOPASS = ("Open this page from the LSC4 Fleet window instead: Ctrl+click Your dashboard there. Its links carry the key that "
+          "lets this page talk to the fleet program (start.cmd opens that window). One click is enough; after that every tab works.")
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -1857,7 +1858,10 @@ def main():
         with config.scratch():
             return selftest()
     report.PORT = args.port   # report.py runs the map's commands through this portal, wherever settings.json says it should be
-    TOKEN[0] = config.new_token(args.port)   # never printed: fleet.py --open reads it from there
+    # Kept across restarts (billy 12-15: every update's restart left open tabs and bookmarks on "no pass"); only this
+    # user can read the file. ponytail: never rotates by itself; delete config.token_file(port) for a new one.
+    t = config.portal_token(args.port)
+    TOKEN[0] = t if len(t) >= 40 else config.new_token(args.port)   # never printed: fleet.py --open reads it from there
     if args.test_alert is not None:
         threading.Timer(args.test_alert, alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('feed', 60, feed), ('prs', 60, prs), ('usage', 60, usage),

@@ -433,8 +433,12 @@ const gauge=(v,max,label)=>'<div class="gauge" role="meter" aria-valuemin="0" ar
 const stTile=(label,value,sub,g)=>'<div class="stTile"><span>'+label+'</span><b>'+value+'</b><small>'+sub+'</small>'+(g||'')+'</div>';
 function renderStanding(S){
   const Z=S.sizes,me=S.mycpp,ago=k=>S.err?.[k]?'could not read: '+S.err[k].slice(0,90):S.at?.[k]?'read '+Math.max(0,Math.round((S.now-S.at[k])/60))+'m ago':'reading…';
-  $('standing').hidden=!(Z?.length||me);
-  if($('standing').hidden)return;
+  // no numbers yet: say what to do instead of hiding the box (billy 12-15 could not find it)
+  const empty=!(Z?.length||me);
+  $('standing').hidden=false;
+  for(const el of $('standing').querySelectorAll('.sizeHead,.sizeTable,.foot'))el.hidden=empty;
+  if(empty){$('standingAge').textContent=S.err?.sizes?'could not read: '+S.err.sizes.slice(0,120):'';$('sizeRows').innerHTML='';
+    $('stTiles').innerHTML='<p class="stNote">No numbers yet. On Settings, press Set up repos (once). The numbers show up here within 5 minutes after that.</p>';return;}
   const sum=k=>(Z||[]).reduce((n,r)=>n+r[k],0),fns=sum('total'),done=sum('matched'),code=sum('bytes'),doneCode=sum('matched_bytes');
   $('standingAge').textContent='Sizes '+ago('sizes')+' · yours '+ago('mycpp')+(S.err?.holders?' · who holds rows could not be read: '+S.err.holders.slice(0,90):'');
   $('stTiles').innerHTML=
@@ -456,9 +460,84 @@ function renderStanding(S){
       (m?'Muse <b>'+share(m.exact,m.tried)+'</b> of '+fmt(m.tried)+' tried':'Muse: not tried')+'</span></div>'+
       (r.hi===512?'<div class="capLine">Muse takes rows up to 512 B</div>':'');
   }).join('');
+  // the same numbers as a table, every column (it was the Portal page's By size: billy 12-15)
+  const cols=[['Done',r=>fmt(r.matched)],['Left',r=>fmt(r.total-r.matched)],['Open to you',r=>r.held?'<b>'+fmt(r.held.open||0)+'</b>':'…'],
+    ['Yours now',r=>r.held?fmt(r.held.yours||0):'…'],['Network',r=>r.held?fmt(r.held.network||0):'…'],["Others' hand-outs",r=>r.held?fmt(r.held.handout||0):'…'],
+    ['Claimed by others',r=>r.held?fmt(r.held.claimed||0):'…'],['Other',r=>r.held?fmt((r.held.pr||0)+(r.held.not_out||0)):'…'],['Total',r=>fmt(r.total)],
+    ['Code matched',r=>bytes(r.matched_bytes)+' of '+bytes(r.bytes)],['Muse tried',r=>r.muse?fmt(r.muse.tried):'–'],['Muse matched',r=>r.muse?share(r.muse.exact,r.muse.tried):'–'],
+    ['Typical compiles',r=>r.muse?fmt(r.muse.compiles):'–'],['Typical time a row',r=>r.muse&&r.muse.minutes!=null?r.muse.minutes+' min':'–']];
+  $('sizeTable').innerHTML='<table><thead><tr><th>Size</th><th>Matched</th>'+cols.map(c=>'<th>'+esc(c[0])+'</th>').join('')+'</tr></thead><tbody>'+
+    (Z||[]).map(r=>'<tr><th>'+esc(r.label)+'</th><td>'+share(r.matched,r.total)+'</td>'+cols.map(c=>'<td>'+c[1](r)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+}
+function renderPRs(P){   // billy 12-15: the agents' pull requests on this page too, open ones first, then the latest closed
+  if(!P)return;
+  const all=['cpp','rust'].flatMap(k=>(P[k]?.prs||[]).map(p=>({...p,repo:k==='cpp'?'C++':'Rust'}))),open=p=>p.state==='OPEN';
+  const t=p=>open(p)?p.createdAt:(p.mergedAt||p.closedAt||'');
+  all.sort((a,b)=>open(a)!==open(b)?(open(a)?-1:1):(t(b)>t(a)?1:-1));
+  $('prs').innerHTML=all.slice(0,20).map(p=>'<li><small>'+esc(p.repo+' · '+(open(p)?(p.isDraft?'draft':'open'):p.state.toLowerCase())+(p.held?' · held by '+p.held.by:''))+
+    '</small><a class="link" href="'+esc(p.url)+'" target="_blank" rel="noopener">#'+p.number+' '+esc(p.title)+'</a>'+
+    (p.held?'<small class="bad">'+esc(p.held.text)+' <a class="link" href="'+esc(p.held.url)+'" target="_blank" rel="noopener">Read it</a></small>':'')+'</li>').join('')||'<li>No pull requests yet.</li>';
+  // one draft is free; a second counts toward the 3 open slots
+  $('prSlots').textContent=['cpp','rust'].filter(k=>P[k]).map(k=>{const o=P[k].prs.filter(open);return (k==='cpp'?'C++ ':'Rust ')+(o.length-(o.some(p=>p.isDraft)?1:0))+' of 3 open';}).join(' · ');
+}
+// ---- moved here from the Portal page (billy 12-15): team progress, Codex and agent usage, claimed issues, closest misses
+const msOf=t=>typeof t==='number'?(t>1e12?t:t*1000):Date.parse(t);
+const span=s=>{s=Math.abs(s)/1000;return s<3600?Math.round(s/60)+'m':s<86400?Math.round(s/3600)+'h':Math.round(s/86400)+'d';};
+const since=t=>isFinite(msOf(t))?span(Date.now()-msOf(t))+' ago':'?';
+const tok=n=>n>=1e9?(n/1e9).toFixed(2)+'B':n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?(n/1e3).toFixed(1)+'k':String(n||0);
+function renderTeam(F,mine){
+  if(!F?.team)return;
+  const T=F.team,me=F.me||{},v=T.cpp;
+  $('team').hidden=false;
+  $('teamSub').textContent=fmt(T.functions)+' functions · '+bytes(T.bytes)+' of game code · from the live page, '+since(F.generated_at);
+  $('teamKv').innerHTML=[['Matched in C++, whole team',fmt(v[3])+' bytes ('+v[2]+'%)'],
+    ['Matched in C++, yours',mine?fmt(mine.bytes)+' bytes ('+(100*mine.bytes/T.bytes).toFixed(2)+'%)':'…'],
+    ['Your C++ place',me.cpp_rank?'#'+me.cpp_rank+' of '+me.cpp_people+' people':'—'],
+    ['Your PRs merged, last 14 days',fmt((me.prs14||[]).reduce((a,b)=>a+b,0))]].map(([k,x])=>'<dt>'+esc(k)+'</dt><dd>'+esc(x)+'</dd>').join('');
+  $('teamStack').innerHTML=T.groups.map((g,i)=>'<i style="width:'+100*g[1]/T.functions+'%;background:var(--g'+i+')" title="'+esc(g[0]+': '+fmt(g[1])+' functions, '+bytes(g[2]))+'"></i>').join('');
+  $('teamLegend').innerHTML=T.groups.map((g,i)=>'<span style="--c:var(--g'+i+')">'+esc(g[0])+' <b>'+fmt(g[1])+'</b></span>').join('');
+  $('teamCpp').innerHTML='<div class="bar"><b>Matched in C++</b><span>'+fmt(v[0])+' functions · <b>'+v[1]+'%</b> of functions · <b>'+v[2]+'%</b> of code</span></div>'+
+    '<div class="meter"><i class="cpp" style="width:'+v[1]+'%"></i></div>';
+}
+function renderUsage(U){
+  if(!U)return;
+  const win=(label,w)=>!w||w.pct==null?'':'<div class="bar"><span>'+label+'</span><b>'+Math.round(w.pct)+'%</b></div><div class="meter"><i style="width:'+Math.min(100,w.pct)+'%"></i></div>'+
+    '<small>'+(w.resets==null?'Not started':'Resets in '+span(msOf(w.resets)-Date.now()))+'</small>';
+  const box=(title,tag,inner)=>'<div class="u"><div class="bar"><b>'+esc(title)+'</b><small>'+esc(tag||'')+'</small></div>'+inner+'</div>';
+  const err=e=>'<small class="bad">'+esc(e.err)+'</small>'+(e.hint?'<small>Sign it in once: '+esc(e.hint)+'</small>':'');
+  let h='';
+  for(const k of Object.keys(U).filter(k=>k.startsWith('Codex'))){
+    const X=U[k];
+    h+=box(k,X.plan&&X.plan+' plan',X.err?err(X):win('5 hours',X.windows?.[0])+win('Week',X.windows?.[1])+
+      '<small'+(X.reached?' class="bad">Limit reached · ':'>')+'credits: '+esc(X.credits?.unlimited?'unlimited':X.credits?.balance??'0')+'</small>');
+  }
+  for(const M of U.agents||[]){   // one box per agent in the settings
+    const A=M.aws,free=M.free_until&&msOf(M.free_until)>Date.now(),rl=Object.entries(M.rl||{}).filter(([,x])=>x);
+    const title=cap(M.name)+' ('+(M.keys>1?M.keys+' API keys':M.connect.endsWith('-cli')?'subscription':M.connect==='litellm'?'via LiteLLM':'API key')+')';
+    h+=box(title,M.model,(A?(A.err?err(A):'<small class="'+(A.credits<20?'bad':'')+'">Credits $'+(+A.credits).toFixed(2)+' '+esc(A.unit||'')+' left · plan ends '+esc((A.expires||'').slice(0,10))+'</small>'):'')+
+      (M.free_until?'<small>'+(free?'muse-ember-1.1 is free until Dec 15, 11:59 PM PT ('+span(msOf(M.free_until)-Date.now())+' left)':'This week $'+M.cost_week.toFixed(2)+' at $0.07 / $0.35 per 1M tokens')+'</small>':'')+
+      '<small>Tokens today '+tok(M.today[0])+' in / '+tok(M.today[1])+' out · week '+tok(M.week[0])+' / '+tok(M.week[1])+'</small>'+
+      rl.map(([w,x])=>'<small>'+esc(w+' per-minute room: '+Object.entries(x).filter(([k])=>k.includes('remaining')).map(([k,n])=>k.replace(/.*remaining-/,'')+' '+n).join(', '))+'</small>').join('')+
+      (M.billing?'<small><a class="link" href="'+esc(M.billing)+'" target="_blank" rel="noopener">Billing page</a></small>':''));
+  }
+  $('otherUsage').hidden=!h;
+  $('usage').innerHTML=h;
+}
+function renderClaims(P){
+  if(!P)return;
+  const all=['cpp','rust'].flatMap(k=>(P[k]?.claims||[]).map(c=>({...c,repo:k==='cpp'?'C++':'Rust'})));
+  $('claims').innerHTML=all.map(c=>{const old=Date.now()-msOf(c.updatedAt)>=6*864e5;   // at 7 days others may take it
+    return '<li><small'+(old?' class="bad"':'')+'>'+esc(c.repo+' · last activity '+since(c.updatedAt))+'</small><a class="link" href="'+esc(c.url)+'" target="_blank" rel="noopener">#'+c.number+' '+esc(c.title)+'</a></li>';}).join('')||'<li>No open issues assigned to you.</li>';
+}
+function renderNear(N){
+  if(!N)return;
+  $('near').innerHTML=N.map(r=>'<li><small>'+esc(r[2]+' · '+r[3]+(r[4]&&r[4]!=='-'?' · row '+r[4]:''))+'</small><b class="'+(r[1]>=.85?'hi':r[1]>=.6?'mid':'lo')+'">'+Math.round(r[1]*100)+'%</b> 0x'+esc(r[0])+'</li>').join('')||'<li>None yet.</li>';
 }
 async function pollStanding(){
-  if(!frozen&&!document.hidden)try{renderStanding(await api(null,'/api/state'));}catch(e){}
+  if(!frozen&&!document.hidden)try{const S=await api(null,'/api/state');
+    for(const f of [()=>renderStanding(S),()=>renderTeam(S.feed,S.mycpp),()=>renderPRs(S.prs),()=>renderClaims(S.prs),()=>renderUsage(S.usage),()=>renderNear(S.near)])
+      try{f();}catch(e){console.error(e);}   // one broken box never blanks the rest
+  }catch(e){}
   setTimeout(pollStanding,60000);
 }
 pollStanding();
