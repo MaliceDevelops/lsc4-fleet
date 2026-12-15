@@ -16,7 +16,7 @@ Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: 
 (the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
 matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
 """
-import argparse, concurrent.futures as cf, contextlib, datetime, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, concurrent.futures as cf, contextlib, datetime, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, types, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config
 import harness_feedback as hf
@@ -236,7 +236,7 @@ def more(hist, extra):
 
 RULES = """You write C++ that the Xbox 360 XDK compiler (cl 14.00, PowerPC) turns into exactly the game's machine code
 for one function. Reply with exactly one ```cpp block holding the whole source file, then two lines:
-symbol: <the function's name as defined in the file>
+symbol: <the function's name as defined in the file; for one cl generates itself, its decorated name: ??_9C, ??_GC>
 flags: /O2        (or /O1)
 
 Rules:
@@ -265,11 +265,19 @@ The repo's guide, HOW-TO-MATCH.md:
 """
 
 
+# A symbol: a name as written in C++ (Sub_82A75784, C::Get, C::~C), or MSVC's decorated name for a function cl makes itself and
+# C++ can't name: a vcall thunk ??_9C (taking &C::vfN), a scalar deleting destructor ??_GC. match.py takes the first function
+# whose name holds it. The team has matched 8 ??_9 and 55 ??_G that way. With only plain names, a reply that gave one was
+# turned away as having no symbol line (Muse did on 39 rows up to 12-15; most were the 0x82A75xxx thunks that
+# harness_feedback.odd_word now leaves out, whose image words no compile matches).
+SYMBOL = r'[A-Za-z_?][\w:~?@$]*'
+
+
 def parse_reply(text):
     """(source, symbol, flags) from a model reply; source or symbol None when missing."""
     text = re.sub(r'```(?:variant|json)[ \t]*\n.*?```', '', text, flags=re.S)   # search.py's edits of the block
     blocks = re.findall(r'```(?:cpp|c\+\+|c)?[ \t]*\n(.*?)```', text, re.S)
-    sym = re.search(r'symbol:\s*`?([A-Za-z_][\w:~]*)`?', text)
+    sym = re.search(r'symbol:\s*`?(%s)`?' % SYMBOL, text)
     fl = re.search(r'flags:\s*`?(%s)`?' % config.FLAGS.pattern, text)
     return (blocks[-1] if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2')
 
@@ -822,9 +830,43 @@ def rank(out):
     return min(0.999999, 0.999 * (a / at if at else eq / tot) + 0.001 * eq / tot)
 
 
+VMX = {}   # a decoder's blob id -> its decode(word), or None when it can't be read
+
+
+def vmx(word):
+    """The VMX128 instruction a word holds (lvx128 v0, r0, r11), read by the Rust repo's vmx128dis.py as the row's batch pinned
+    it (gx.py reads the game's words with the same file), or None. capstone, and so match.py, prints these words as .long."""
+    pin = getattr(CALLER, 'pin', None)
+    if not pin:
+        return None
+    if pin not in VMX:
+        try:
+            mod = types.ModuleType('vmx128dis')
+            exec(compile(config.pinned_bytes(pin), 'vmx128dis.py', 'exec'), mod.__dict__)
+            VMX[pin] = mod.decode
+        except Exception:
+            VMX[pin] = None
+    try:
+        return VMX[pin](word) if VMX[pin] else None
+    except Exception:
+        return None
+
+
+def decoded(out):
+    """out with each .long word that is a VMX128 instruction written as one. In batches 15-38, 135 rows saw such words in
+    their feedback, theirs and the game's: 33% matched, against 77% of the rest; the model could not read them."""
+    text = re.sub(r'\.long 0x([0-9a-f]{8})\b', lambda m: vmx(int(m[1], 16)) or m[0], out)
+    if text == out:
+        return out
+    r = Run(text)
+    r.verdict = score(out)
+    return r
+
+
 def feedback(out, packet_text='', repeated=False):
     """What the model is told of a compile (the only way a compile's output reaches it), with every path on this PC and
     anything shaped like a key blanked: cl quotes file names, and a model can make it print more."""
+    out = decoded(out)
     summ = [l for l in out.splitlines() if SUMMARY.search(l)]
     if not score(out)[1] or not summ:  # compile error: cl's own messages
         text = 'It did not compile:\n' + '\n'.join(out.strip().splitlines()[-25:])
@@ -845,6 +887,8 @@ def feedback(out, packet_text='', repeated=False):
                      if not any(('+0x%X:' % k) in l and u in l and v in l for l in diff)]
             if pairs:
                 extra.append('By position (yours | game): ' + '; '.join(pairs))
+        if not exact:
+            extra += hf.moved(diff, ' '.join(extra))
         if not diff and not exact:
             diff = [l for l in rows if l.startswith('**')] or ['No differing words printed. Check size and symbol.']
         more = '\n(%d more not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
@@ -880,6 +924,7 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None):
 
 def work(args, guide, matched, row):
     CALLER.addr = row[1]
+    CALLER.pin = (getattr(args, 'row_pin', None) or [None])[0]   # the batch's decoder, for vmx()
     try:
         if BACKENDS.get(args.worker, {}).get('loop') == 'search':   # the agent's `loop` setting: several sources per reply
             import search
@@ -889,7 +934,7 @@ def work(args, guide, matched, row):
         log_event(args, 'error', row[1], row[0])   # so the portal stops showing the row as running
         raise
     finally:
-        CALLER.addr = None
+        CALLER.addr = CALLER.pin = None
 
 
 def work_row(args, guide, matched, row):
@@ -917,11 +962,12 @@ def work_row(args, guide, matched, row):
     flat_stopped = False
     compact_trial = not flat_trial and os.path.isfile(os.path.join(TOOLS, 'compact-ab.enabled'))
     compact = compact_trial and hf.compact_arm(addr, band)
-    replies, pass_replies = 0, []
+    replies, pass_replies, skipped = 0, [], ''
     if not score(best[4])[2]:
         first = packet(args.wt, n, addr, size, hint, matched, getattr(args,'row_pin',None))
+        skipped = hf.cannot_match(first)   # (no model call: nothing it writes can match)
     for pass_no in range(args.passes):
-        if score(best[4])[2]:
+        if score(best[4])[2] or skipped:
             break
         poor = bool(pass_no and best[1] and alignment(best) < .75)
         eligible |= poor
@@ -987,6 +1033,8 @@ def work_row(args, guide, matched, row):
              seed_trial=trial, seed_eligible=eligible, start_aligned=round(initial, 4),
              cached=seen.get('cached', 0), repeated=sum(v-1 for v in seen.get('lst', {}).values()),
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
+    if skipped:
+        r['skipped'] = skipped
     log_event(args, 'done', addr, n, rnd, best[4], best, usage, best[3] or '',
               **{k: r[k] for k in ('runs', 'replies', 'pass_replies', 'compact_trial', 'compact',
                                     'flat_trial', 'flat_arm', 'flat_stopped',
@@ -1046,7 +1094,7 @@ def near_shared(wt, addr):
     while lines and (m := NEAR_NOTE.fullmatch(lines[0])):
         if m[1] == 'tried':
             tried.append(m[2].strip()[:200])
-        elif m[1] == 'symbol' and (x := re.fullmatch(r'(\w+), flags: (/O[12])', m[2].strip())):
+        elif m[1] == 'symbol' and (x := re.fullmatch(r'(%s), flags: (/O[12])' % SYMBOL, m[2].strip())):
             sym, flags = x[1], x[2]
         lines.pop(0)
     src = '\n'.join(lines)
