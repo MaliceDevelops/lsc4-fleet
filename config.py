@@ -290,6 +290,7 @@ def workers(s=None):
                      key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), loop=a.get('loop', ''),
                      runs=int(a.get('runs') or 0), early_stop=int(a.get('early_stop') or 0), local_tries=int(a.get('local_tries', 40)),
                      rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # fleet.advance
+                     ramp=int(a['ramp']) if str(a.get('ramp', '')).strip() else RAMP,   # fleet.ramp_slots: minutes; 0 off
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
                      share_near=a.get('share_near') is True, near_pct=int(a.get('near_pct') or 0),   # fleet.share; near_pct 0: fleet.NEAR (80)
                      overnight=a.get('overnight') is True,   # fleet.routed: a muse agent's overnight mode (overnight.py, the Agents page)
@@ -335,6 +336,8 @@ def litellm_config(a):
     return {'model_list': [{'model_name': a.get('api_model') or 'model', 'litellm_params': params}],
             'litellm_settings': {'drop_params': True}}
 
+
+RAMP = 5   # minutes a fleet takes after it starts to reach its full rows at once, unless the agent's `ramp` says otherwise
 
 LITELLM = 'litellm[proxy]==1.112.2'   # pinned: a new LiteLLM release runs here only once this line and the file below name it
 LITELLM_REQ = HERE + '/litellm-requirements.txt'   # it and every package it pulls in (botocore[crt] too), each by hash

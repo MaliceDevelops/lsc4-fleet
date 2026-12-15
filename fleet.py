@@ -155,6 +155,20 @@ def slots(ag, key):
     return p.rows() if p else ag.jobs
 
 
+UP_AT = [time.time()]   # when this fleet started (main sets it): ramp_slots counts from here
+
+
+def ramp_slots(ag, key, now=None):
+    """slots(), rising evenly from 1 to all of them over the agent's `ramp` minutes after the fleet starts (0: all at once).
+    After a restart every row recompiles its best code and then asks the provider within the same minute or two: with
+    hundreds of rows that burst alone draws 429s (600 at once drew ~200 in 8 minutes), so they start a few at a time."""
+    full, mins = slots(ag, key), harness.BACKENDS.get(key, {}).get('ramp', config.RAMP)
+    gone = ((time.time() if now is None else now) - UP_AT[0]) / 60
+    if not mins or gone >= mins:
+        return full
+    return max(1, min(full, -(-full * max(gone, 0) // mins)))
+
+
 class Agent:
     def __init__(s, spec):
         s.name, rest = spec.split('=')
@@ -512,6 +526,7 @@ def compiled(ag, b):
 
 
 HELD = [0, []]   # (when, config.tools_held()): read at most once a minute, as every worker asks before each row
+HELD_LOCK = threading.Lock()
 HOLD = {'cpp': "the C++ repo's", 'rust': "the Rust repo's"}
 
 
@@ -519,7 +534,9 @@ def on_hold(now=False):
     """The repos whose tools/ changed since this PC OK'd it: the fleet claims and compiles nothing until its settings page
     OKs them (config.tools_held). now: read again, not from the last minute's answer."""
     if now or time.time() - HELD[0] > 60:
-        HELD[:] = [time.time(), config.tools_held()]
+        with HELD_LOCK:   # one thread reads it (~1.4 s): 400 workers at once took ~10 min before any row started
+            if now or time.time() - HELD[0] > 60:
+                HELD[:] = [time.time(), config.tools_held()]
     return HELD[1]
 
 
@@ -875,8 +892,8 @@ def worker(ag, key):
                 time.sleep(15)
             log('%s: proxy back' % key)
         with LOCK:
-            while not (b := next((b for b in ag.batches if b['queue']), None)) or ag.busy[key] >= slots(ag, key):
-                LOCK.wait(15)   # (how many rows an adaptive key takes changes without a word)
+            while not (b := next((b for b in ag.batches if b['queue']), None)) or ag.busy[key] >= ramp_slots(ag, key):
+                LOCK.wait(5 if ramp_slots(ag, key) < slots(ag, key) else 15)   # (an adaptive key's rows, and a ramp's, change without a word)
             addr = b['queue'].pop(0)
             b['running'][addr] = key
             ag.busy[key] += 1
@@ -1270,6 +1287,9 @@ def pr_body(ag, b):
                      'this one is full; the rest are released on #%s.' if b.get('rolling') else
                      '**Still running** when this opened: %s. The ones that match are pushed to this branch; the rest '
                      'are released on #%s.') % (' '.join(sorted(list(b['running']) + b['queue'])), b['issue'])]
+    if waiting := sorted(r['addr'] for r in late(b)):   # matched since the last push: still held, so named here (see tell)
+        out += ['', '**Matched, not pushed yet**: %s. They go up to this branch next%s.' % (
+            ' '.join(waiting), ', or in the next batch\'s PR once this one is full' if b.get('rolling') else '')]
     if miss:
         out += ['', '**Misses:** %d, released on #%s with their best scores and the words that still differ%s.'
                 % (len(miss), b['issue'], ' ([release](%s))' % b['release_urls'][-1] if b.get('release_urls') else '')]
@@ -1971,10 +1991,10 @@ def pr_state(b):
 
 
 def tell(ag, b):
-    """The PR's text names the rows that run now, and no row that was handed back: nextbatch takes a row named in an open
-    PR as held by it. Only when that changed."""
+    """The PR's text names the rows that run now and the matches not pushed yet, and no row that was handed back: nextbatch
+    takes a row named in an open PR as held by it. Only when that changed."""
     with LOCK:
-        now = [sorted(list(b['running']) + b['queue']), len(b['pushed'])]
+        now = [sorted(list(b['running']) + b['queue'] + [r['addr'] for r in late(b)]), len(b['pushed'])]
     if b.get('told') != now:
         gh_body(['pr', 'edit', str(b['pr']), '-R', CPP, '--title', pr_title(ag, b)], pr_body(ag, b))
         b['told'] = now
@@ -2054,17 +2074,18 @@ def advance(ag, b):
 
 def drop_tail(ag, addrs):
     """nextbatch refuses the next claim over tail rows held in no open PR: ones still running in a batch whose PR has
-    already merged, and ones that finished between the tick's releases and the claim's read. Hand them back (a match
-    goes in its open PR), so one slow row never holds the fleet up. A row handed back that matches later is not used."""
+    already merged, and ones that finished between the tick's releases and the claim's read, in any batch (a rolling one
+    too: a row that matches while its matches are pushed). Hand them back (a match goes in its open PR), so one slow row
+    never holds the fleet up. A row handed back that matches later is not used."""
     hit = False
     for b in ag.batches:
         # a tail row that finished after this tick's releases and before nextbatch read the claims: settle it now
-        missed = [b['results'][a] for a in addrs if b['final'] and a in b['results'] and not b['results'][a]['exact']
-                  and a not in b['released']]
+        missed = [b['results'][a] for a in addrs if a in b['results'] and not b['results'][a]['exact']
+                  and a not in b['released'] and a not in b.get('line', {})]   # (one a helper still works on stays held)
         if missed:
             release(ag, b, missed)
             hit = True
-        if b['final'] and b.get('pr') and {r['addr'] for r in late(b)} & set(addrs):
+        if b.get('pr') and {r['addr'] for r in late(b)} & set(addrs):
             n = len(b['pushed'])
             push_late(ag, b)
             hit |= len(b['pushed']) > n   # a PR no longer open pushes nothing: no claim again over it
@@ -2937,8 +2958,9 @@ def main():
     FORK = fork()
     if FORK:
         log("you can't push to %s: batch branches go to your fork %s" % (CPP, FORK))
+    UP_AT[0] = time.time()
     AGENTS.extend(Agent(s) for s in a.fleet)
-    STATE = '%s/fleet-state-%s.json' % (T, '-'.join(g.name for g in AGENTS))
+    STATE ='%s/fleet-state-%s.json' % (T, '-'.join(g.name for g in AGENTS))
     night.init()
     for ag in AGENTS:
         ag.night = ag.name == 'muse' and harness.BACKENDS[ag.keys[0]].get('overnight') is True   # (settings: Overnight mode)

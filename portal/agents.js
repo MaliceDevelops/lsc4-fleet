@@ -303,6 +303,7 @@ function render(){
   showTiers(data.policy);
   if(!$('jobs'))return;
   const d=data, p=d.policy, live=d.delayed||(d.heartbeat&&d.now-d.heartbeat<25);
+  const never=!d.heartbeat;   // no agent has run in Overnight mode on this PC: nothing writes the heartbeat (as on the Portal page)
   const rustOnly=d.hold?.length===1&&d.hold[0]==='rust';
   const order=['Active','Handoff','Queued','Exact','Miss','Excluded','Released'];
   rows=(d.rows||[]).sort((a,b)=>order.indexOf(a.status)-order.indexOf(b.status)||b.batch-a.batch);
@@ -334,7 +335,7 @@ function render(){
     active.length?activity:
     p.mode==='complete'?'Run complete.':p.mode==='drain'?'Finishing current claims.':!p.tiers?.length?'New claims are off.':'No functions are running right now.';
   $('slotCount').textContent=agents.length+' of 3 working';
-  $('mode').textContent=!live?'Offline':p.mode==='pause'?'Paused':rustOnly?'Claims on hold':d.hold?.length?'Approval needed':p.mode==='drain'?'Finishing batch':p.mode==='complete'?'Complete':!p.tiers?.length?'Claims off':'Running';
+  $('mode').textContent=never?'Off':!live?'Offline':p.mode==='pause'?'Paused':rustOnly?'Claims on hold':d.hold?.length?'Approval needed':p.mode==='drain'?'Finishing batch':p.mode==='complete'?'Complete':!p.tiers?.length?'Claims off':'Running';
   $('signal').className=live&&!d.delayed?'live':'';
   const sums=d.summary?.counts||[];
   const recent=[['New exact matches',d.summary?.wins||0],['Candidate builds',sums.reduce((n,x)=>n+x[2],0)],...sums.map(([model,n])=>[cap(model)+' turns',n])];
@@ -344,12 +345,12 @@ function render(){
   $('toggle').disabled=frozen;
   $('drain').disabled=!live||p.mode==='drain'||!p.muse||frozen;
   $('drain').title=!p.muse?'Resume Muse before finishing the batch.':'Stop taking new claims, finish held work within budget and publish the results.';
-  notice(d.delayed?'Worker updates are delayed. Showing the last snapshot while reconnecting.':!live?'Worker heartbeat is offline. Check the fleet in Settings.':d.hold?.length?'Review the '+d.hold.join(' and ')+' tools update in Settings.':d.note||
+  notice(d.delayed?'Worker updates are delayed. Showing the last snapshot while reconnecting.':never?'Overnight mode is off: no agent has run in it on this PC. Turn it on for the muse agent in Settings (More options), then restart the fleet.':!live?'Worker heartbeat is offline. Check the fleet in Settings.':d.hold?.length?'Review the '+d.hold.join(' and ')+' tools update in Settings.':d.note||
     (p.mode==='drain'?'Finishing held work. No new claims. Resume fleet to cancel.':''));
   const remaining=rows.filter(r=>openStates.includes(r.status));
   const pool=rows.filter(r=>r.status==='Queued').length;
   const working=rows.filter(r=>r.status==='Active'&&r.model.startsWith('muse')).length;
-  $('capacity').textContent=!live?'Waiting for a live worker heartbeat.':!p.muse?'Muse paused.':
+  $('capacity').textContent=never?'Overnight mode is off on this PC.':!live?'Waiting for a live worker heartbeat.':!p.muse?'Muse paused.':
     p.mode==='pause'?'Paused. Outstanding requests can finish.':
     !pool&&remaining.length&&working<d.slots?'No rows waiting for Muse. Spare slots wait for the next claim while the last rows finish.':
     'One Muse slot works on one function. Available slots depend on provider pacing and the size of each claim.';
