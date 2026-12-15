@@ -1321,6 +1321,15 @@ def release(ag, b, misses, why=None):
     if not misses:
         return
     misses = sorted(misses, key=lambda r: int(r['addr'], 16))
+    inside = [r for r in misses if r.get('skipped')] if not why else []
+    if inside:   # (harness_feedback.cannot_match: no model call was spent on them)
+        release(ag, b, inside, ('%s batch %d did not try these %d rows: no compile of one function can match the game\'s words at '
+                                'them, for the reason given. The inside of another function is matched as that function\'s source, '
+                                'with its symbol as Sub_<its address>+0x<offset> (as Sub_8295C228+0x74 is).'
+                                % (ag.name.capitalize(), b['num'], len(inside)), 'other: no compile can match it, not tried'))
+        misses = [r for r in misses if not r.get('skipped')]
+        if not misses:
+            return
     if routed(ag) and not why:
         excluded=[r for r in misses if r.get('excluded')]
         if excluded:
@@ -1337,7 +1346,7 @@ def release(ag, b, misses, why=None):
            'Their best sources stay on %s\'s machine. Differing words are written as ours | the game\'s.'
            % (ag.name.capitalize(), b['num'], len(misses), spent(ag, misses), config.me()), '']
     for r in misses:
-        out.append('- %s: %s' % (r['addr'], 'not started' if r.get('untried') else
+        out.append('- %s: %s' % (r['addr'], 'not tried: ' + r['skipped'] if r.get('skipped') else 'not started' if r.get('untried') else
                                  'still running on %s, not finished' % r['stopped'] if r.get('stopped') else
                                  'the model calls kept failing; not tried' if r.get('error') else
                                  'best %s.%s%s' % (r['score'], ' First differing words: ' + words(r['diff']) if r.get('diff') else '',
@@ -2667,9 +2676,15 @@ def selftest():
     globals().update(gh_body=lambda args, text: said.append(text) or 'u', log=lambda *a: None, save=lambda: None)
     try:
         release(ag, dict(b, released=[]), [dict(addr='82000020', score='3/7', diff=[])])
+        # a row no compile can match (the inside of another function) goes back on its own, with its own gave-up reason
+        release(ag, dict(b, released=[]), [dict(addr='82000040', score='0/0', diff=[], skipped='its code at 82000040 reads r30, which only the function around it sets'),
+                                           dict(addr='82000020', score='3/7', diff=[])])
     finally:
         globals().update(gh_body=keep_gh, log=keep_log, save=keep_save)
     assert 'up to two fresh conversations of up to 8 rounds each (plus up to %d more while the score still rises)' % harness.EXTRA in said[0]
+    assert said[1].startswith('release 82000040\n') and 'no compile of one function can match' in said[1] and 'reads r30' in said[1]
+    assert '\ngave up: other: no compile can match it, not tried\n' in said[1] and '82000020' not in said[1]
+    assert said[2].startswith('release 82000020\n') and 'gave up: out-of-budget' in said[2]
     # settings stop_at: from then on the agent starts nothing; rows nobody started go back, running ones finish
     kept, calls, keep_settle, keep_push = (config.load, release, finalize, claim, save), [], settle, push_late
     globals().update(release=lambda ag_, b_, rows, why=None: calls.append(('release', [x['addr'] for x in rows], why)),

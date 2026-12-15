@@ -6,7 +6,10 @@ containers) and the model's replies are what takes the time:
 - every experiment goes into a ledger, so the model sees what it tried and which edits changed nothing;
 - older turns are folded into a summary (the ledger, the best source, a different near miss), so prompts stay short;
 - when the listings repeat or the score stands still it starts over, by turns from scratch and from the best source;
-- a row that ends a few instructions short gets local tries: compiler barriers between its statements, no model call.
+- a row that ends a few instructions short can get local tries (`local_tries`, off by default): compiler barriers between
+  its statements, no model call;
+- a row no compile can match (harness_feedback.cannot_match: the inside of another function, or a word that is no
+  instruction) is not tried.
 
 harness.work() calls work_row() here for such an agent. It takes the same row and returns the same result, writes the
 same files and events, and an EXACT is still match.py's verdict alone.
@@ -23,7 +26,12 @@ REPEATS = 4          # this many known listings in a row: start over
 STALE = 6            # this many replies in a row without a new listing: the row is done
 STRETCH, RISING = 10, 6   # up to 10 compiles past the budget while the best rose within the last 6
 CLOSE, LONGEST = 0.8, 5 * 3600   # with the agent's `early_stop`: a row this close keeps its whole budget, and none goes on longer (seconds)
-LOCAL, GAP = 40, 6   # local tries per row, on sources at most 6 instructions from the game's
+GIVEUP = 100         # with `early_stop`: a row not yet CLOSE stops after this many compiles in all (or early_stop's, if more), rising or not
+# local tries per row (the agent's `local_tries`), on sources at most 6 instructions from the game's. Off by default since 12-15:
+# in batches 15-38 the barrier tries ran 6,823 compiles on 203 rows and settled none (a local test of 1,557 earlier: none either).
+# Swapping the sides of a commutative operation is no help: cl orders those operands itself (31 swaps of saved near misses
+# compiled to the very listing they came from; 456 of them settled none).
+LOCAL, GAP = 0, 6
 
 FORMAT = """
 
@@ -57,18 +65,25 @@ def describe_budget(info, passes=2, rounds=8):
         '%d compile runs per row up to 100 bytes, %d up to 200, %d above' % tuple(budget(s, info, passes) for s in (100, 200, 201)))
     local = info.get('local_tries', LOCAL)
     if info.get('early_stop'):
-        runs += ' (a row below %d%% stops after %d without a better score, any row after %d hours)' % (100 * CLOSE, info['early_stop'], LONGEST // 3600)
+        runs += (' (a row below %d%% stops after %d without a better score or %d in all, any row after %d hours)'
+                 % (100 * CLOSE, info['early_stop'], max(GIVEUP, info['early_stop']), LONGEST // 3600))
     return ('%s, plus up to %d more while its score is still rising; up to %d sources per reply and %d replies per row%s'
             % (runs, STRETCH, VARIANTS, most_replies(info, passes, rounds), '; then, for a row at most %d instructions short, up to %d tries '
                'that only add compiler barriers, without the model' % (GAP, local) if local else ''))
 
 
-def hopeless(s, early, secs):
-    """Whether a row stops before its budget is used (`early_stop`): that many compiles in a row brought no better score and
-    the best is not close, or it ran for LONGEST. A close row's next gain is often the match itself, so it goes on."""
+def hopeless(s, early, secs, before=0):
+    """Whether a row stops before its budget is used (`early_stop`): the best is not close and either that many compiles in a
+    row brought no better score or it has had GIVEUP compiles (before: those it had before the fleet restarted); or it ran for
+    LONGEST. A close row's next gain is often the match itself, so it goes on.
+    GIVEUP, from batches 15-38 (2,409 rows at 200 compiles): a row still below 80% lined up after 100 compiles matched 8 times
+    in the end, while those rows took 15% of all compiles. Scores creep up a word at a time, so the streak rule alone seldom
+    stopped them: 221 of the 279 rows that ended below half matched ran ~185 compiles."""
     if not early:
         return False
-    return secs >= LONGEST or s.runs - s.rose >= early and not (s.best and max(near(s.best.out)) >= CLOSE)
+    if secs >= LONGEST:
+        return True
+    return not (s.best and max(near(s.best.out)) >= CLOSE) and (s.runs - s.rose >= early or s.runs + before >= max(GIVEUP, early))
 
 
 def near(out):
@@ -317,9 +332,10 @@ def work_row(args, guide, matched, row):
         stale, stall = 6 if ticket.model == 'muse' else 2, max(5, min(limit, 30) // 3)
     replies = quiet = blank = 0
     hardest = -4   # the last reply that was asked for at the highest effort
-    exact, talk = h.score(best[4])[2], None
+    exact, talk, skipped = h.score(best[4])[2], None, ''
     if not exact:
         packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(args.wt, n, addr, size, hint, matched, getattr(args, 'row_pin', None)))
+        skipped = hf.cannot_match(packet)   # (no model call: nothing it writes can match)
         talk = Talk(h.RULES + guide + FORMAT, packet)
         if tried := h.near_shared(args.wt, addr)[3] if args.seed else []:   # (a shared near miss says what failed)
             talk.packet += '\n\nSomeone tried this function before. Their last ideas, none EXACT:\n' + '\n'.join('- ' + x for x in tried)
@@ -329,10 +345,10 @@ def work_row(args, guide, matched, row):
             talk.head += '\n' + overnight.ROLES[ticket.model] + '\n' + getattr(args, 'history', '')
         if best[1]:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far')
-    while not exact and replies < most and quiet < stale and blank < 3:
+    while not exact and not skipped and replies < most and quiet < stale and blank < 3:
         if ticket and s.runs >= limit:
             break
-        if early := hopeless(s, info.get('early_stop'), time.time() - t0):
+        if early := hopeless(s, info.get('early_stop'), time.time() - t0, used):
             break
         if s.runs >= limit and not (s.runs < limit + STRETCH and s.runs - s.rose < RISING and s.rose):
             break
@@ -416,8 +432,8 @@ def work_row(args, guide, matched, row):
         talk.add(reply, '\n'.join(x for x in notes if x), s)
         if ticket:
             ticket.checkpoint(best, s)
-    local = 0 if ticket else info.get('local_tries', LOCAL)
-    tries, by_model = 0, s.runs
+    local = 0 if ticket or skipped else info.get('local_tries', LOCAL)
+    tries, by_model, ideas = 0, s.runs, len(s.ledger)   # (the model's own ideas are what a shared near miss's `tried:` lines tell)
     if not exact and local:
         tries, won = local_tries(args, addr, s, local)
         if s.best and s.best.rank > best[0]:
@@ -433,7 +449,9 @@ def work_row(args, guide, matched, row):
              seed_probes=probes, restarts=s.restarts, local_runs=tries, local=bool(exact and s.runs > by_model),
              listings=len(s.listings), before=s.best.base if exact and s.best else None,
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3],
-             early=early, tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[-12:]])
+             early=early, tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[:ideas][-12:]])
+    if skipped:
+        r['skipped'] = skipped
     if ticket:
         ticket.checkpoint(best, s)
         r.update(rank=best[0], history=s.ledger[-6:], aligned_gap=gap(best[4]) if tot else None)

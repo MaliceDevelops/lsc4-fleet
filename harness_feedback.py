@@ -161,6 +161,77 @@ def history_note(seen, only=None):
     return '\nPrevious edits, listing IDs and unresolved offsets. Avoid repeating these:\n' + '\n'.join(lines)
 
 
+WORD = re.compile(r'^([0-9A-F]{8})  ([0-9a-f]{8})  (\S[^\n]*?)(?:  +|$)', re.M)   # gx.py's lines: address, word, instruction, note
+GPR = re.compile(r'\br(\d+)\b')
+
+
+def cannot_match(listing):
+    """Why no compile can match the game's code at a row, or '': gx.py's lines (a packet holds them). Such a row is released
+    without a model call."""
+    listing = listing.split('\nMatched examples:')[0]   # (a packet: only the row's own words)
+    return odd_word(listing) or inside(listing)
+
+
+def odd_word(listing):
+    """A word before the code's end that is no instruction at all (primary opcode 0, not zero), or ''. The 4-word vcall thunks
+    at 0x82A74xxx-0x82A75xxx start so in the image (01010088 02010088 mtctr bctr): cl's thunk (lwz r12,0(r3); lwz r11,0x88(r12))
+    can match 2 of 4 at best. 77 rows of batches 1-38 had such a word, none matched, they took 5,998 compiles; no team match has one."""
+    for m in WORD.finditer(listing):
+        w = int(m.group(2), 16)
+        if w and not w >> 26:
+            return 'the game image holds %08x at %s, which is no PowerPC instruction' % (w, m.group(1))
+        if m.group(3).partition(' ')[0] in ('blr', 'bctr', 'b'):
+            break
+    return ''
+
+
+def inside(listing):
+    """Why the game's code at this row is the inside of another function, or '': gx.py's lines (a packet holds them). Such a
+    row is a tail or a block that the function around it jumps to (a __finally's exit, a funclet): its first words read a
+    register only that function sets (r14-r31) or pop a stack frame they never pushed. A whole function only saves those.
+    No compile of one function can match it: match.py compares the function it finds, from its first word. A row the
+    function index has no size for gets 64 bytes of words, and 70 of the 99 such rows of batches 1-38 were these: none
+    matched. Their team matches name the containing function: Sub_8295C228+0x74."""
+    written, framed = set(range(14)), False
+    for m in WORD.finditer(listing):
+        op, _, rest = m.group(3).partition(' ')
+        parts = [x.strip() for x in rest.split(',')] if rest.strip() else []
+        regs = lambda ps: [int(r) for p in ps for r in GPR.findall(p)]
+        if op.startswith('st'):
+            base = re.search(r'\((r\d+)\)', rest)
+            save = base and base.group(1) == 'r1' and op[:3] in ('stw', 'std')   # a register saved in the frame
+            reads, writes = regs(parts[1:]) + ([] if save else regs(parts[:1])), []
+            framed |= bool(base and base.group(1) == 'r1' and op in ('stwu', 'stdu', 'stwux', 'stdux'))
+        elif op.startswith(('cmp', 'tw', 'td', 'mt', 'b', 'dcb', 'icb', '.long')) or op in ('sync', 'isync', 'eieio', 'lwsync', 'nop'):
+            reads, writes = regs(parts), []
+        else:
+            reads, writes = regs(parts[1:]), regs(parts[:1])
+        first = next((r for r in reads if r not in written), None)
+        if first is not None:
+            return 'its code at %s reads r%d, which only the function around it sets' % (m.group(1), first)
+        if 1 in writes and not framed:
+            return 'its code at %s (%s) pops a stack frame it never pushed' % (m.group(1), m.group(3).strip())
+        written.update(writes)
+        if op in ('blr', 'bctr', 'b'):
+            break
+    return ''
+
+
+MOVE = re.compile(r"\+0x([0-9A-F]+): (extra in yours|missing from yours \(the game has\)): `(.*)`$")
+
+
+def moved(diff, told='', most=4):
+    """Lines for instructions that are in both listings but in another place (told: symptom()'s tag, which may name one):
+    aligned() reports each as one extra and one missing word, far apart. In batches 15-38, 37 of the 132 misses at 80% or
+    more differed only by such extra and missing words."""
+    extra, missing = {}, {}
+    for l in diff:
+        if m := MOVE.match(l):
+            (extra if m[2].startswith('extra') else missing).setdefault(m[3], m[1])
+    return ['Moved: `%s` is at +0x%s in yours and +0x%s in the game\'s. Move the statement it comes from, or what it waits for.'
+            % (t, extra[t], missing[t]) for t in extra if t in missing and 'yours +0x%s |' % extra[t] not in told][:most]
+
+
 def compact_arm(addr, band):
     return hashlib.sha256(('muse-compact-v1:' + band + ':' + addr).encode()).digest()[0] < 128
 

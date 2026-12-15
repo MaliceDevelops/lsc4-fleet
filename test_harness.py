@@ -59,6 +59,48 @@ class Tests(unittest.TestCase):
         self.assertIn('Moved instruction, yours +0x0 | game +0x4', h.feedback(out))
         self.assertIn('By position', h.feedback(out))
 
+    def test_history_fixes(self):
+        # a decorated name is a symbol (a vcall thunk ??_9C, a scalar deleting destructor ??_GC): match.py looks it up as given
+        for line, sym in (('symbol: ??_9C', '??_9C'), ('symbol: `??_9C@@$BIM@AA`', '??_9C@@$BIM@AA'), ('symbol: ??_GFoo@@UAAPAXI@Z', '??_GFoo@@UAAPAXI@Z'),
+                          ('symbol: Sub_82A75784', 'Sub_82A75784'), ('symbol: C::~C', 'C::~C'), ('symbol: -x', None)):
+            self.assertEqual(h.parse_reply('```cpp\nint x;\n```\n' + line + '\nflags: /O2')[1], sym, line)
+        # a VMX128 word match.py prints as .long is told as its instruction, by the batch's pinned decoder
+        out = listing([('.long 0x100058c3', 'vor v0, v13, v13'), ('blr', 'blr')])
+        self.assertIn('`.long 0x100058c3`', h.feedback(out))   # no row pin: as it was
+        with patch.dict(h.VMX, {'a' * 40: lambda w: 'lvx128 v0, r0, r11' if w == 0x100058c3 else None}):
+            h.CALLER.pin = 'a' * 40
+            try:
+                note = h.feedback(out)
+            finally:
+                h.CALLER.pin = None
+        self.assertIn('`lvx128 v0, r0, r11`', note); self.assertNotIn('.long', note)
+        with patch.dict(h.VMX, {'b' * 40: None}):   # a decoder that can't be read changes nothing
+            h.CALLER.pin = 'b' * 40
+            try:
+                self.assertIn('.long 0x100058c3', h.feedback(out))
+            finally:
+                h.CALLER.pin = None
+        # an instruction in both listings, far apart, is named once as moved
+        rows = [('li r3, 1',)*2, ('mr r30, r28', 'lwz r4, 0(r3)'), ('lwz r4, 0(r3)', 'li r5, 2'), ('li r5, 2', 'li r6, 3'),
+                ('li r6, 3', 'mr r30, r28'), ('blr',)*2]
+        note = h.feedback(listing(rows))
+        self.assertIn("Moved: `mr r30, r28` is at +0x4 in yours and +0x10 in the game's", note)
+        self.assertEqual(hf.moved(['+0x4: extra in yours: `a`', "+0x8: missing from yours (the game has): `a`"], 'Moved instruction, yours +0x4 | game +0x8'), [])
+        # the inside of another function: it reads a saved register first, or pops a frame it never pushed
+        words = lambda *ins: '\n'.join('%08X  00000000  %-34s ' % (0x82000000 + 4 * k, t) for k, t in enumerate(ins))
+        self.assertIn('reads r30', hf.inside(words('lwz r11, 0x2c(r30)', 'li r29, 0', 'blr')))
+        self.assertIn('pops a stack frame', hf.inside(words('li r3, 0', 'addi r1, r1, 0xa0', 'b 0x829ff808')))
+        self.assertIn('reads r30', hf.inside(words('mr r3, r30', 'bl 0x8248a368', 'addi r1, r31, 0x140')))
+        self.assertIn('pops a stack frame', hf.inside(words('lwz r1, 0(r1)', 'lwz r12, -8(r1)', 'mtlr r12', 'blr')))
+        self.assertIn('no PowerPC instruction', hf.cannot_match('82A75784  01010088  .long 0x01010088 \n82A75788  02010088  .long 0x02010088 '))
+        self.assertEqual(hf.odd_word('82000000  4e800020  blr \n82000004  00000000  .long 0x00000000 \n82000008  01010088  .long 0x01010088 '), '')
+        for whole in (words('mflr r12', 'std r30, -0x18(r1)', 'stw r31, -0x14(r1)', 'stwu r1, -0x80(r1)', 'mr r31, r3', 'lwz r3, 4(r31)',
+                            'addi r1, r1, 0x80', 'blr'),
+                      words('lwz r11, 0(r3)', 'lwz r11, 0x88(r11)', 'mtctr r11', 'bctr'),
+                      words('cmpwi cr6, r3, 0', 'beqlr cr6', 'lwz r3, 0(r13)', 'blr'),
+                      words('b 0x82000040', 'lwz r3, 0(r31)')):
+            self.assertEqual(hf.inside(whole), '', whole)
+
     def test_image(self):
         buf = io.BytesIO(bytes(16) + bytes.fromhex('3f8000004008000000000000'))
         words = ['82000000  3d608200  lis r11, -0x7e00', '82000004  c00b0010  lfs f0, 16(r11)',
@@ -144,6 +186,18 @@ class Tests(unittest.TestCase):
             r = self.run_row(d, ['-', '82000004', 156, ''], lambda *a: self.fail('model called'),
                              lambda *a: exact_run('x: 1/1 equal, mine 1, theirs 1 -> EXACT'))
             self.assertEqual((r['seed_probes'], r['runs'], r['exact']), (1, 0, True))
+
+    def test_inside_another_function(self):   # its own loop: no model call for a row no compile can match
+        tail = "82000004  38600000  li r3, 0                           \n82000008  382100a0  addi r1, r1, 0xa0   \n8200000C  4bfffff8  b 0x829ff808  ?"
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'w/harness').mkdir(parents=True)
+            cfg = types.SimpleNamespace(worker='w', issue='105', wt='', seed=True, rounds=4, passes=2)
+            with patch.multiple(h, TOOLS=d, MAPLE=d, packet=lambda *a: 'game words\n' + tail, ask=lambda *a: self.fail('model called'),
+                                compile_text=as_text(lambda *a: listing([('li r3, 1', 'li r3, 2')]), d)):
+                r = h.work_row(cfg, '', {}, ['-', '82000004', 64, ''])
+        self.assertEqual((r['exact'], r['runs'], r['replies']), (False, 0, 0))
+        self.assertIn('pops a stack frame', r['skipped'])
+        self.assertIn('pops a stack frame', hf.cannot_match(tail))
 
     def test_clobbered_input(self):
         code = ['lwz r11, 4(r3)', 'slwi r10, r4, 2', 'lwzx r11, r11, r10']
