@@ -115,7 +115,7 @@ class Helped(R.Rolling):
             t.run_minutes(w, 60 + secs // 60, merge=5)
             t.finish(w)
 
-    test_restart = None   # (it stands in for fleet.load: the next one does that with rows in line)
+    test_restart = test_push_rights_lost = None   # (they stand in for fleet.load: the next one does that with rows in line)
 
     def test_restart_in_mid_conversation(t):
         w = t.rows(t.world())
