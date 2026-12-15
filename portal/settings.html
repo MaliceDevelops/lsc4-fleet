@@ -1,58 +1,63 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LSC4 fleet settings</title>
-<link rel="icon" href="claude-code.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@600;700;800;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="tiers.css">
-</head>
-<body class="settings">
-<div id="bg" aria-hidden="true"></div>
-<div id="loader" role="status"><div class="brand">LSC4 <b>fleet settings</b></div>
-  <div class="spinner"><div class="double-bounce1"></div><div class="double-bounce2"></div></div><p>Loading your settings</p>
-  <p id="stuck" class="late" role="alert">This page's scripts didn't load. Run start.cmd again: it builds them, which needs Node.js (nodejs.org). Or, in the fleet's folder, run <span class="mono">npm ci</span> then <span class="mono">npm run build</span>, and reload this page.</p></div>
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings · LSC4 Fleet</title>
+<link rel="stylesheet" href="agents.css"><link rel="stylesheet" href="tiers.css">
+<link rel="stylesheet" href="settings.css">
+</head><body class="settings">
+<div id="loader" role="status">
+  <div class="spinner"><div class="double-bounce1"></div><div class="double-bounce2"></div></div>
+  <p>Loading your settings</p>
+  <p id="stuck" class="late" role="alert">This page's scripts didn't load. Run start.cmd again: it builds them,
+    which needs Node.js (nodejs.org). Or, in the fleet's folder, run <code>npm ci</code> then
+    <code>npm run build</code>, and reload this page.</p>
+</div>
+<header><nav>
+  <a class="brand" href="agents.html">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 6h22L17 16h10L17 26H5l10-10H5Z" fill="currentColor"/></svg>
+    LSC4 <span>Fleet</span></a>
+  <a href="agents.html">Agents</a><a aria-current="page" href="settings.html">Settings</a>
+  <span id="signal">Checking the fleet…</span>
+</nav></header>
+<main>
+<div class="hero">
+  <div><h1>Settings</h1>
+    <div id="headline">Your files, your agents and their keys, and starting or stopping the fleet.</div></div>
+</div>
+<div id="err" class="warn" role="alert" hidden></div>
+<div id="mapwait" role="alert" hidden></div>
+<div id="toolswait" role="alert" hidden></div>
+<div id="aclwarn" role="alert" hidden></div>
+<section class="tier-panel" id="tiers" aria-label="Tier settings"></section>
 
-<header class="top">
-  <div class="wrap top-in">
-    <div class="brand"><span class="dot" id="pulse"></span> LSC4 <b>fleet settings</b></div>
-    <nav class="tabs" aria-label="Pages"><a href="agents.html">Agents</a><a href="settings.html" aria-current="page">Settings</a></nav>
-    <div class="top-r"></div>
-  </div>
-</header>
-
-<main class="wrap">
-  <div id="err" class="warn" role="alert" hidden></div>
-  <div id="mapwait" role="alert" hidden></div>
-  <div id="toolswait" role="alert" hidden></div>
-  <div id="aclwarn" role="alert" hidden></div>
-  <section class="card tier-panel" id="tiers" aria-label="Tier settings"></section>
-
-  <section class="two">
-    <div class="card">
-      <div class="sec-h"><h1>Setup check</h1><span class="tag" id="check-sum"></span></div>
-      <p class="muted sub small">Everything has to pass before the fleet can match. Fix the first red line, save, and check again.</p>
+<div class="two">
+  <section>
+    <h2>Setup check <span class="tag" id="check-sum"></span></h2>
+    <div class="body">
+      <p class="muted">Everything has to pass before the fleet can match. Fix the first red line, save, and check
+        again.</p>
       <div id="check" class="checks"></div>
       <div class="btns"><button id="b-check">Check setup</button>
-        <button id="b-setup" title="Clones the two repos the fleet works in into state/ (once, about a minute)">Set up repos</button></div>
+        <button id="b-setup" title="Clones the two repos the fleet works in into state/ (once, about a minute)">
+          Set up repos</button></div>
     </div>
-    <div class="card fleet-card">
-      <div class="sec-h"><h2>Fleet</h2><span class="age" id="fleet-age"></span></div>
+  </section>
+  <section class="fleet-card">
+    <h2>Fleet <small id="fleet-age"></small></h2>
+    <div class="body">
       <div class="fleet-state" id="fleet-state">…</div>
       <div class="fleet-agents" id="fleet-agents"></div>
       <div class="btns"><button id="b-up">Start fleet</button><button id="b-stop">Stop fleet</button></div>
-      <p class="muted small">Each enabled agent runs as its own process with no window, and comes back up if it stops.
+      <p class="muted">Each enabled agent runs as its own process with no window, and comes back up if it stops.
         After changing an agent, press its Restart.</p>
       <pre id="fleet-out" class="joblog"></pre>
     </div>
   </section>
+</div>
 
-  <section class="card">
-    <div class="sec-h"><h2>You and your files</h2></div>
+<section>
+  <h2>You and your files</h2>
+  <div class="body">
     <div class="fields">
       <div class="f"><span>GitHub account</span><div class="value" id="me"></div><small>Every claim, commit and PR is made as you, from <span class="mono">gh auth login</span>.</small></div>
       <label class="f"><span>XDK folder</span><input id="xdk" placeholder="C:\xdk6274\XDK" spellcheck="false"><small>Your own copy, with <span class="mono">bin\win32\cl.exe</span> and <span class="mono">include\xbox</span> in it.</small></label>
@@ -68,16 +73,15 @@
         <label class="f"><span>Open C++ PRs at most</span><input id="max_prs" type="number" min="1" max="6"><small>JOIN.md allows 6 per person in both repos together, counting every fleet and your own; one draft in each doesn't count. At the limit a fleet's last PR grows instead. Restart the agents after a change.</small></label>
       </div>
     </details>
-  </section>
+  </div>
+</section>
 
-  <section>
-    <div class="sec-h"><h2>Agents</h2><span class="age">keys stay in keys.json on this PC and are never shown again</span></div>
-    <div class="agent-grid" id="agents"></div>
-  </section>
+<h2 class="group-title">Agents <small>keys stay in keys.json on this PC and are never shown again</small></h2>
+<div class="agent-grid" id="agents"></div>
 
-  <div class="save-bar"><span id="saved" class="small muted">All changes saved</span><button id="b-save" class="primary">Save settings</button></div>
+<footer>LSC4 Fleet · Local session <span>Save writes settings.json on this PC.</span></footer>
 </main>
-
+<div class="save-bar"><span id="saved" class="small muted">All changes saved</span>
+  <button id="b-save" class="primary">Save settings</button></div>
 <script type="module" src="js/settings/main.js"></script>
-</body>
-</html>
+</body></html>

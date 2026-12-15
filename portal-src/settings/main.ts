@@ -15,13 +15,11 @@ import { drawAgentForms, fillTopFields, LAYOUT_FIELDS, newAgent, readForm } from
 import { anyJobRunning, drawFleetStatus } from './fleet-status.js';
 import { drawMapSignIn, setUpMapSignIn } from './map-sign-in.js';
 import { call, currentView, page } from './state.js';
-import { showWallpaper } from './wallpaper.js';
 import { drawWarnings, setUpWarnings } from './warnings.js';
 
 const JOB_POLL_MS = 1500;       // while a job runs, its log is read this often
 const REFRESH_MS = 10000;       // otherwise the page reads the settings this often
 const TIERS_POLL_MS = 10000;    // and the fleet's tiers this often
-const LOADER_WAIT_MS = 1500;    // the loader waits at most this long for a slow wallpaper
 
 const fleetOutput = byId('fleet-out', HTMLElement);
 const agentsBox = byId('agents', HTMLElement);
@@ -254,15 +252,14 @@ function setUp(): void {
     if (!(event.target instanceof Element && event.target.classList.contains('newkey'))) setDirty(true);
   });
 
-  // The loader covers the page until the settings are drawn and the wallpaper is in (at most 1.5 s for a slow
-  // image), so it all appears at once; a failed load lifts it too, to show the error.
+  // The loader covers the page until the settings are drawn, so it all appears at once; a failed load lifts it
+  // too, to show the error.
   const firstLoad = call<SettingsView>('/api/settings').then(view => {
     draw(view);
     if (!view.jobs.check && !view.jobs.setup) void startJob('check').catch(() => undefined);   // the first time
     else if (anyJobRunning(view)) void pollJobs();
   });
-  const wallpaper = Promise.race([showWallpaper(), new Promise(resolve => setTimeout(resolve, LOADER_WAIT_MS))]);
-  void Promise.all([firstLoad, wallpaper]).catch(() => undefined).finally(() => byId('loader', HTMLElement).classList.add('done'));
+  void firstLoad.catch(() => undefined).finally(() => byId('loader', HTMLElement).classList.add('done'));
 
   // A setup agent (or another tab) changed the settings: show them, unless this page holds unsaved edits of its own.
   setInterval(() => {

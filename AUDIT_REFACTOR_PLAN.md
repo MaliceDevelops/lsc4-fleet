@@ -83,7 +83,8 @@ Import cycles: `config ↔ harness`, `config ↔ sandbox`, `harness ↔ search`,
 PR link and numbers). `/api/workers` and `portal/workers.py` stay: the Agents page and the map board read them.
 
 All 20 server routes are used by some page or by `report.py`. The background wallpapers (`portal/walls/`, 3.5 MB of
-JPGs) are used by Overview, Settings and Workers.
+JPGs) are used by Overview, Settings and Workers (removed 12-15, with `style.css`: Settings wears the Agents
+page's look).
 
 **Important coupling:** the map board (`report.py`) posts the same `/api/state` data the Overview draws (`KEEP` in
 `report.py`: me, agents, fleet, usage, prs, alerts, near, mycpp, sizes), plus the Workers data. Deleting the Overview
@@ -184,7 +185,7 @@ Things that are dead or will be:
     `fleet_state()`, a `json.load` of the 74 MB file, every 3 s, for the map board's batch strip. Phase 5's state
     store fixes this; until then, a slower collector (30 s) would cut the load.
 12. **The portal serves its own folder as plain files.** `Handler` is a `SimpleHTTPRequestHandler`, so every file
-    in `portal/` (including `server.py`) and folder listings such as `/walls/` load without the pass. Nothing secret
+    in `portal/` (including `server.py`) and folder listings such as `/js/` load without the pass. Nothing secret
     lives there today; keys, settings and state are outside `portal/`. Keep it that way, or serve a fixed file list.
 
 ## 4. What breaks if we just start moving files
@@ -294,7 +295,8 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
 - Phase 5 started: `report.py` posts only when run bare (`--help` used to post the board).
 - Portal scripts are strict TypeScript in `portal-src/` (shared/, agents/, settings/, one part of a page per file),
   built to `portal/js/` (not in git) by `start.cmd`; the portal serves no script older than its source. The Settings
-  page no longer loads the Agents page's script: both use `shared/tiers.ts`.
+  page no longer loads the Agents page's script: both use `shared/tiers.ts`. Settings now wears the Agents page's
+  look (`agents.css` plus its own `settings.css`); the wallpapers and the old `style.css` are gone.
 - Phase 3 under way, without a freeze (decision 5): `fleet.py`'s self-checks moved to `tests/fleet_checks.py`, then
   `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Then `config.py`'s self-checks moved
   to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Then the

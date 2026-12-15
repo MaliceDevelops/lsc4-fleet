@@ -1,0 +1,203 @@
+/* The Settings page's own styles. The page loads agents.css first and wears the Agents page's look: its colours,
+   header, buttons, cards (section) and headings (h2). This file adds only what Settings has and Agents doesn't:
+   notice boxes, form fields, the setup check, the fleet card, the agent cards, the save bar and the loader. */
+
+/* ---- page layout ---- */
+.settings main{display:grid;gap:16px;padding-bottom:96px}
+.settings .hero{margin:22px 0 0}
+.settings #tiers{margin:0}
+.two{display:grid;grid-template-columns:1.15fr 1fr;gap:16px;align-items:start}
+.body{padding:0 20px 18px}
+.body>p{margin:0 0 12px}
+.group-title{padding:8px 0 0}
+.small{font-size:12px}
+.mono,code{font:12px var(--mono)}
+.ok{color:var(--mint)}.bad{color:var(--red)}.mid{color:var(--orange)}.doing{color:var(--blue)}
+
+/* ---- notice boxes: an amber note like the Agents page's, red for an error ---- */
+#mapwait,#toolswait,#aclwarn{display:grid;gap:8px}
+.warn{
+  background:#352d22;border:1px solid #605137;color:#fdd694;padding:10px 17px;border-radius:9px;
+  overflow-wrap:anywhere;
+}
+#err{background:#3d2626;border-color:#6a3a3a;color:var(--red)}
+.warn ul{margin:6px 0;padding-left:20px}
+.warn li{border:0;padding:1px 0;font-size:12px}
+.warn .btns{margin-top:8px}
+.warn details.fix{margin:6px 0}
+details.fix>summary{cursor:pointer;width:fit-content;text-decoration:underline}
+.warn details.fix p{margin:6px 0 0}
+.fold{margin:0}.fold a{color:var(--mint)}
+.oddrows{max-height:16em;overflow:auto;white-space:pre-wrap;word-break:break-all}
+
+/* ---- buttons ---- */
+.btns{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}
+button.quiet{border-color:transparent;background:none;color:var(--muted)}
+button.quiet:hover{color:var(--red);border-color:transparent}
+button.x{
+  padding:0 4px;margin-right:-5px;border:0;background:none;color:inherit;opacity:.6;font-size:11px;line-height:1.6;
+  border-radius:5px;
+}
+button.x:hover{opacity:1;background:#0004}
+
+/* ---- form fields: a small label over the input, a muted help line under it ---- */
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px 16px}
+.f{display:flex;flex-direction:column;gap:6px;min-width:0}
+.f>span{font-size:12px;font-weight:600;color:#c4ceda}
+.f small{line-height:1.4}
+.f .value{display:flex;align-items:center;gap:8px;min-height:38px;font-weight:600}
+#me{display:block;min-height:0;padding-top:2px}   /* a name and a fork that wrap as one line of text */
+#me .dot{margin-right:6px}
+.settings input:not([type=checkbox]),.settings select{width:100%;min-width:0}
+input::placeholder{color:#6f7b89}
+select option{background:var(--card)}
+details.more{margin-top:14px}
+details.more>summary{cursor:pointer;width:fit-content;font-size:13px;color:var(--muted);list-style:none}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";display:inline-block;width:14px;color:var(--mint);font-weight:700}
+details.more[open]>summary::before{content:"\2212"}
+details.more>summary:hover{color:var(--fg)}
+details.more>.fields{margin-top:12px}
+/* an on/off switch, drawn like the tier switches */
+.switch{
+  appearance:none;-webkit-appearance:none;position:relative;flex:none;width:36px;height:20px;padding:0;border:0;
+  border-radius:999px;background:#59636e;cursor:pointer;
+}
+.switch::after{
+  content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;
+  transition:transform .2s;
+}
+.switch:checked{background:var(--mint)}
+.switch:checked::after{transform:translateX(16px);background:#113028}
+
+/* ---- setup check: one row per item ---- */
+.checks{display:flex;flex-direction:column}
+.checks:empty::before{content:"Checking your setup\2026";color:var(--muted);font-size:13px}
+.ck{
+  display:grid;grid-template-columns:20px auto minmax(0,1fr);gap:10px;align-items:center;padding:7px 0;
+  border-bottom:1px solid var(--line);
+}
+.ck:last-child{border-bottom:0}
+.ck i{
+  display:grid;place-items:center;width:20px;height:20px;border-radius:50%;font-style:normal;font-size:11px;
+  font-weight:800;
+}
+.ck.ok i{background:#203c33;color:var(--mint)}
+.ck.no i{background:#3d2626;color:var(--red)}
+.ck b{font-size:13px;font-weight:600;white-space:nowrap}
+.ck span{font-size:12px;color:var(--muted);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ck.no span{color:var(--red);white-space:normal}
+.ck.log{grid-template-columns:1fr}
+.ck.log span{text-align:left;white-space:normal;color:#c4ceda}
+.ck.log.no span{color:var(--red)}
+/* the check's result in its heading, in the Agents page's status colours */
+.tag{
+  font-size:11px;font-weight:600;letter-spacing:0;padding:3px 8px;border-radius:5px;background:#2b3139;color:#bcc6d4;
+}
+.tag:empty{display:none}
+.tag.OPEN{color:#91caff;background:#223344}
+.tag.CLOSED{color:var(--red);background:#3d2626}
+.tag.MERGED{color:var(--mint);background:#203c33}
+
+/* ---- fleet card: the state in large type, then each agent's pill ---- */
+.fleet-state{font-size:44px;font-weight:750;letter-spacing:-1.5px;line-height:1;margin:2px 0 14px}
+.fleet-state.on{color:var(--mint)}
+.fleet-state.off{color:var(--muted)}
+.fleet-agents{display:flex;flex-wrap:wrap;gap:8px 16px}
+.fa{display:inline-flex;align-items:center;gap:8px;font-weight:600}
+.fleet-card .body>p{margin:14px 0 0}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:3px 8px;border-radius:5px;
+  background:#2b3139;color:#bcc6d4;white-space:nowrap;
+}
+.pill.working{color:var(--mint);background:#203c33}
+.pill.off{color:var(--muted);background:none;box-shadow:inset 0 0 0 1px var(--line)}
+.still{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+
+/* ---- job output (the fleet's and each agent's Test or Dry-run) ---- */
+.joblog{
+  margin:14px 0 0;max-height:300px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;
+  border-radius:8px;padding:10px 12px;color:#d2dce7;font:12px/1.6 var(--mono);
+}
+.joblog:empty{display:none}
+
+/* ---- agent cards: one per agent, its settings inside ---- */
+.agent-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,470px),1fr));gap:16px;align-items:start;
+}
+.agent{
+  display:flex;flex-direction:column;gap:14px;min-width:0;border:1px solid var(--line);background:var(--card);
+  border-radius:14px;padding:16px 20px;
+}
+.agent.offline{opacity:.7}
+.agent .joblog,.agent details.more{margin:0}
+.a-head{display:flex;align-items:center;gap:12px}
+.a-head>div:nth-child(2){min-width:0}
+.a-head .pill{margin-left:auto}
+.logo{display:grid;place-items:center;flex:none;width:38px;height:38px;border-radius:10px;background:#eef1f4}
+.logo img{width:24px;height:24px;object-fit:contain}
+.logo.letter{font-size:17px;font-weight:750;color:#1d232b}
+.a-name{font-size:17px;font-weight:650;letter-spacing:-.4px}
+.a-model{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.row{border-top:1px solid var(--line);padding-top:12px}
+.a-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px;border-top:1px solid var(--line);padding-top:12px}
+.a-foot .quiet{margin-left:auto}
+.key-chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{
+  display:inline-flex;align-items:center;gap:4px;font:12px var(--mono);padding:3px 9px;border-radius:5px;
+  background:#2b3139;color:#bcc6d4;
+}
+.chip.hi{color:var(--mint);background:#203c33}
+.chip.lo{color:var(--orange);background:#3a2f22}
+.keyrow{display:flex;gap:8px;margin-top:10px}
+.keyrow input{flex:1}
+.lockfp.mono{font-size:22px;font-weight:700;letter-spacing:.14em;word-spacing:.35em;margin:4px 0;user-select:all}
+/* add an agent: a dashed free slot */
+.add-agent{border:1px dashed #46515e;border-radius:14px;padding:16px 20px}
+.add-agent h3{font-size:16px;letter-spacing:-.3px;margin:0 0 2px}
+.add-agent p{margin:0 0 12px}
+.providers{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+button.prov{
+  display:flex;align-items:center;gap:10px;text-align:left;padding:7px 10px 7px 7px;font-size:13px;line-height:1.3;
+}
+button.prov .logo{width:30px;height:30px;border-radius:8px}
+button.prov .logo img{width:19px;height:19px}
+button.prov .logo.letter{font-size:14px}
+
+/* ---- save: a bar that floats at the bottom right ---- */
+.save-bar{
+  position:fixed;right:max(18px,calc((100% - 1510px)/2 + 64px));bottom:20px;z-index:6;display:flex;align-items:center;
+  gap:14px;padding:8px 8px 8px 18px;background:var(--card);border:1px solid var(--line);border-radius:12px;
+  box-shadow:0 10px 30px #0009;
+}
+
+/* ---- loader: covers the page until it is filled in, then fades in one go ---- */
+#loader{
+  position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;gap:16px;
+  background:var(--bg);color:var(--mint);transition:opacity .3s,visibility .3s;
+}
+#loader.done{opacity:0;visibility:hidden}
+#loader p{margin:0;font-size:13px;color:var(--muted)}
+#loader #stuck{max-width:56ch;text-align:center;color:#fdd694}
+/* spinner: SpinKit double bounce (tobiasahlin.com/spinkit) */
+.spinner{position:relative;width:34px;height:34px}
+.double-bounce1,.double-bounce2{
+  position:absolute;inset:0;border-radius:50%;background:currentColor;opacity:.6;
+  animation:bounce 2s infinite ease-in-out;
+}
+.double-bounce2{animation-delay:-1s}
+@keyframes bounce{0%,100%{transform:scale(0)}50%{transform:scale(1)}}
+@media(prefers-reduced-motion:reduce){
+  .double-bounce1,.double-bounce2{animation:none;transform:scale(.7)}
+  #loader,.switch::after{transition:none}
+}
+
+@media(max-width:1000px){.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){
+  .body{padding:0 13px 14px}
+  .agent,.add-agent{padding:14px}
+  .ck{grid-template-columns:20px minmax(0,1fr)}
+  .ck span{grid-column:2;text-align:left}
+  .fleet-state{font-size:36px}
+  .save-bar{left:13px;right:13px;justify-content:space-between}
+}

@@ -10,7 +10,9 @@ import { agentPill } from './agent-forms.js';
 /** The Fleet card: running or stopped, and each agent's pill. */
 function drawFleetCard(view: SettingsView): void {
   const running = view.running.length > 0;
-  byId('pulse', HTMLElement).className = `dot ${running ? 'on' : ''}`;
+  const signal = byId('signal', HTMLElement);   // the header's line, as on the Agents page
+  signal.className = running ? 'live' : '';
+  signal.textContent = running ? 'Fleet running' : 'Fleet stopped';
   const state = byId('fleet-state', HTMLElement);
   state.className = `fleet-state ${running ? 'on' : 'off'}`;
   state.textContent = running ? 'Running' : 'Stopped';

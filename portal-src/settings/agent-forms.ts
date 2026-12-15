@@ -202,7 +202,7 @@ function keysHtml(agent: AgentSettings): string {
     `<span class="chip ${key.set ? 'hi' : 'lo'}">key ${n + 1} ${key.set ? 'saved' : 'empty'}` +
     `<button class="x" data-drop="${escapeHtml(key.name)}" title="Remove key ${n + 1}" aria-label="Remove key ${n + 1}">✕</button>` +
     '</span>').join('');
-  return `<div class="keys">${chips || '<span class="chip lo">no key yet</span>'}</div>\n` +
+  return `<div class="key-chips">${chips || '<span class="chip lo">no key yet</span>'}</div>\n` +
     '<div class="keyrow"><input type="password" class="newkey" placeholder="Paste an API key" autocomplete="off" ' +
     `aria-label="New API key for ${escapeHtml(agent.name)}"><button data-act="key">Add key</button></div>`;
 }
