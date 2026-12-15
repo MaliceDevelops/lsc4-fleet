@@ -589,13 +589,13 @@ def by_size(index, matched, results, spans, held=None):
     return out
 
 
-HELD = {'t': 0, 'v': None}   # holders.py reads every open issue (about 25 s): at most once every 15 min
+HELD = {'t': 0, 'v': None}   # holders.py reads every open issue (about 35 s): at most once every 5 min (you, 12-15)
 
 
 def holders():
     """holders.py's answer, or None. It runs the Rust repo's nextbatch.py, so as Dry run: never while that repo's tools/ waits
     for your OK, never while a fleet claim checks the clone out, and with git and gh only where you OK'd them."""
-    if time.time() - HELD['t'] >= 900:
+    if time.time() - HELD['t'] >= 300:
         if 'rust' in config.tools_held():   # no 15-minute wait: the next refresh after your OK runs it
             HELD['v'] = None
             return None
@@ -1694,7 +1694,7 @@ def main():
     if args.test_alert is not None:
         threading.Timer(args.test_alert, alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, agents), ('fleet', 3, fleet_timeline), ('feed', 60, feed), ('prs', 60, prs), ('usage', 60, usage),
-                           ('mycpp', 1800, my_cpp_code), ('near', 600, near_misses),
+                           ('mycpp', 300, my_cpp_code), ('near', 600, near_misses),
                            ('sizes', 300, sizes), ('report', 3, report.tick)):
         every(name, secs, fn)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)

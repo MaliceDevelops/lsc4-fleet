@@ -354,6 +354,21 @@ def post():
             b['released'].append('d')
             self.assertEqual(f.refill_capacity(ag),216)
 
+    def test_claim_before_settle(self):
+        # 12-15: a published batch with no rows left claims the next one before settling: settle's near-miss push waits
+        # up to 10 min on the full check of main, every slot idle
+        b=dict(num=99,final=True,settled=False,queue=[],running={},results={'m':dict(addr='m',exact=False)},
+               pr=1080,released=['m'],pushed=[])
+        ag=types.SimpleNamespace(name='muse',night=True,batches=[b],cur=lambda:None,wait_until=0,
+                                 count=432,keys=['muse'],jobs=432,busy={'muse':0})
+        order=[]
+        with patch.object(f,'slots',return_value=432),patch.object(f,'on_hold',return_value=[]),\
+             patch.object(f,'past_stop',return_value=False),patch.object(f,'claim',side_effect=lambda a:order.append('claim')),\
+             patch.object(f,'settle',side_effect=lambda a,x:order.append('settle')):
+            self.assertEqual(f.refill_capacity(ag),432)
+            f.tick(ag)
+        self.assertEqual(order,['claim','settle'])
+
     def test_routing(self):
         a='821B7A58'
         b=dict(queue=[a],handoffs={},tiers={a:(4,'VMX')},preferred={a:self.t})

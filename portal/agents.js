@@ -404,7 +404,7 @@ async function poll(){
 }
 poll();
 
-// ---- matched so far: your matches on C++ main, the project's, and each size (the portal rereads these every 5-30 min)
+// ---- matched so far: your matches on C++ main, the project's, and each size (the portal rereads these every 5 min)
 const bytes=n=>n>=1e6?(n/1e6).toFixed(2)+' MB':n>=1e3?Math.round(n/1e3)+' KB':fmt(n)+' B';
 const share=(a,b)=>b?(100*a/b).toFixed(1)+'%':'—';
 const parts=[['matched','Matched','Matched on C++ main'],['yours','Yours now','A fleet batch runs it, a first-list queues it, or you claimed it'],
