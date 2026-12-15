@@ -1686,12 +1686,26 @@ def policy(n):
 
 
 def acl_ok(cur=None):
-    """You OK'd running with these open (cur, else acl_open()): an OK covers only what it showed, not what opens later."""
+    """You OK'd running with these open (cur, else acl_open()): an OK covers only what it showed, not what opens later. Each
+    account on a path counts as shown when the OK showed it there or on a folder above it, owner or "may make it" alike:
+    whoever may change, rename or make a folder can put their own files anywhere in it. So a file this app makes later in a
+    folder the OK showed (acl_ok.json itself, map_wait.json, the clones) doesn't take the OK back; another account, or a
+    path outside, does. A program or compiler file that changed counts only as the OK showed it."""
     try:
         was = json.load(open(ACL_OK, encoding='utf-8')).get('open') or []
     except (OSError, ValueError, AttributeError):
         return False
-    return all(x in was for x in json.loads(json.dumps(acl_open() if cur is None else cur)))
+    key, who = lambda p: os.path.normcase(os.path.abspath(p)), lambda w: re.sub(r' \((owner|may make it: .*)\)$', '', w)
+    ok = {(key(p), who(w)) for p, ws in was for w in ws}
+
+    def shown(p, w):
+        p, w = key(p), w if w.startswith('(') else who(w)
+        while (p, w) not in ok:
+            if w.startswith('(') or os.path.dirname(p) == p:
+                return False
+            p = os.path.dirname(p)
+        return True
+    return all(shown(p, w) for p, ws in json.loads(json.dumps(acl_open() if cur is None else cur)) for w in ws)
 
 
 IMAGE_SIZE = 19922944   # the TU8 image.bin as the Rust repo's JOIN.md builds it (xeximage): 0x1300000 bytes, starting MZ
@@ -2562,6 +2576,27 @@ def selftest():
             assert not acl_ok([('C:/a', ['Users'])])
             write(ACL_OK, {'at': 1, 'open': [('C:/a', ['Users'])]})
             assert acl_ok([('C:/a', ['Users'])]) and acl_ok([]) and not acl_ok([('C:/a', ['Users', 'INTERACTIVE'])]) and not acl_ok([('C:/b', ['Users'])])
+            assert acl_ok([('C:/a/state/x.json', ['Users'])]) and not acl_ok([('C:/a/x', ["(changed since you OK'd it)"])])
+            # alice's case: the app's folder where Authenticated Users may write (D:/lsc4-fleet). The OK writes acl_ok.json
+            # into a folder on its own list, and the app makes map_wait.json and its clones there later: each was shown ("may
+            # make it", or a folder above it) for the same account, so the OK holds; another account there takes it back
+            d = tempfile.mkdtemp().replace('\\', '/') + '/lsc4-fleet'
+            os.makedirs(d + '/state')
+            icacls = lambda p, g: subprocess.run([WINDIR + '\\System32\\icacls.exe', p, '/grant', g, '/Q'], capture_output=True, creationflags=NOWIN).returncode
+            ps = [d, d + '/state', d + '/state/acl_ok.json', d + '/state/map_wait.json'] + [d + '/state/cpp' + s for s in ('', '/.git', '/tools')]
+            globals()['ACL_OK'] = d + '/state/acl_ok.json'
+            try:
+                assert icacls(d, '*S-1-5-11:(OI)(CI)M') == 0
+                seen = json.loads(json.dumps(acl_open(ps)))
+                assert [d + '/state/acl_ok.json', ["Authenticated Users (may make it: it isn't there)"]] in seen, seen
+                write(ACL_OK, {'at': 1, 'open': seen})   # the OK, as the settings page's /api/acl-ok writes it
+                assert acl_open(ps) != seen and acl_ok(acl_open(ps)), acl_open(ps)   # (acl_ok.json is there now)
+                write(d + '/state/map_wait.json', {}); os.makedirs(d + '/state/cpp/.git'); os.makedirs(d + '/state/cpp/tools')
+                assert acl_ok(acl_open(ps)), acl_open(ps)
+                assert icacls(d + '/state/cpp/tools', '*S-1-5-4:(OI)(CI)M') == 0   # INTERACTIVE: not what the OK showed
+                assert not acl_ok(acl_open(ps))
+            finally:
+                shutil.rmtree(os.path.dirname(d))
         finally:
             globals()['ACL_OK'], globals()['acl_open'] = keep
     # matches.csv flags match.py would put on cl's command line: only /O1, /O2 and /O2 /GR pass, read as match.py reads it
