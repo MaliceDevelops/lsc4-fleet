@@ -16,7 +16,7 @@ Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: 
 (the conversation), results.tsv. Only --commit touches the worktree: each EXACT source is copied to src/, its
 matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
 """
-import argparse, concurrent.futures as cf, contextlib, datetime, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, types, urllib.error, urllib.request
+import argparse, ast, concurrent.futures as cf, contextlib, datetime, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, types, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config
 import harness_feedback as hf
@@ -80,6 +80,102 @@ def plain(raw):
         return raw.decode('utf-8-sig')   # review 12 LOW: a UTF-8 BOM is dropped, as cl does; '\ufeff#include' failed every check
     except UnicodeDecodeError:
         return None
+
+
+# The C++ repo's own rule (tools/match.py since 12-15, its README's "Write the function in C++"): a source with a decompiler's
+# names, any #pragma or inline asm is refused before it is compiled, but for the rows matched before the rule (its lists).
+# The fleet applies the same rule to every compile (compile_bytes), so such a row never counts as EXACT here and never goes
+# out in a PR the team's checker then holds. The rules and lists are read as data from the match.py of the tools/ this PC
+# OK'd (tools_seen): parsed, never run, so no repo code runs that didn't before, and they change only with an OK. match.py's
+# refused() itself is copied (team_refused): its rules change, the way it applies them hasn't.
+TEAM_FIX = ("Name each thing for what it is (Sub_<address>, g_<address>, field_<offset>, or what it holds), never with a decompiler's "
+            "name (param_1, local_50, uVar3, iStack_10, FUN_<address>, DAT_<address>); write no #pragma of any kind and no inline "
+            "asm (__asm, __emit, __gregister_get/set).")
+TEAM_BAD = set()   # tools/ trees whose match.py rules could not be read (said once each)
+
+
+def rules_of(text):
+    """match.py's RULES ((label, regex, the rows it lets pass) each) from its text. Its top-level constants are evaluated
+    as data only: strings, numbers, tuples, %, names set above them, re.compile, re's flags and
+    {int(a, 16) for a in '...'.split()}. () for a match.py from before the rule; ValueError for RULES in another shape."""
+    env, body = {}, ast.parse(text).body
+
+    def val(n):
+        if isinstance(n, ast.Constant) and type(n.value) in (str, int):
+            return n.value
+        if isinstance(n, ast.Name):
+            return env[n.id]
+        if isinstance(n, ast.Tuple):
+            return tuple(map(val, n.elts))
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod) and isinstance(left := val(n.left), str):
+            return left % val(n.right)
+        if isinstance(n, ast.Attribute) and ast.unparse(n.value) == 're' and isinstance(getattr(re, n.attr, None), re.RegexFlag):
+            return getattr(re, n.attr)
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == 're.compile' and not n.keywords:
+            return re.compile(*map(val, n.args))
+        if isinstance(n, ast.SetComp) and len(n.generators) == 1 and not n.generators[0].ifs:
+            g = n.generators[0]
+            if (ast.unparse(n.elt) == 'int(%s, 16)' % ast.unparse(g.target) and isinstance(g.iter, ast.Call) and not g.iter.args
+                    and ast.unparse(g.iter.func).endswith('.split') and isinstance(g.iter.func.value, ast.Constant)
+                    and isinstance(g.iter.func.value.value, str)):
+                return frozenset(int(a, 16) for a in g.iter.func.value.value.split())
+        raise ValueError('cannot read %s' % ast.unparse(n)[:60])
+    for st in body:
+        if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+            try:
+                env[st.targets[0].id] = val(st.value)
+            except (ValueError, KeyError, TypeError, re.error):
+                env.pop(st.targets[0].id, None)   # (HERE = os.path..., and the like: never needed)
+    if 'RULES' not in env:
+        if any(isinstance(st, ast.Assign) and 'RULES' in map(ast.unparse, st.targets) for st in body):
+            raise ValueError('its RULES are not plain data')
+        return ()
+    rules = env['RULES']
+    if not (isinstance(rules, tuple) and rules and all(isinstance(r, tuple) and len(r) == 3 and isinstance(r[0], str) and
+                                                       isinstance(r[1], re.Pattern) and isinstance(r[2], frozenset) for r in rules)):
+        raise ValueError('its RULES are not (label, regex, rows) each')
+    return rules
+
+
+@lru_cache(maxsize=4)
+def _team_rules(wt, tree):
+    r = subprocess.run([config.exe('git'), '-C', wt, 'cat-file', 'blob', tree + ':match.py'], capture_output=True, timeout=60,
+                       creationflags=config.NOWIN)
+    if r.returncode:
+        raise ValueError('git could not read it: %s' % r.stderr.decode('utf-8', 'replace').strip()[:100])
+    return rules_of(r.stdout.decode('utf-8'))
+
+
+def team_rules(wt):
+    """rules_of() the match.py in the C++ repo's tools/ as OK'd on this PC (its tree in tools_seen), read from wt's git
+    objects; () with none OK'd or one that can't be read (said once: then only match.py's own runs refuse such a source)."""
+    tree = ((config.tools_seen().get('cpp') or {}).get('tree') or '').split()[:1]
+    try:
+        return _team_rules(wt, tree[0]) if tree else ()
+    except (OSError, SyntaxError, ValueError, UnicodeDecodeError, re.error, subprocess.SubprocessError) as e:
+        if tree[0] not in TEAM_BAD:
+            TEAM_BAD.add(tree[0])
+            print("the C++ repo's tools/match.py source rules could not be read (%s): only its own runs refuse such a source" % e,
+                  flush=True)
+        return ()
+
+
+def team_refused(wt, src, addr):
+    """What in src, the source of the row at addr, the C++ repo's match.py refuses before compiling it, in its words
+    ('decompiler name local_58 (line 12); #pragma intrinsic(x) (line 3)'), or ''. Its refused(), on team_rules(wt)."""
+    rules = team_rules(wt)
+    if not rules:
+        return ''
+    a = int(addr, 16) if re.fullmatch(r'[0-9A-Fa-f]{8}', addr) else -1
+    text = src.replace('\r\n', '\n').replace('\r', '\n')   # (match.py reads the file with universal newlines)
+    code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'',
+                  lambda m: re.sub(r'[^\n]', ' ', m.group()), text, flags=re.S)
+    why = {}
+    for rule, pat, old in rules:
+        for m in pat.finditer(code) if a not in old else ():
+            seen = text[m.start():m.start() + len(m.group().rstrip())].strip()   # as written, without a trailing comment
+            why.setdefault(rule + seen, code.count('\n', 0, m.start()) + 1)
+    return '; '.join('%s (line %d)' % kv for kv in why.items())
 # The AI apps run with no tools that reach this PC, and none of the user's own instructions, hooks, plugins or MCP servers:
 # each run gets throwaway config folders (cli_cmd). Codex with these features off; OpenCode with these permissions denied
 # and read allowed only inside its own empty work folder (OpenCode 1.19 hangs if read is denied outright).
@@ -248,7 +344,8 @@ Rules:
   #pragma optimize, __pragma or ## (token pasting). Other named XDK intrinsics from <ppcintrinsics.h> (__mftb, __fsel, __lwsync and the like) are fine.
 - Write every character plainly: no \\u or \\U escapes, trigraphs (??=) or %:. Each # line starts with # and its directive
   (#include, #define, #if, ...) at the very start of the line.
-- No #pragma and no volatile unless the guide below names that idiom.
+- No #pragma of any kind, and no decompiler's names (param_1, local_50, uVar3, iStack_10, FUN_/DAT_<address>): the team's
+  checker refuses both. No volatile unless the guide below names that idiom.
 - Core library code near the end of the image (0x82A0xxxx and up) is often built /O1: where /O2 gives `cmplwi cr6`
   and the game has a record form on cr0 (clrlwi., rlwinm., rotlwi.), use flags: /O1.
 - A one-bit test where the game has `rlwinm rX,rY,<k>,31,31` (extract) and yours `rlwinm rX,rY,0,<n>,<n>` (mask):
@@ -691,6 +788,8 @@ def compile_bytes(wt, name, raw, sym, flags):
     files = {}
     if (text := plain(raw)) is None:
         return 'error: %s is not plain UTF-8 text (a NUL byte, or UTF-16): not compiled\n' % name
+    if why := team_refused(wt, text, os.path.splitext(name)[0]):   # as the team's match.py does: never compiled, never EXACT
+        return "error: REFUSED by the C++ repo's tools/match.py, not compiled: %s. %s\n" % (why, TEAM_FIX)
     bad = repo_reach(wt, text, files=files)
     if bad:   # not compiled: its errors could quote a file from outside the repo
         return 'error: %s %s: not compiled\n' % (bad, REPO_BAD)
@@ -941,10 +1040,11 @@ def work_row(args, guide, matched, row):
     n, addr, size, hint = row
     d = '%s/%s/harness' % (TOOLS, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
-    if os.path.exists(done):  # matched by an earlier run that was stopped before it committed
+    note = getattr(args, 'note', '')   # the fleet's: a review comment that holds this row in its PR, and its source there
+    if os.path.exists(done) and not note:  # matched by an earlier run that was stopped before it committed
         with open(done, encoding='utf-8') as f:
             r = json.load(f)
-        if not banned(r['src']) and includes_ok(r['src']):
+        if not banned(r['src']) and includes_ok(r['src']) and not team_refused(args.wt, r['src'], addr):
             return r
     usage, t0, limit = [0, 0], time.time(), cap(size)
     seen = {}
@@ -975,7 +1075,7 @@ def work_row(args, guide, matched, row):
         resets += int(reset)
         pass_start = best[0]
         packet_text = hf.compact_retry(first) if compact and pass_no else first
-        prompt = packet_text + hf.history_note(seen)
+        prompt = packet_text + note + hf.history_note(seen)
         if reset:
             prompt += '\nReconstruct from the game listing first. Your earlier best is retained for comparison.'
         else:
@@ -1184,6 +1284,8 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
                       '(a shared struct by its path in src/: #include "structs/rage/phCollider.h"): no other paths, no #import, and no other line that says include. Each # line starts '
                       'with # and its directive (#define, #undef, #if, #ifdef, #ifndef, #elif, #else, #endif, #include, #pragma, '
                       '#error) at the very start of the line: anything else is not allowed.'), 'banned'
+    elif why := team_refused(args.wt, src, addr):   # no compile spent on it
+        note, what = "The team's checker (tools/match.py) refuses this source before compiling it: %s. %s" % (why, TEAM_FIX), 'banned'
     else:
         choices = [flags]
         if flags == '/O2' and int(addr, 16) >= O1_FROM:

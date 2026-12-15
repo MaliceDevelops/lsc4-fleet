@@ -171,15 +171,7 @@ def pr_changes(seen, key, prs):
     return out
 
 
-def held(p, me):
-    """The newest comment on an open PR from someone else since its last commit, or None: the checker's hold or a
-    reviewer's question, which the agents never read, so your page shows it in full."""
-    since = max((c.get('committedDate') or '' for c in p.get('commits') or []), default='')
-    later = [c for c in p.get('comments') or [] if (c.get('author') or {}).get('login') != me and c['createdAt'] > since]
-    if not later:
-        return None
-    c = later[-1]
-    return {'text': c['body'].strip()[:3000], 'url': c.get('url') or p.get('url')}
+held = config.held   # (the fleet's agents act on a hold too: fleet.fix_hold)
 
 
 TOAST = r'''

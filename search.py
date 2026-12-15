@@ -308,10 +308,11 @@ def work_row(args, guide, matched, row):
     ticket = getattr(args, 'ticket', None)   # overnight.py's budget for one visit, or None
     d = '%s/%s/harness' % (h.TOOLS, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
-    if os.path.exists(done):   # matched by an earlier run that was stopped before it committed
+    note = getattr(args, 'note', '')   # the fleet's: a review comment that holds this row in its PR (harness.work_row)
+    if os.path.exists(done) and not note:   # matched by an earlier run that was stopped before it committed
         with open(done, encoding='utf-8') as f:
             r = json.load(f)
-        if not refused(r['src']):
+        if not refused(r['src']) and not h.team_refused(args.wt, r['src'], addr):
             return r
     os.makedirs(d, exist_ok=True)
     usage, t0, files = [0, 0], time.time(), {}
@@ -343,6 +344,7 @@ def work_row(args, guide, matched, row):
         if ticket:
             import overnight
             talk.head += '\n' + overnight.ROLES[ticket.model] + '\n' + getattr(args, 'history', '')
+        talk.head += note
         if best[1]:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far')
     while not exact and not skipped and replies < most and quiet < stale and blank < 3:

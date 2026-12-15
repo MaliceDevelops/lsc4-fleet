@@ -1654,18 +1654,110 @@ def merge_main(ag, b):
 LOOK_SECS, LOOKED = 600, {}   # agent -> when unblock last asked GitHub
 
 
+TEAM = ('OWNER', 'MEMBER', 'COLLABORATOR')   # whose comment can hold a PR here: anyone on GitHub may comment on one
+
+
 def unblock(ag):
-    """Every 10 minutes: merge main into the agent's PRs that are out for review and conflict with it. Drafts wait: settle
-    does it right before one goes out, so main moving on doesn't fill them with merges."""
+    """Every 10 minutes: merge main into the agent's PRs that are out for review and conflict with it, and act on a review
+    comment that holds one (fix_hold). Drafts wait: settle does it right before one goes out, so main moving on doesn't
+    fill them with merges."""
     mine = {b['pr']: b for b in ag.batches if b.get('pr') and b.get('tip') and not b.get('draft')}
     if not mine or time.time() - LOOKED.get(ag.name, 0) < LOOK_SECS:
         return
     LOOKED[ag.name] = time.time()
     for p in json.loads(sh(['gh', 'pr', 'list', '-R', CPP, '--author', '@me', '--state', 'open', '--limit', '200',
-                            '--json', 'number,isDraft,mergeable,headRefOid']) or '[]'):
+                            '--json', 'number,isDraft,mergeable,headRefOid,author,comments,commits']) or '[]'):
         b = mine.get(p['number'])
         if b and not p['isDraft'] and p['mergeable'] == 'CONFLICTING' and p['headRefOid'] == b['tip']:   # (else someone works on it)
             unblock_one(ag, b)
+        team = dict(p, comments=[c for c in p.get('comments') or [] if c.get('authorAssociation') in TEAM])
+        if b and not p['isDraft'] and (h := config.held(team, (p.get('author') or {}).get('login'))) and h['url'] not in b.get('holds', ()) \
+                and 'cpp' not in on_hold() and not past_stop(ag):   # (no compile while tools/ waits for an OK, none past stop_at)
+            fix_hold(ag, b, h, p['headRefOid'])
+
+
+def fix_hold(ag, b, hold, head):
+    """A team member's comment holds b's PR (config.held: newer than its last commit; the team's checker posts one for a
+    refused row). Once per comment: each row of the PR it names (an address, or src/<ADDRESS>.cpp) is tried again with
+    it as a note. One that comes back EXACT (so passing the team's source rules: harness.compile_bytes) and changed goes
+    on the PR's branch in place of the old; any other is taken out of the PR (its file, matches.csv and README.md lines)
+    and handed back on the issue. head: the branch's tip as GitHub has it."""
+    with LOCK:   # recorded first: whatever happens below, one comment is acted on once, never in a loop
+        b.setdefault('holds', []).append(hold['url'])
+        save()
+    if moved(b):
+        return log("%s batch %d: #%d is held by a review comment, on a branch this run can't push to; left for you" % (ag.name, b['num'], b['pr']))
+    if not adopt_remote(ag, b):   # (it fetched the branch: commits someone else pushed stay, and the fix goes on top of them)
+        log('%s batch %d: #%d has commits someone else pushed; the fix goes on top of them' % (ag.name, b['num'], b['pr']))
+        b['tip'] = head
+    said = {a.upper() for a in re.findall(r'\b([0-9A-Fa-f]{8})\b', hold['text'])}
+    rows = sorted((a for a in said & set(b['pushed']) if git('ls-tree', '--name-only', b['tip'], 'src/%s.cpp' % a).strip()),
+                  key=lambda a: int(a, 16))
+    if not rows:
+        return log('%s batch %d: #%d is held by a review comment that names none of its rows; left for you' % (ag.name, b['num'], b['pr']))
+    doing(ag, 'batch %d: a review comment holds #%d over %s; trying %s again with it' % (
+        b['num'], b['pr'], ' '.join(rows), 'it' if len(rows) == 1 else 'them'))
+    fixed, back = [], []
+    for a in rows:
+        old = git('show', '%s:src/%s.cpp' % (b['tip'], a))
+        r = rerun(ag, b, a, hold['text'], old)
+        if r and r['exact'] and harness.commit_text(r['src']) != old:
+            fixed.append(dict(r, issue=b['issue']))
+        else:   # (the same file again fixes nothing: the comment would still hold it)
+            back.append(r or dict(addr=a, error=True))
+    tip = drop_rows(ag, b, b['tip'], rows)
+    tip, kept = build(ag, tip, fixed) if fixed else (tip, [])
+    back += [r for r in fixed if r not in kept]   # (build logs why it left one out)
+    git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))   # (refused if anyone pushed meanwhile)
+    with LOCK:
+        b['tip'] = tip
+        b['pushed'] = [a for a in b['pushed'] if a not in {r['addr'] for r in back}]
+        for r in kept:
+            b['results'][r['addr']].update(src=r['src'], sym=r['sym'], flags=r['flags'])
+        save()
+    gh_body(['pr', 'edit', str(b['pr']), '-R', CPP, '--title', pr_title(ag, b)], pr_body(ag, b))
+    log('%s batch %d: #%d was held by a review comment on %s: %d fixed and pushed%s' % (
+        ag.name, b['num'], b['pr'], ' '.join(rows), len(kept), ', %d taken out of it (%s)' % (len(back), ' '.join(r['addr'] for r in back)) if back else ''))
+    release(ag, b, back, ('%s batch %d takes these %d rows out of #%d: a review comment held them there, and one more try with '
+                          'it gave no changed source that matches EXACT and passes the checker.' % (ag.name.capitalize(), b['num'], len(back), b['pr']),
+                          'other: held in its PR by a review comment, and one more try with it did not fix that'))
+    doing(ag, None)
+
+
+def rerun(ag, b, addr, text, old):
+    """addr once more, on the agent's least busy key, from scratch with the comment that holds it and its source in the
+    PR as a note (harness.work_row); its result, or None when the model calls failed."""
+    key = min(ag.keys, key=lambda k: ag.busy[k])
+    row = next((tuple(r) for r in b['rows'] if r[1] == addr), None) or ('-', addr, b['results'][addr]['size'], '')
+    note = ('\n\nThis function is matched already, in your open PR, but a review comment holds it there. Write it again so it '
+            'does what the comment asks and still matches EXACT; the same file again does not fix it. The comment:\n"""\n%s\n"""\n'
+            'Its source in the PR:\n```cpp\n%s\n```' % (text, old.strip()))
+    a = types.SimpleNamespace(worker=key, wt=WT, issue=b['issue'], rounds=8, seed=False, passes=2, note=note, row_pin=b.get('row_pin'))
+    with LOCK:
+        ag.busy[key] += 1
+    try:
+        return harness.work(a, current_guide(), ag.matched, row)
+    except Exception as e:
+        log('%s %s error: %s' % (key, addr, e))
+        return None
+    finally:
+        with LOCK:
+            ag.busy[key] -= 1
+            LOCK.notify_all()
+
+
+def drop_rows(ag, b, parent, addrs):
+    """A commit on parent that takes addrs out of the PR: each one's src/ file and its matches.csv and README.md lines."""
+    env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tempfile.gettempdir(), 'fleet-%s.idx' % ag.name))
+    git('read-tree', parent, env=env)
+    for f, pat in LISTS.items():
+        text = '\n'.join(x for x in git('show', '%s:%s' % (parent, f)).split('\n') if not ((m := re.match(pat, x)) and m[1] in addrs))
+        blob = git('hash-object', '-w', '--stdin', inp=text.encode('utf-8')).strip()
+        git('update-index', '--add', '--cacheinfo', '100644,%s,%s' % (blob, f), env=env)
+    for a in addrs:
+        git('update-index', '--force-remove', 'src/%s.cpp' % a, env=env)
+    return git('commit-tree', git('write-tree', env=env).strip(), '-p', parent, '-m',
+               '%s: take %s out for one more try (a review comment held them)\n\nAgent: %s' % (b['issue'], ' '.join(addrs), ag.line)).strip()
 
 
 def unblock_one(ag, b):
