@@ -1726,6 +1726,59 @@ def acl_ok(cur=None):
 IMAGE_SIZE = 19922944   # the TU8 image.bin as the Rust repo's JOIN.md builds it (xeximage): 0x1300000 bytes, starting MZ
 
 
+# Fix it for me (the settings page): each path's other accounts' rights taken away, inherited ones too (the path then keeps
+# its own copy of the rest), and you made its owner where another account owns it. Windows PowerShell's own permission
+# calls, not icacls: icacls can't name an account that's gone (an old PC's SID), and most of these are. Path and accounts
+# come in the environment, never in the script's text.
+FIX_PS = r"""$ErrorActionPreference = 'Stop'
+$sid = { param($x) if ($x -like 'S-1-*') { [Security.Principal.SecurityIdentifier]$x } else { ([Security.Principal.NTAccount]$x).Translate([Security.Principal.SecurityIdentifier]) } }
+$i = Get-Item -LiteralPath $env:LSC4_PATH -Force
+if ($env:LSC4_OWNER) { $a = $i.GetAccessControl('Owner'); $a.SetOwner([Security.Principal.SecurityIdentifier]$env:LSC4_OWNER); $i.SetAccessControl($a) }
+if ($env:LSC4_WHO) {
+  $a = $i.GetAccessControl('Access'); $a.SetAccessRuleProtection($true, $true); $i.SetAccessControl($a)
+  $a = $i.GetAccessControl('Access')
+  foreach ($w in $env:LSC4_WHO.Split('|')) { $s = & $sid $w
+    foreach ($r in @($a.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))) {
+      if ($r.IdentityReference -eq $s -and $r.AccessControlType -eq 'Allow') { [void]$a.RemoveAccessRuleSpecific($r) } } }
+  $i.SetAccessControl($a) }"""
+
+
+def acl_plan(seen):
+    """[(path, owner SID or '', [accounts], what it does in words)] for Fix it for me: on each path the page showed
+    (acl_open). Folders that aren't there and programs whose hash changed are left out: those want your OK, not a fix."""
+    sid, out = {v: k for k, v in WIDE.items()}, []
+    for p, who in seen:
+        if any(w.startswith('(') or 'may make it' in w for w in who):
+            continue
+        own = [w[:-8] for w in who if w.endswith(' (owner)')]
+        rest = [w for w in who if not w.endswith(' (owner)')]
+        why = (['make you the owner instead of %s' % own[0]] if own else []) + (['take write access away from %s' % ', '.join(rest)] if rest else [])
+        out.append((p, my_sid() if own else '', [sid.get(w, w) for w in rest], ' and '.join(why)))
+    return out
+
+
+def acl_fix(seen, apply=False, say=print):
+    """Fix it for me: the plan (acl_plan) for the list as the page showed it, in words; with apply, each path's
+    permissions saved to state/acl-backup first (icacls <its folder> /restore <file> undoes it), then FIX_PS on it. One
+    Windows refuses (an admin's folder) is said and skipped; the page's list then shows what's left."""
+    if json.loads(json.dumps(acl_open())) != seen:
+        raise ValueError('the list changed since this page showed it: look at it again')
+    plan = acl_plan(seen)
+    if not apply:
+        return ['%s: %s' % (p.replace('/', '\\'), why) for p, _, _, why in plan]
+    keep = STATE + '/acl-backup/%d' % time.time()
+    os.makedirs(keep, exist_ok=True)
+    done = []
+    for i, (p, owner, who, why) in enumerate(plan):
+        win = p.replace('/', '\\')
+        subprocess.run([WINDIR + '\\System32\\icacls.exe', win, '/save', '%s/%d.txt' % (keep, i)], capture_output=True, creationflags=NOWIN)
+        r = subprocess.run([exe('powershell'), '-NoProfile', '-NonInteractive', '-Command', FIX_PS], capture_output=True, text=True, errors='replace',
+                           creationflags=NOWIN, env=dict(os.environ, LSC4_PATH=win, LSC4_OWNER=owner, LSC4_WHO='|'.join(who)))
+        done.append('done %s: %s' % (win, why) if not r.returncode else "couldn't %s (%s): %s" % (win, why, (r.stderr or r.stdout).strip().splitlines()[-1:] or '?'))
+    say('%d of %d changed; the permissions as they were are saved in %s' % (sum(d.startswith('done') for d in done), len(done), keep.replace('/', '\\')))
+    return done
+
+
 def is_image(p):
     """The TU8 image, by size and first bytes. The map's board learns only this about a path, never whether it exists."""
     try:
@@ -2045,6 +2098,19 @@ def selftest_files():
             assert 'has no nope.xex' in str(e)
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def selftest_aclfix():
+    """Fix it for me's plan: owner and accounts by SID, and nothing for a changed program or a folder that isn't there."""
+    g = globals()
+    keep, g['my_sid'] = g['my_sid'], lambda: 'S-1-5-21-9-9-9-1001'
+    try:
+        p = acl_plan([['C:/a', ['Authenticated Users', 'BILLYPC\\CodexSandboxUsers', 'S-1-5-21-1-2-3-500 (owner)']], ['C:/b', ['(changed)']],
+                      ['C:/c', ["Users (may make it: it isn't there)"]]])
+        assert p == [('C:/a', 'S-1-5-21-9-9-9-1001', ['S-1-5-11', 'BILLYPC\\CodexSandboxUsers'],
+                      'make you the owner instead of S-1-5-21-1-2-3-500 and take write access away from Authenticated Users, BILLYPC\\CodexSandboxUsers')], p
+    finally:
+        g['my_sid'] = keep
 
 
 def selftest_moved():
@@ -2694,6 +2760,7 @@ def selftest():
     try:
         selftest_find()
         selftest_files()
+        selftest_aclfix()
         selftest_moved()
         selftest_r10()
         selftest_r11()
