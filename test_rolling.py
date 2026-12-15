@@ -139,6 +139,41 @@ class Rolling(unittest.TestCase):
         t.assertEqual(w.refused, [])
         t.finish(w)
 
+    def test_match_while_pushing(t):
+        """A row matches while its batch's matches are pushed, after the push took what was late: the PR's text, written as
+        the push ends, still names it, so the claim after it is not refused (12-14: 11 such rows held up a claim)."""
+        w = t.rows(t.world(seed=3, jobs=40))
+        build = w.build
+
+        def slow(ag, parent, rows):
+            b = w.ag.cur()
+            if b and b['pr'] and (mine := [(a, k) for a, k in b['running'].items() if a not in (b.get('line') or {})]):
+                a, k = mine[0]
+                del b['running'][a]
+                w.ag.busy[k] -= 1
+                b['results'][a] = dict(addr=a, exact=True, score='9/9', runs=5, tokens=[1, 1], key=k, size=64, src='int f();', diff=[], sym='f', flags='/O2', loop='search')
+            return build(ag, parent, rows)
+        fleet.build = w.build = slow
+        t.run_minutes(w, 200, merge=5)
+        t.assertEqual(w.refused, [])
+        t.finish(w)
+
+    def test_drop_tail_rolling(t):
+        """nextbatch refuses a claim over a rolling batch's late match anyway: it goes up to its open PR and the claim is tried
+        again once."""
+        w = t.rows(t.world())
+        t.run_minutes(w, 30)
+        b = w.ag.cur()
+        t.assertTrue(b and b['pr'] and not b['final'])
+        a, k = next(iter(b['running'].items()))
+        del b['running'][a]
+        w.ag.busy[k] -= 1
+        b['results'][a] = dict(addr=a, exact=True, score='9/9', runs=5, tokens=[1, 1], key=k, size=64, src='int f();', diff=[], sym='f', flags='/O2', loop='search')
+        t.assertTrue(fleet.drop_tail(w.ag, [a]))
+        t.assertIn(a, b['pushed'])
+        t.assertFalse(fleet.drop_tail(w.ag, [a]))   # nothing more to do: the second refusal waits as before
+        t.finish(w)
+
     def test_tries_are_kept_over_a_restart(t):
         for k, ev in (('muse', [('A', 'compile', 9), ('A', 'done', 0), ('A', 'start', 0), ('A', 'compile', 3), ('B', 'compile', 7)]), ('muse2', [('A', 'compile', 4)])):
             os.makedirs('%s/%s/harness' % (t.d, k))
@@ -146,6 +181,22 @@ class Rolling(unittest.TestCase):
                 h.write(''.join(json.dumps(dict(t=i + (9 if k == 'muse2' else 0), addr=a, what=w, builds=n)) + '\n' for i, (a, w, n) in enumerate(ev)) + '{"cut')
         fleet.T = t.d
         t.assertEqual(fleet.compiled(types.SimpleNamespace(keys=['muse', 'muse2', 'none']), dict(running={'A': 'muse2'})), {'A': 7})
+
+    def test_ramp_on_start(t):
+        """Rows at once rise evenly over `ramp` minutes, each key its own share; 0, or the ramp's end, gives them all."""
+        ag, t0 = types.SimpleNamespace(jobs=75, keys=['muse', 'muse2']), 1000.0
+        up = fleet.UP_AT[0]
+        try:
+            fleet.UP_AT[0] = t0
+            for k in ag.keys:   # (setUp's backends say nothing: the default, 5 minutes)
+                t.assertEqual([fleet.ramp_slots(ag, k, t0 + m * 60) for m in (0, 1, 2.5, 5, 9)], [1, 15, 38, 75, 75])
+            harness.BACKENDS['muse']['ramp'] = 0
+            t.assertEqual(fleet.ramp_slots(ag, 'muse', t0), 75)
+            harness.BACKENDS['muse']['ramp'] = 10
+            t.assertEqual(fleet.ramp_slots(ag, 'muse', t0 + 300), 38)
+            t.assertEqual(fleet.ramp_slots(ag, 'muse2', t0 + 300), 75)   # each key reads its own agent entry
+        finally:
+            fleet.UP_AT[0] = up
 
     def world(t, **k):
         w = World(t, **k)
