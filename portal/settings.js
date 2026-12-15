@@ -172,15 +172,17 @@ function drawWait(w) {
     <span class="btns"><button class="primary" data-wait="${esc(n)}" data-seen="${esc(JSON.stringify(x))}" data-ok="1">OK, use it</button><button data-wait="${esc(n)}">No</button></span></div>`).join('');
 }
 let toolsWas = '';
-// the team changed a repo's tools/ since you OK'd it: the fleet runs those tools on this PC, so it claims and compiles
-// nothing until you OK them here (the map can't)
+// the team changed a repo's tools/ since you OK'd it: none of it runs outside the sandbox until you OK it here (the map
+// can't). Meanwhile the fleet stops for what would (stops); a new guide, or with a sandbox a new tools/, it goes on with
 function drawTools(t) {
   const k = JSON.stringify(t || {});
   if (k === toolsWas) return;
   toolsWas = k;
   const held = Object.entries(t || {});
+  const stops = held.filter(([, x]) => x.stops !== false).map(([w]) => w);
   $('#toolswait').hidden = !held.length;
-  $('#toolswait').innerHTML = held.length ? `<div class="warn mapwait"><b>The fleet has stopped claiming and compiling.</b> ${held.map(([w, x]) =>
+  $('#toolswait').innerHTML = held.length ? `<div class="warn mapwait"><b>${stops.includes('cpp') ? 'The fleet has stopped claiming and compiling.'
+    : stops.length ? 'The fleet has stopped claiming new rows; the rows it has go on compiling.' : 'The fleet goes on meanwhile.'}</b> ${held.map(([w, x]) =>
     `The ${w === 'cpp' ? 'C++' : 'Rust'} repo's ${x.flags_only ? 'matches.csv' : 'tools/ folder or HOW-TO-MATCH.md'} ${x.since ? `changed since you OK'd ${x.flags_only ? 'it' : 'them'}` : 'is not OK\'d on this PC yet'}${x.commits.length ? ':' : '.'}
     ${x.commits.length ? `<ul>${x.commits.map(c => `<li><a href="https://github.com/${esc(x.repo || '')}/commit/${esc(c[0])}" target="_blank" rel="noopener"><span class="mono">${esc(c[0])}</span></a>
       ${esc(c[1])} ${esc(c[2])}</li>`).join('')}${x.commits.length >= 5 ? '<li>and maybe more</li>' : ''}</ul>` : ''}
@@ -188,7 +190,8 @@ function drawTools(t) {
       match.py puts a row's flags on cl's command line on this PC. Every one, exactly as the file has it (the OK is for these):</p>
       <ul class="oddrows">${x.odd.map(([a, f]) => `<li class="mono">${esc(a)} ${esc(JSON.stringify(f))}</li>`).join('')}</ul>` : ''}
     ${x.never.length ? `<p><b>Its matches.csv has ${x.never.length} row${x.never.length > 1 ? 's' : ''} no OK can pass</b> (the team has to fix ${x.never.length > 1 ? 'them' : 'it'}):</p>
-      <ul class="oddrows">${x.never.map(([a, f, why]) => `<li><span class="mono">${esc(a)} ${esc(JSON.stringify(f))}</span>: ${esc(why)}</li>`).join('')}</ul>` : ''}`).join(' ')}
+      <ul class="oddrows">${x.never.map(([a, f, why]) => `<li><span class="mono">${esc(a)} ${esc(JSON.stringify(f))}</span>: ${esc(why)}</li>`).join('')}</ul>` : ''}
+    ${(x.boxed && !x.stops) || x.guide ? `<p>${x.boxed && !x.stops ? "Here the team's match.py runs only inside the Docker sandbox (no network, read-only files), so the fleet goes on and compiles with the new tools/ from its next full check of main. " : ''}${x.guide ? "Until you OK it, the AI is told the HOW-TO-MATCH.md you OK'd last." : ''}</p>` : ''}`).join(' ')}
     The fleet runs those tools on this PC and tells the AI what HOW-TO-MATCH.md says: look at the changes on GitHub, and OK them only if they're the team's own work.
     ${held.some(([, x]) => x.never.length) ? '' : `<span class="btns"><button class="primary" data-tools="${esc(JSON.stringify(Object.fromEntries(held.map(([w, x]) => [w, x.tree]))))}">${held.every(([, x]) => x.flags_only) ? 'OK, use these flags' : 'OK, run the new tools'}</button></span>`}</div>` : '';
 }

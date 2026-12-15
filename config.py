@@ -1359,9 +1359,42 @@ def tool_hold(w,d,t,was,rev='origin/main'):
 
 
 def tools_held():
+    """The repos whose tools/, guide or matches.csv flags on main changed since this PC's settings page OK'd them: that
+    page asks for an OK, and none of it runs outside the sandbox until then. What of it stops the fleet: tools_stopped."""
     seen=tools_seen()
     return [w for w,d in (('cpp',WT),('rust',RN))
             if tool_hold(w,d,tools_tree(d),seen.get(w) or {})]
+
+
+def cpp_stop(t, was, s=None):
+    """Why the C++ repo's tools_tree t (main's, or a commit's) keeps its match.py from running here, against was, the
+    record of the one this PC OK'd; '' when it may run. tool_hold says what waits for an OK on the settings page; this,
+    what of that stops the fleet meanwhile:
+    - tools/: only without a sandbox, where match.py runs on this PC. With one (boxed) it runs only inside the container
+      (sandbox.py: no network, no capabilities, every mount read-only), so the fleet goes on, and from the next full check
+      compiles with the team's newest tools/, by the rules their review uses. The page still asks for the OK, and until
+      it is given nothing of that tools/ runs outside the container (Set up repos' xdk_asinvoker, Check setup's compile).
+    - HOW-TO-MATCH.md: never. Until it's OK'd the models are told the copy OK'd last (fleet.current_guide).
+    - matches.csv rows whose flags aren't OK'd: always (their flags go on cl's command line), as flags_held."""
+    if not t:
+        return "the C++ repo's clone has no tools/" if was or os.path.isdir(os.path.join(WT, '.git')) else ''
+    if not was.get('tree'):
+        return "the C++ repo's tools/ isn't OK'd on this PC yet"
+    new, old = t.split(), was['tree'].split()
+    if new[2:] != old[2:]:
+        return "the C++ repo's matches.csv has rows whose compiler flags aren't OK'd on this PC"
+    if new[:1] != old[:1] and not boxed(s):
+        return "the C++ repo's tools/ changed since you OK'd it, and its match.py runs on this PC (no sandbox)"
+    return ''
+
+
+def tools_stopped():
+    """Of tools_held, the repos whose change stops the fleet until this PC's settings page OKs it: the C++ repo's as
+    cpp_stop says; the Rust repo's always: its nextbatch.py runs on this PC with your GitHub sign-in and refuses to run as
+    any copy but main's, so no claims meanwhile (rows already claimed go on compiling)."""
+    seen=tools_seen()
+    return (['cpp'] if cpp_stop(tools_tree(WT),seen.get('cpp') or {}) else []) + \
+        (['rust'] if tool_hold('rust',RN,tools_tree(RN),seen.get('rust') or {}) else [])
 
 
 def approved_rust(rev='origin/main'):
@@ -2448,6 +2481,35 @@ def selftest_r14():
         FIND_PATH, OPENCODE_POLICY, who_may, unsigned, sha = kp, ko, kw, kn, ks
 
 
+def selftest_stop():
+    """What of a change to the team's tools stops the fleet until it's OK'd (cpp_stop, tools_stopped), and what only waits
+    for the OK on the settings page."""
+    global boxed, tools_tree, tools_seen, tool_hold
+    kb, kt, ks, kh = boxed, tools_tree, tools_seen, tool_hold
+    ok = {'tree': 'T1 G1'}
+    try:
+        for box in ('img', ''):
+            boxed = lambda s=None, box=box: box
+            assert cpp_stop('T1 G1', ok) == ''   # as OK'd
+            assert cpp_stop('T1 G2', ok) == ''   # a new guide: the models keep the OK'd one (fleet.current_guide)
+            assert bool(cpp_stop('T2 G1', ok)) == (not box)   # new tools/: match.py runs only in the sandbox, or here
+            assert cpp_stop('T1 G1 odd-0123456789abcdef', ok)   # matches.csv flags not OK'd: always
+            assert cpp_stop('T1 G1 never', ok) and cpp_stop('T2 G2 never', {'tree': 'T1 G1 never'}) == ('' if box else cpp_stop('T2 G1', ok))
+            assert cpp_stop('T1 G1 odd-0123456789abcdef', {'tree': 'T0 G0 odd-0123456789abcdef'}) == ('' if box else cpp_stop('T2 G1', ok))
+            assert cpp_stop('T1 G1', {}) and cpp_stop('', ok)   # nothing OK'd here yet; a clone with no tools/
+        tools_tree = lambda d, rev='origin/main': {WT: 'T2 G2', RN: 'R2'}[d]
+        tools_seen = lambda: {'cpp': ok, 'rust': {'tree': 'R1'}}
+        tool_hold = lambda w, d, t, was, rev='origin/main': t != was.get('tree')
+        boxed = lambda s=None: 'img'
+        assert tools_stopped() == ['rust']   # the C++ change goes on in the sandbox; nextbatch runs here, as main has it only
+        boxed = lambda s=None: ''
+        assert tools_stopped() == ['cpp', 'rust']
+        tools_tree = lambda d, rev='origin/main': {WT: 'T1 G2', RN: 'R1'}[d]
+        assert tools_stopped() == []   # a guide change stops nothing, even with no sandbox
+    finally:
+        boxed, tools_tree, tools_seen, tool_hold = kb, kt, ks, kh
+
+
 def selftest_lock():
     """lock-ai-settings.cmd as Windows runs it. Not as an admin: it changes nothing. As one (the admin check and icacls
     stood in for, in a stand-in ProgramData): for Codex's and OpenCode's folders (pdir), each one there renamed aside with
@@ -2522,6 +2584,7 @@ def selftest():
         unsigned, policy = ku, kpo
     selftest_r13()
     selftest_r14()
+    selftest_stop()
     global tools_held, smoke, flags_held   # the review's case: Check setup's test compile never runs held tools
     kh, ks, kf = tools_held, smoke, flags_held
     smoke, flags_held = (lambda s: (_ for _ in ()).throw(AssertionError('ran held tools'))), (lambda wt: '')

@@ -525,18 +525,19 @@ def compiled(ag, b):
     return {a: sum(n for t, n, _ in v if t > max((t for t, _, d in v if d), default=0)) for a, v in used.items()}
 
 
-HELD = [0, []]   # (when, config.tools_held()): read at most once a minute, as every worker asks before each row
+HELD = [0, []]   # (when, config.tools_stopped()): read at most once a minute, as every worker asks before each row
 HELD_LOCK = threading.Lock()
 HOLD = {'cpp': "the C++ repo's", 'rust': "the Rust repo's"}
 
 
 def on_hold(now=False):
-    """The repos whose tools/ changed since this PC OK'd it: the fleet claims and compiles nothing until its settings page
-    OKs them (config.tools_held). now: read again, not from the last minute's answer."""
+    """The repos whose change since this PC OK'd it stops the fleet until its settings page OKs it (config.tools_stopped):
+    the C++ repo's, no claims and no compiles; the Rust repo's, no claims. A change that doesn't stop it (a new guide, or
+    with a sandbox a new tools/) still waits for that OK on the page. now: read again, not from the last minute's answer."""
     if now or time.time() - HELD[0] > 60:
         with HELD_LOCK:   # one thread reads it (~1.4 s): 400 workers at once took ~10 min before any row started
             if now or time.time() - HELD[0] > 60:
-                HELD[:] = [time.time(), config.tools_held()]
+                HELD[:] = [time.time(), config.tools_stopped()]
     return HELD[1]
 
 
@@ -582,14 +583,22 @@ def fetch_main():
 
 def current_guide():
     """HOW-TO-MATCH.md at the newest main fetched (every claim and every PR fetches it), so a trick merged while the fleet
-    runs reaches the next batch without a restart, a PR or a full check. Read from git, never the file, which is at the
-    commit the last full check left and which a checkout may be rewriting."""
+    runs reaches the next batch without a restart, a PR or a full check, once this PC's settings page has OK'd it. Until
+    then the models are told the copy OK'd last, and the fleet goes on (config.cpp_stop): a new guide never reaches them
+    unseen. Read from git, never the file, which is at the commit the last full check left and which a checkout may be
+    rewriting."""
     head = git('rev-parse', 'origin/main').strip()
-    text = GUIDE.get(head)
+    ok = (config.tools_seen().get('cpp') or {}).get('tree', '').split()[1:2]   # the guide's git id as OK'd here
+    key = (head, *ok)
+    text = GUIDE.get(key)
     if text is None:
-        text = git('show', head + ':HOW-TO-MATCH.md')
+        new = git('rev-parse', head + ':HOW-TO-MATCH.md').strip()
+        if not ok or ok[0] == new:
+            text = git('cat-file', 'blob', new)
+        else:   # (OK'd when main had no guide: none, until this one is OK'd)
+            text = git('cat-file', 'blob', ok[0]) if re.fullmatch('[0-9a-f]{40}', ok[0]) else ''
         GUIDE.clear()
-        GUIDE[head] = text
+        GUIDE[key] = text
     return text
 
 
@@ -948,6 +957,7 @@ def check_counts(out):
 
 
 HELD_SHAS = set()   # mains whose full check waits for an OK of their tools/ (logged once each)
+TAKEN_SHAS = set()   # mains checked with a tools/ not OK'd yet, as a sandbox allows (logged once each)
 
 
 def full_secs(csv_path):
@@ -986,11 +996,16 @@ def full_check(sha):
         shared_checks()
         if sha in CHECKED:
             return
-        if config.tools_tree(WT, sha) != (config.tools_seen().get('cpp') or {}).get('tree'):   # its tools/ isn't OK'd here
+        t, was = config.tools_tree(WT, sha), config.tools_seen().get('cpp') or {}
+        if why := config.cpp_stop(t, was):   # its tools/ (no sandbox) or matches.csv flags aren't OK'd here
             if sha not in HELD_SHAS:
                 HELD_SHAS.add(sha)
-                log("full check of main %s not run: the C++ repo's tools/, guide or matches.csv flags changed since you OK'd them; OK them on the settings page" % sha[:8])
+                log('full check of main %s not run: %s; OK it on the settings page' % (sha[:8], why))
             return
+        if t.split()[:1] != was.get('tree', '').split()[:1] and sha not in TAKEN_SHAS:
+            TAKEN_SHAS.add(sha)
+            log("full check of main %s: its tools/ isn't OK'd on this PC yet, but here match.py runs only in the sandbox: "
+                "compiles use it from this check on" % sha[:8])
         # shortcut: the harness compiles in this worktree too; a compile during the checkout may fail once and cost one run
         if not fresh_checkout(sha):
             log('full check of main %s: the worktree would not match it (a file stayed open); trying at the next PR' % sha[:8])
@@ -1876,7 +1891,8 @@ def claim_rows(ag):
         if h := on_hold(now=True):   # the team changed tools/ since you OK'd it: nothing of theirs runs until you OK it
             ag.wait_until = time.time() + 60
             return doing(ag, "waiting: %s tools/ changed since you OK'd it. OK it on this PC's settings page; until then the fleet "
-                             "claims and compiles nothing" % ' and '.join(HOLD[w] for w in h))
+                             "claims %s" % (' and '.join(HOLD[w] for w in h),
+                                            'and compiles nothing' if 'cpp' in h else 'nothing (the rows it has go on compiling)'))
         with config.rust_stage() as (root, env, revs):   # the OK'd commit's tools/, never the clone's checkout
             row_pin = config.pin_rows(revs)
             wish = T + '/%s-first.txt' % ag.name   # rows the user wants in the next claim, first; one claim, then it is removed
@@ -2316,21 +2332,22 @@ def main():
         assert k['env']['PATH'] == config.safe_path() and 'OpenSSH' not in k['env']['PATH']   # and git and gh only where you OK'd them
         return types.SimpleNamespace(stdout='nothing to claim', stderr='')
     subprocess.run = nextbatch
-    kh, said = config.tools_held, []
+    kh, said = config.tools_stopped, []
     stage,pin=config.rust_stage,config.pin_rows
     config.rust_stage=lambda:contextlib.nullcontext((RN,config.tool_env(),None))
     config.pin_rows=lambda revs:None
     try:
-        config.tools_held = lambda: []
+        config.tools_stopped = lambda: []
         claim_rows(types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0, keys=['muse'], jobs=1))
-        config.tools_held, doing = lambda: ['rust'], lambda ag, text: said.append(text)   # nextbatch changed on main: not run
+        config.tools_stopped, doing = lambda: ['rust'], lambda ag, text: said.append(text)   # nextbatch changed on main: not run
         ag = types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0, keys=['muse'], jobs=1)
         claim_rows(ag)
         assert len(seen) == 1 and ag.wait_until > time.time() and "the Rust repo's tools/ changed" in said[-1], said
+        assert 'the rows it has go on compiling' in said[-1], said   # (a Rust change stops claims only)
     finally:
         T, RN, sh, doing, subprocess.run = keep
         config.rust_stage,config.pin_rows=stage,pin
-        config.tools_held = kh; HELD[0] = 0
+        config.tools_stopped = kh; HELD[0] = 0
     assert seen == [(True, True, CLAIM_SECS)], seen   # held through the whole nextbatch run, in this process and the other
     assert [w[1] for w in where] == [config.HERE] and where[0][0].endswith('/tools/.nextbatch-fleet.py') and os.path.isabs(where[0][0]), where
     assert not RN_LOCK.locked() and CLAIM_STALE > 2400 > CLAIM_SECS
@@ -2590,6 +2607,24 @@ def selftest():
         finally:
             config.tools_tree, config.tools_seen, g['git'] = kt
         assert not ran and 'f' * 40 in HELD_SHAS and 'f' * 40 not in CHECKED
+        # with a sandbox match.py runs only in its container: a tools/ change not OK'd yet is checked out and checked, as
+        # is a new guide (on any PC: --all doesn't read it); matches.csv flags not OK'd still hold the check
+        kb, kf, outs = config.boxed, fresh_checkout, []
+        config.tools_seen, config.boxed = lambda: {'cpp': {'tree': 'old g1'}}, lambda s=None: 'img'
+        g['fresh_checkout'] = lambda sha: outs.append(sha) or False   # (False: it stops there, as when a file stayed open)
+        try:
+            for sha, tree in (('1' * 40, 'new g1'), ('2' * 40, 'old g2'), ('3' * 40, 'old g1 odd-0123456789abcdef')):
+                config.tools_tree = lambda d, rev='origin/main', tree=tree: tree
+                full_check(sha)
+            config.boxed = lambda s=None: ''   # no sandbox: a tools/ change waits for the OK, a guide change doesn't
+            for sha, tree in (('4' * 40, 'new g1'), ('5' * 40, 'old g2')):
+                config.tools_tree = lambda d, rev='origin/main', tree=tree: tree
+                full_check(sha)
+        finally:
+            config.tools_tree, config.tools_seen, config.boxed, g['fresh_checkout'] = kt[0], kt[1], kb, kf
+        assert outs == ['1' * 40, '2' * 40, '5' * 40], outs
+        assert TAKEN_SHAS == {'1' * 40} and {'3' * 40, '4' * 40} <= HELD_SHAS and not {'1' * 40, '2' * 40, '5' * 40} & HELD_SHAS
+        HELD_SHAS.difference_update({'3' * 40, '4' * 40}); TAKEN_SHAS.clear()
         HELD[:] = [time.time() + 3600, []]
         for want in (60, 300):
             try:
@@ -2859,8 +2894,8 @@ def selftest():
         del index[-4:]
     # each row reads the guide at the newest main fetched (each claim fetches), wherever the worktree is, so a trick
     # merged while the fleet runs reaches the next row without a restart; a file half-written by a checkout is never read
-    keep_wt, d = WT, tempfile.mkdtemp()
-    globals()['WT'] = d
+    keep_wt, d, ks = WT, tempfile.mkdtemp(), config.tools_seen
+    globals()['WT'], config.tools_seen = d, lambda: {}   # (nothing OK'd: main's guide, as on a PC before this change)
     try:
         git('init', '-q')
         for t in ('one', 'two'):
@@ -2872,8 +2907,13 @@ def selftest():
             assert current_guide() == t
         git('checkout', '-q', '-f', '--detach', 'HEAD~1')   # a worktree still at an older commit changes nothing
         assert current_guide() == 'two'
+        # a guide not OK'd on this PC yet never reaches the models: they're told the one OK'd last, until it is
+        one, two = git('rev-parse', 'HEAD:HOW-TO-MATCH.md').strip(), git('rev-parse', 'origin/main:HOW-TO-MATCH.md').strip()
+        for ok, want in ((one, 'one'), (two, 'two'), ('-', ''), (one, 'one')):
+            config.tools_seen = lambda ok=ok: {'cpp': {'tree': 'T %s' % ok}}
+            assert current_guide() == want, (ok, want)
     finally:
-        globals()['WT'] = keep_wt
+        globals()['WT'], config.tools_seen = keep_wt, ks
     # build checks several rows at once (each compile is its own process) and hands them back in the rows' order
     live, peak, lk, steps = [0], [0], threading.Lock(), []
     def slow_for(r):

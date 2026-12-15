@@ -268,7 +268,8 @@ def setup():
             'repos': {k: s.get(k) for k in ('cpp_repo', 'rust_repo', 'portal_port', 'max_prs')},
             'jobs': v.get('jobs') or {}, 'running': v.get('running') or [], 'draining': os.path.exists(config.STATE + '/fleet.stop'),
             'pub': public(), 'browse': os.name == 'nt',   # the board gets how many matches.csv rows, not the rows
-            'tools': {w: dict({k: x[k] for k in x if k not in ('odd', 'never')}, odd_n=len(x['odd']), never_n=len(x['never']))
+            'tools': {w: dict({k: x[k] for k in x if k not in ('odd', 'never', 'stops', 'boxed', 'guide')}, odd_n=len(x['odd']),
+                              never_n=len(x['never']))   # (whether this PC compiles in a sandbox stays here)
                       for w, x in tools_change(s).items()},
             # the map's asks waiting for an OK here; a path only as "waiting", never the path
             'wait': {k: '' if k.startswith('path_') else x.get('base_url') or x.get('value') or x.get('connect') or x.get('label')
@@ -307,7 +308,12 @@ def tools_change(s):
                   # matches.csv rows with other flags, all of them as they are (the OK is for exactly these), unless OK'd
                   # already; and rows no OK can pass
                   'odd': rows['odd'] if oid and oid[0] not in was.get('tree', '').split() else [], 'never': rows['never'],
-                  'flags_only': bool(was) and t.split()[:2] == was.get('tree', '').split()[:2]}   # tools/ and guide as OK'd
+                  'flags_only': bool(was) and t.split()[:2] == was.get('tree', '').split()[:2],   # tools/ and guide as OK'd
+                  # whether it stops the fleet until it's OK'd (config.tools_stopped); and with a sandbox, whether a new
+                  # tools/ is already in use (from the next full check), so the page says what goes on meanwhile
+                  'stops': w == 'rust' or bool(config.cpp_stop(t, was, s)),
+                  'boxed': w == 'cpp' and bool(config.boxed(s)) and t.split()[:1] != was.get('tree', '').split()[:1],
+                  'guide': w == 'cpp' and t.split()[1:2] != was.get('tree', '').split()[1:2]}
     return out
 
 
@@ -959,6 +965,17 @@ def selftest_tools():
         t = tools_change({'cpp_repo': 'a/b'})
         assert [c[2] for c in t['cpp']['commits']] == ['y.py added', 'match.py: runs more'] and t['cpp']['repo'] == 'a/b' and t['cpp']['since'] > 0, t
         assert not t['cpp']['flags_only'] and not t['rust']['flags_only']
+        kb = config.boxed
+        try:   # what stops the fleet meanwhile (config.tools_stopped), for the page to say
+            config.boxed = lambda s=None: ''   # no sandbox: the new match.py would run on this PC
+            assert t['cpp']['stops'] and t['rust']['stops'] and not t['cpp']['boxed'] and not t['cpp']['guide']
+            t2 = tools_change({})
+            assert t2['cpp']['stops'] and not t2['cpp']['boxed']
+            config.boxed = lambda s=None: 'img'   # with one it runs only in the container: the fleet goes on with it
+            t2 = tools_change({})
+            assert not t2['cpp']['stops'] and t2['cpp']['boxed'] and not t2['cpp']['guide'] and t2['rust']['stops'] and not t2['rust']['boxed']
+        finally:
+            config.boxed = kb
         config.tools_record()   # Start fleet again (the map can press it): OKs nothing
         assert config.tools_held() == ['cpp', 'rust']
         try:
@@ -971,6 +988,7 @@ def selftest_tools():
         assert config.tools_held() == [] and tools_change({}) == {}
         commit(d, 'HOW-TO-MATCH.md', 'match like this', 'guide: new rule')   # the guide the AI is told: held the same way
         assert config.tools_held() == ['cpp'] and [c[2] for c in tools_change({})['cpp']['commits']] == ['guide: new rule']
+        assert tools_change({})['cpp']['guide'] and not tools_change({})['cpp']['stops'] and config.tools_stopped() == []   # the OK'd guide goes on
         config.tools_record({'cpp': tools_change({})['cpp']['tree']})
         commit(d, 'HOW-TO-MATCH.md', 'match like that', 'guide: changed')
         assert config.tools_held() == ['cpp']
@@ -1189,8 +1207,10 @@ def selftest_wait():
         globals()['portal'] = lambda path, body=None: v if path == '/api/settings' and body is None else (body and saved.append(body)) or v
         assert setup()['wait']['path_image'] == '' and 'D:' not in json.dumps(setup())
         tc, globals()['tools_change'] = tools_change, lambda s: {'cpp': {'commits': [['abc1234', '2026-12-13', 'match.py: x']],
-                                                                         'odd': [['82000000', '/Od']] * 3, 'never': [['', '', 'x']]}}
+                                                                         'odd': [['82000000', '/Od']] * 3, 'never': [['', '', 'x']],
+                                                                         'stops': False, 'boxed': True, 'guide': False}}
         assert setup()['tools']['cpp'] == {'commits': [['abc1234', '2026-12-13', 'match.py: x']], 'odd_n': 3, 'never_n': 1}   # counts only
+        # (and never whether this PC compiles in a sandbox)
         globals()['tools_change'] = tc
         globals()['portal'] = lambda path, body=None: (body and saved.append(body)) or {'settings': dict(cfg, agents=ags), 'presets': P}
         opened['o'] = {'f': 'xdk', 'p': '', 't': time.time()}   # emptying a path needs no OK
