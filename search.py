@@ -320,7 +320,9 @@ def work_row(args, guide, matched, row):
     if best[1]:
         s.add(best[1], best[2], best[3], 'your best source from before', best[4], counts=False)
     start, probes, told = best[0], len(files), set()
-    h.log_event(args, 'start', addr, n, best=best, out=best[4])
+    carry = {} if ticket else getattr(args, 'carry', None) or {}   # (fleet.history: what it had before the fleet restarted)
+    h.log_event(args, 'start', addr, n, best=best, out=best[4],
+                **({'carried': [getattr(args, 'used', 0), carry.get('replies', 0)]} if carry else {}))   # (the portal's counts go on from there)
     limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
     # a big `runs` buys more fresh starts, not longer stuck ones, and more of them before the row counts as done
     stale = max(STALE, limit // 15)
@@ -331,6 +333,8 @@ def work_row(args, guide, matched, row):
         limit, most, used = ticket.builds, ticket.turns, 0
         stale, stall = 6 if ticket.model == 'muse' else 2, max(5, min(limit, 30) // 3)
     replies = quiet = blank = 0
+    if carry:   # a restart goes on where the row was: its replies, its streak without a better score (s.runs - s.rose), its time
+        replies, s.rose, t0 = carry.get('replies', 0), -carry.get('flat', 0), t0 - carry.get('secs', 0)
     hardest = -4   # the last reply that was asked for at the highest effort
     exact, talk, skipped = h.score(best[4])[2], None, ''
     if not exact:
