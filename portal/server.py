@@ -21,7 +21,7 @@ import workers  # noqa: E402
 HOME = os.path.expanduser('~').replace('\\', '/')
 TOOLS = config.STATE   # every worker's harness logs and the fleet's state files
 REPOS = {'cpp': config.load()['cpp_repo'], 'rust': config.load()['rust_repo']}
-FEED = 'https://api.github.com/repos/PVCPC/lsc4-lb-5280d8db0d/contents/feed.json?ref=live'
+FEED = 'https://api.github.com/repos/PVCPC-ORG/lsc4-lb-5280d8db0d/contents/feed.json?ref=live'
 # One Codex home per ChatGPT account. The desktop app and the CLI share ~/.codex; a second account signs in with
 CODEX_HOMES = {'Codex': HOME + '/.codex'}
 CLAUDE_HOMES = {'Claude': (HOME + '/.claude', HOME + '/.claude.json')}
