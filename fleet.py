@@ -23,7 +23,7 @@ branch starts from a main commit whose --all run passed in the worktree (checked
 compiled again from its committed source. State: state/fleet-state-<agent>.json. Create state/fleet.stop to finish
 every batch and claim no more.
 """
-import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
+import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, hashlib, io, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
 import config, harness, helper, provider
 import overnight as night
@@ -275,8 +275,11 @@ def shared_checks():
 
 
 def save():
+    # one string, then one write: json.dump to a file encodes in Python, 1 s a save on 12-15's 55 MB state (0.33 s this way),
+    # all under LOCK, so a batch's last 180 rows took 8 min to finish and the Agents page's heartbeat stalled
+    text = json.dumps(dict({a.name: a.batches for a in AGENTS}, _checked=CHECKED, _activity=ACTIVITY), indent=1)
     with open(STATE + '.tmp', 'w', encoding='utf-8') as f:
-        json.dump(dict({a.name: a.batches for a in AGENTS}, _checked=CHECKED, _activity=ACTIVITY), f, indent=1)
+        f.write(text)
     for _ in range(50):
         try:
             return os.replace(STATE + '.tmp', STATE)
@@ -528,16 +531,44 @@ def compiled(ag, b):
 HELD = [0, []]   # (when, config.tools_held()): read at most once a minute, as every worker asks before each row
 HELD_LOCK = threading.Lock()
 HOLD = {'cpp': "the C++ repo's", 'rust': "the Rust repo's"}
+AUTO_OK = True   # you (12-14): "automated without me": the team's tools/ changes on main are OK'd by the fleet itself
+REFUSED = ['']   # auto_ok's last refusal, logged once (HELD_LOCK: one OK at a time across the workers)
 
 
 def on_hold(now=False):
-    """The repos whose tools/ changed since this PC OK'd it: the fleet claims and compiles nothing until its settings page
-    OKs them (config.tools_held). now: read again, not from the last minute's answer."""
+    """The repos whose tools/ changed since this PC OK'd it: the fleet claims and compiles nothing until they are OK'd
+    (config.tools_held). With AUTO_OK the fleet OKs them itself first (auto_ok). now: read again, not from the last
+    minute's answer."""
     if now or time.time() - HELD[0] > 60:
         with HELD_LOCK:   # one thread reads it (~1.4 s): 400 workers at once took ~10 min before any row started
             if now or time.time() - HELD[0] > 60:
-                HELD[:] = [time.time(), config.tools_held()]
+                h = config.tools_held()
+                HELD[:] = [time.time(), auto_ok(h) if h and AUTO_OK else h]
     return HELD[1]
+
+
+def auto_ok(held):
+    """OKs the held repos' tools/ on main as this PC's settings page does (config.tools_record) and logs the commits it
+    OK'd. Returns what still holds: what the record refuses (matches.csv rows no OK can pass, a tools/ that moved again
+    or could not be read) waits as before."""
+    seen, repos = config.tools_seen(), {'cpp': config.WT, 'rust': config.RN}
+    try:
+        config.tools_record({w: config.tools_tree(repos[w]) for w in held})
+    except (OSError, ValueError, RuntimeError) as e:
+        if str(e) != REFUSED[0]:
+            log("tools/ not OK'd by the fleet: %s" % e)
+        REFUSED[0] = str(e)
+        return held
+    REFUSED[0] = ''
+    for w in held:
+        was = (seen.get(w) or {}).get('commit')
+        try:
+            new = config._git_bytes(repos[w], 'log', '-5', '--format=%h %an: %s', was + '..origin/main', '--',
+                                    *config.STEER).decode('utf-8', 'replace').splitlines() if was else []
+        except RuntimeError:
+            new = []
+        log("OK'd %s tools/ on main by itself (AUTO_OK): %s" % (HOLD[w], '; '.join(new) or 'its first or flags-only change'))
+    return config.tools_held()
 
 
 def hand_back(ag):
@@ -1743,8 +1774,9 @@ def refill_capacity(ag):
         pending=[b for b in ag.batches if not b['settled']]
         if not pending:
             return ag.count
-        for b in pending:   # each published, its PR naming its last rows (12-14: one at a time left 400 slots idle behind 13 rows)
-            if not b['final'] or not b.get('pr') or b['queue'] or not b['running'] or late(b):
+        for b in pending:   # each published, its PR naming its last rows (12-14: one at a time left 400 slots idle behind 13 rows;
+                            # 12-15: none running too, or the next claim waits on settle's near-miss push, up to 10 min)
+            if not b['final'] or not b.get('pr') or b['queue'] or late(b):
                 return 0
             if any(not r['exact'] and a not in b['released'] for a,r in b['results'].items()):
                 return 0
@@ -2212,10 +2244,14 @@ def tick(ag):
     for x in ag.batches:   # a row that matches after its batch's PR opened goes in that PR now: held, it blocks the next claim
         if x['final'] and not x['settled'] and x['pr'] and late(x):
             push_late(ag, x)
+    claim_next(ag)   # before settle: its near-miss push waits up to 10 min on the full check of main, every slot idle (12-15)
     for x in ag.batches:
         if x['final'] and not x['settled'] and set(x['running']) <= set(x['released']) and not x['queue']:
             settle(ag, x)   # a row still running that was already handed back is not ours: its batch need not wait for it
     unblock(ag)
+
+
+def claim_next(ag):
     if routed(ag):
         p=night.policy()
         if getattr(ag,'last_tiers',None)!=p['tiers']:
@@ -2325,7 +2361,7 @@ def main():
         assert k['env']['PATH'] == config.safe_path() and 'OpenSSH' not in k['env']['PATH']   # and git and gh only where you OK'd them
         return types.SimpleNamespace(stdout='nothing to claim', stderr='')
     subprocess.run = nextbatch
-    kh, said = config.tools_held, []
+    kh, kr, kt, said = config.tools_held, config.tools_record, config.tools_tree, []
     stage,pin=config.rust_stage,config.pin_rows
     config.rust_stage=lambda:contextlib.nullcontext((RN,config.tool_env(),None))
     config.pin_rows=lambda revs:None
@@ -2333,13 +2369,14 @@ def main():
         config.tools_held = lambda: []
         claim_rows(types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0, keys=['muse'], jobs=1))
         config.tools_held, doing = lambda: ['rust'], lambda ag, text: said.append(text)   # nextbatch changed on main: not run
+        config.tools_tree, config.tools_record = lambda d, rev='origin/main': 't', lambda trees: (_ for _ in ()).throw(ValueError('changed again'))   # ...unless OK'd (AUTO_OK)
         ag = types.SimpleNamespace(count=5, name='muse', model='m', wait_until=0, keys=['muse'], jobs=1)
         claim_rows(ag)
         assert len(seen) == 1 and ag.wait_until > time.time() and "the Rust repo's tools/ changed" in said[-1], said
     finally:
         T, RN, sh, doing, subprocess.run = keep
         config.rust_stage,config.pin_rows=stage,pin
-        config.tools_held = kh; HELD[0] = 0
+        config.tools_held, config.tools_record, config.tools_tree = kh, kr, kt; HELD[0] = 0
     assert seen == [(True, True, CLAIM_SECS)], seen   # held through the whole nextbatch run, in this process and the other
     assert [w[1] for w in where] == [config.HERE] and where[0][0].endswith('/tools/.nextbatch-fleet.py') and os.path.isabs(where[0][0]), where
     assert not RN_LOCK.locked() and CLAIM_STALE > 2400 > CLAIM_SECS
@@ -2470,6 +2507,7 @@ def selftest_r7():
 
 def selftest():
     config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
+    config.TOOLS_SEEN = __import__('tempfile').mkdtemp() + '/tools_seen.json'   # nor its OKs: AUTO_OK records there (12-14: a test reached auto_ok)
     config.RUN = __import__('tempfile').mkdtemp().replace('\\', '/') + '/run'   # nor its copies: pin() removes every other copy there (12-14: this took the live XDK copy)
     kx = config.exe   # the review's case: git and gh run only by their checked full path; a changed one isn't run
     config.exe = lambda n: (_ for _ in ()).throw(RuntimeError('%s changed' % n))
@@ -2923,7 +2961,37 @@ def selftest():
     selftest_r7()
     selftest_r8()
     selftest_release_saves()
+    selftest_auto_ok()
     print('selftest ok')
+
+
+def selftest_auto_ok():
+    """You (12-14): the team's changed tools/ on main is OK'd by the fleet itself, as the settings page would, and
+    logged; an OK the record refuses (rows no OK can pass, a tools/ that moved again) keeps the hold."""
+    keep = config.tools_held, config.tools_record, config.tools_tree, config.tools_seen, config._git_bytes, HELD[:]
+    rec, held, out = [], [['rust']], io.StringIO()
+    try:
+        config.tools_held = lambda: held[0]
+        config.tools_tree = lambda d, rev='origin/main': 'tree-of-' + d
+        config.tools_seen = lambda: {'rust': {'commit': 'a' * 40}}
+        config._git_bytes = lambda d, *a, data=None: b'a01ba0b PVCPC Idle claims (#5921)\n'
+
+        def ok(trees):
+            rec.append(trees)
+            held[0] = []
+        config.tools_record = ok
+        with contextlib.redirect_stdout(out):
+            assert on_hold(now=True) == [] and rec == [{'rust': 'tree-of-' + RN}], rec
+        assert "OK'd the Rust repo's tools/" in out.getvalue() and '#5921' in out.getvalue(), out.getvalue()
+
+        def refuse(trees):
+            raise ValueError("the C++ repo's matches.csv has rows no OK can pass: the team has to fix them first")
+        config.tools_record, held[0] = refuse, ['cpp']
+        with contextlib.redirect_stdout(out):
+            assert on_hold(now=True) == ['cpp']
+        assert 'no OK can pass' in out.getvalue(), out.getvalue()
+    finally:
+        config.tools_held, config.tools_record, config.tools_tree, config.tools_seen, config._git_bytes, HELD[:] = keep
 
 
 def selftest_release_saves():

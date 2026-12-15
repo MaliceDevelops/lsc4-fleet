@@ -3,7 +3,7 @@ address -> one of: yours (a fleet batch runs it, a first-list queues it, or you 
 live claim), pr (named in an open pull request), network (JOIN.md: not handed out yet), not_out (sdk_supplied.csv or
 the README's not-here-yet list), handout (in another manager's hand-out table), open (free for you to claim, tried or
 not). Read-only: gh reads, posts nothing. The portal's By size table runs it."""
-import datetime, glob, json, os, sys
+import datetime, glob, json, os, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import config  # noqa: E402
@@ -21,6 +21,19 @@ def classify(rows, matched, mine, taken, me, text, network, nothing, others):
     return out
 
 
+def retrying(run, waits=(5, 15)):
+    """nextbatch's run, a failed command tried again after each wait: GitHub sometimes cuts gh's read of every open issue
+    short ("unexpected end of JSON input", 12-15). Safe only because holders.py reads and posts nothing."""
+    def again(*a, **k):
+        for w in waits:
+            try:
+                return run(*a, **k)
+            except SystemExit:
+                time.sleep(w)
+        return run(*a, **k)
+    return again
+
+
 def main():
     os.chdir(HERE)   # (not the clone, as the fleet runs it: nextbatch finds its files from __file__, and runs git and gh by name)
     if len(sys.argv)!=2:
@@ -28,6 +41,7 @@ def main():
     ns = {'__name__': 'nb', '__file__': sys.argv[1] + '/tools/nextbatch.py'}
     with open(ns['__file__'], encoding='utf-8') as src:
         exec(compile(src.read(), 'nb', 'exec'), ns)
+    ns['run'] = retrying(ns['run'])   # gh_json and the rest look run up here at call time
     CPP, me, rows_of = ns['CPP'], config.me(), lambda i: {m.group(1).upper() for m in ns['ANY_ROW'].finditer(i['body'] or '')}
     issues = ns['full_comments'](CPP, ns['gh_json']('issue', 'list', '-R', CPP, '--state', 'open', '--limit', '200',
                                                     '--json', 'number,title,body,comments,author'))
@@ -58,6 +72,22 @@ def selftest():
     v = classify(rows, {'A'}, {'H'}, taken, 'malicedevelops', 'D PR', {'network'}, {'F'}, {'G', 'H'})
     assert v == {'B': 'yours', 'C': 'claimed', 'D': 'pr', 'E': 'network', 'F': 'not_out', 'G': 'handout', 'H': 'yours',
                  'I': 'claimed'}, v
+    calls = []
+    def flaky(*a, **k):   # nextbatch's run: sys.exit on a failed command
+        calls.append(a)
+        if len(calls) < 3:
+            sys.exit('gh issue list -R failed: unexpected end of JSON input')
+        return '[]'
+    assert retrying(flaky, (0, 0))('gh', 'issue', 'list') == '[]' and len(calls) == 3
+    def down(*a, **k):
+        calls.append(a)
+        sys.exit('gh: 401')
+    calls.clear()
+    try:   # fails every time: the third failure is the answer
+        retrying(down, (0, 0))('gh')
+        raise AssertionError('no error')
+    except SystemExit:
+        assert len(calls) == 3
     print('selftest ok')
 
 
