@@ -957,7 +957,7 @@ def fleet_running():
 def save_settings(new):
     """Paths and agents from the page; each agent keeps the key names stored for it (keys change only through /api/key)."""
     s, old = config.load(), {a['name']: a for a in config.load()['agents']}
-    for k in ('cpp_repo', 'rust_repo', 'xdk', 'image'):
+    for k in ('cpp_repo', 'rust_repo', 'xdk', 'image', 'files'):
         if k in new:
             s[k] = str(new[k]).strip().strip('"').replace('\\', '/')
     for k in ('portal_port', 'max_prs'):
@@ -1230,6 +1230,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 kind, agent = body.get('kind'), body.get('agent', '')
                 fn = {'check': lambda say: config.check(lambda r: say(check_line(r))),
                       'setup': config.setup_repos,
+                      'find': config.find_files,
                       'test': lambda say: test_agent(agent, say),
                       'dryrun': lambda say: dry_run(agent, say)}.get(kind)
                 if not fn:

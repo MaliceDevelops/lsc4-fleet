@@ -7,7 +7,7 @@ state/ holds the fleet's own clones (state/cpp, state/rust), each worker's harne
 
   python -I config.py --selftest
 """
-import ast, contextlib, csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+import ast, contextlib, csv, hashlib, hmac, io, json, os, re, secrets, shutil, struct, subprocess, sys, tempfile, time
 
 # Windows runs a program named without a folder (git, gh, ...) from the working folder first, before PATH, unless this is
 # set; nextbatch.py and match.py are run with a clone as theirs, so a git.exe the team merged there would run. Their
@@ -43,6 +43,7 @@ LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker aft
 
 DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
+            'files': '',   # the one downloads folder Find files looks in for the XDK and the game image (find_files)
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'agents': [], 'report_to_map': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
@@ -1725,6 +1726,135 @@ def is_image(p):
     return False
 
 
+# ---- one downloads folder (Settings, Find files): the XDK and image.bin found in it, or image.bin made from the disc and
+# the TU8 update found there, as the Rust repo's JOIN.md section 3 says (stfs.py, then cargo run ... xeximage) ----------
+
+STFS = (b'LIVE', b'PIRS', b'CON ')   # an Xbox 360 package's first bytes, such as the TU8 title update's
+
+
+def scan_files(top, limit=200000):
+    """{'xdk', 'image', 'xex', 'xexp', 'iso', 'tu': [packages]}: the first of each in top, six folders deep at most."""
+    top, got, n = top.replace('\\', '/').rstrip('/'), {'tu': []}, 0
+    for d, dirs, files in os.walk(top):
+        d = d.replace('\\', '/')
+        dirs[:] = [] if d[len(top):].count('/') >= 6 else sorted(x for x in dirs if x not in ('.git', '$RECYCLE.BIN', 'System Volume Information'))
+        if 'xdk' not in got and os.path.isfile(d + '/bin/win32/cl.exe') and os.path.isdir(d + '/include/xbox'):
+            got['xdk'] = d
+        for f in sorted(files):
+            n += 1
+            if n > limit:   # ponytail: a folder this big is the wrong one; say so if anyone hits it
+                return got
+            p, low, ext = d + '/' + f, f.lower(), os.path.splitext(f)[1][1:]
+            if low.endswith('.bin') and is_image(p):
+                got.setdefault('image', p)
+            elif low in ('default.xex', 'default.xexp'):
+                got.setdefault(low.split('.')[1], p)
+            elif low.endswith('.iso'):
+                got.setdefault('iso', p)
+            elif not ext or ext.isdigit():   # a package's name, such as TU_1A581VI_000000K000000.0000000000205
+                try:
+                    with open(p, 'rb') as h:
+                        if h.read(4) in STFS:
+                            got['tu'].append(p)
+                except OSError:
+                    pass
+    return got
+
+
+def iso_file(iso, name, out):
+    """One file from the top folder of an Xbox 360 disc image (.iso), written to out: its XDVDFS file system, found at
+    the start of the game's partition."""
+    with open(iso, 'rb') as f:
+        for base in (0, 0x2080000, 0xFD90000, 0x18300000):   # an extracted XISO, XGD3, XGD2, XGD1
+            f.seek(base + 0x10000)
+            h = f.read(28)
+            if h[:20] == b'MICROSOFT*XBOX*MEDIA':
+                break
+        else:
+            raise ValueError('%s is not an Xbox 360 disc image' % iso)
+        sector, size = struct.unpack('<II', h[20:28])
+        f.seek(base + sector * 2048)
+        d, todo, seen = f.read(size), [0], set()
+        while todo:   # the folder is a binary tree: each entry gives its left and right neighbours' offsets in 4-byte units
+            o = todo.pop()
+            if o in seen or o + 14 > len(d) or d[o:o + 2] == b'\xff\xff':
+                continue
+            seen.add(o)
+            left, right, at, n, _, ln = struct.unpack('<HHIIBB', d[o:o + 14])
+            if d[o + 14:o + 14 + ln].decode('latin1').lower() == name:
+                f.seek(base + at * 2048)
+                with open(out, 'wb') as w:
+                    w.write(f.read(n))
+                return out
+            todo += [x * 4 for x in (left, right) if x]
+    raise ValueError('%s has no %s' % (iso, name))
+
+
+def make_image(got, out, say=print):
+    """image.bin from the disc (default.xex, or the .iso it's in) and the TU8 update (default.xexp, or its package), with
+    the Rust repo's own tools, at the commit state/rust is on: its stfs.py, then its xex reader through cargo."""
+    if 'rust' in tools_held():
+        raise ValueError("the Rust repo's tools/ changed since you OK'd them: OK them at the top of this page, then press Find files again")
+    cargo = find('cargo')
+    if not cargo:
+        raise ValueError('making image.bin needs Rust once: install it from https://rustup.rs, then press Find files again')
+    work = STATE + '/image'
+    os.makedirs(work + '/tu', exist_ok=True)
+    xex, xexp = got.get('xex'), got.get('xexp')
+    if not xex:
+        say('taking default.xex out of %s' % got['iso'])
+        xex = iso_file(got['iso'], 'default.xex', work + '/default.xex')
+    for tu in [] if xexp else got['tu']:
+        say('unpacking %s' % tu)
+        subprocess.run([PY, '-I', RN + '/tools/xbox360-re/stfs.py', tu, work + '/tu'], capture_output=True, timeout=600, creationflags=NOWIN)
+        if os.path.isfile(work + '/tu/default.xexp'):
+            xexp = work + '/tu/default.xexp'
+            break
+    if not xexp:
+        raise ValueError('no TU8 update here: none of the packages holds default.xexp (the Rust repo README, "Help out", step 2, links it)')
+    B, sha = STATE + '/imagebuild', git('rev-parse', 'HEAD', cwd=RN).strip()
+    if not os.path.exists(B + '/.git'):
+        say("getting the Rust repo's xex reader (rust/crates and the few files its build reads, once)")
+        git('clone', '-q', '--depth', '1', '--filter=blob:none', '--no-checkout', 'https://github.com/%s' % load()['rust_repo'], B)
+    git('sparse-checkout', 'set', 'rust/crates', 'rust/vendor', 'rust/docs/function-index', 'tools/xbox360-re/hwvectors', cwd=B)   # (include_str!)
+    git('fetch', '-q', '--depth', '1', 'origin', sha, cwd=B)
+    git('checkout', '-q', '--detach', sha, cwd=B)
+    say('building image.bin with cargo (the first build downloads its Rust parts: a few minutes)')
+    r = subprocess.run([cargo, 'run', '-q', '--release', '-p', 'gta4-data', '--example', 'xeximage', '--', xex, xexp, out], cwd=B + '/rust',
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=3600, creationflags=NOWIN)
+    if not is_image(out):
+        raise RuntimeError('cargo did not make image.bin: %s' % (r.stderr or r.stdout).strip()[-400:])
+    return out
+
+
+def find_files(say=print):
+    """Settings' Find files: sets the XDK folder and the game image from the downloads folder (making image.bin there
+    when it's missing), and sets up the repos when they aren't yet."""
+    s = load()
+    top = (s.get('files') or '').strip().strip('"').replace('\\', '/').rstrip('/')
+    if not top or not os.path.isdir(top):
+        raise ValueError('set Downloads folder first: the folder that holds your XDK, your GTA IV disc and the TU8 update')
+    say('looking through %s' % top)
+    got = scan_files(top)
+    say(('XDK: %s' % got['xdk']) if 'xdk' in got else 'no XDK here: unzip your XDK into this folder (the folder with bin\\win32\\cl.exe in it)')
+    if 'xdk' in got:
+        s['xdk'] = got['xdk']
+        save(s)
+    if not all(os.path.exists(d + '/.git') for d in (WT, RN)):
+        setup_repos(say)   # (it also readies the XDK's compiler once)
+    img, disc = got.get('image'), got.get('xex') or got.get('iso')
+    if not img and disc and (got.get('xexp') or got['tu']):
+        out = top + '/image.bin'
+        img = make_image(got, out if not os.path.exists(out) else top + '/image-tu8.bin', say)
+    if img:
+        s = load()
+        s['image'] = img
+        save(s)
+    say(('game image: %s' % img) if img else 'no GTA IV disc here: put your disc image (.iso, or its default.xex) in this folder' if not disc
+        else 'no TU8 update here: download it into this folder (the Rust repo README, "Help out", step 2)')
+    return bool(got.get('xdk') and img)
+
+
 def check(on=None):
     """The setup checklist the settings page shows: [(item, ok, detail)]. on(row), if given, gets each row as it's decided,
     and (item, None, '') as each slow one starts, so the page can show what it's checking."""
@@ -1757,10 +1887,10 @@ def check(on=None):
     else:
         cl = xdk(s) + '/bin/win32/cl.exe'
         ok = os.path.exists(cl) and '14.00.6251' in open(cl, 'rb').read().decode('utf-16le', 'ignore')
-        add('XDK compiler (cl 14.00.6251)', ok, cl, 'set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')
+        add('XDK compiler (cl 14.00.6251)', ok, cl, 'set Downloads folder and press Find files, or set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')
     img = s['image']
     ok = bool(img) and is_image(img)
-    add('Game image (TU8 image.bin)', ok, img, 'set the image.bin you built (Rust repo JOIN.md, "Build the TU8 image")')
+    add('Game image (TU8 image.bin)', ok, img, 'set Downloads folder and press Find files, or set the image.bin you built (Rust repo JOIN.md, "Build the TU8 image")')
     now('Test compile')
     if tc := test_compile(s, out[3][1] and out[4][1] and out[5][1]):
         add('Test compile', *tc)
@@ -1865,6 +1995,44 @@ def selftest_find():
             assert os.path.normcase(find('git')) == os.path.normcase(d + want + '/git.exe'), (first, find('git'))
     finally:
         g['FIND_PATH'] = keep
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def selftest_files():
+    """Find files finds the XDK, image.bin, the disc and the update in one folder; iso_file reads a disc's top folder."""
+    d = tempfile.mkdtemp().replace('\\', '/')
+    try:
+        for p in ('/dl/xdk6274/x/XDK/bin/win32/cl.exe', '/dl/game/default.xex', '/dl/TU_1A581VI_000000K000000.0000000000205', '/dl/notes.txt'):
+            os.makedirs(os.path.dirname(d + p), exist_ok=True)
+            open(d + p, 'wb').write(b'LIVE' if 'TU_' in p else b'x')
+        os.makedirs(d + '/dl/xdk6274/x/XDK/include/xbox')
+        with open(d + '/dl/lsc4.bin', 'wb') as f:
+            f.write(b'MZ')
+            f.truncate(IMAGE_SIZE)
+        got = scan_files(d + '/dl')
+        assert got == {'xdk': d + '/dl/xdk6274/x/XDK', 'image': d + '/dl/lsc4.bin', 'xex': d + '/dl/game/default.xex',
+                       'tu': [d + '/dl/TU_1A581VI_000000K000000.0000000000205']}, got
+        img = bytearray(0x10000 + 2048 * 40)   # an extracted XISO: the header at 0x10000, the top folder at sector 33, files after
+        img[0x10000:0x1001C] = b'MICROSOFT*XBOX*MEDIA' + struct.pack('<II', 33, 2048)
+        ents = [(b'a.txt', 36, b'one'), (b'default.xex', 37, b'XEX2 body'), (b'z.bin', 38, b'two')]
+        o, offs = 0, []
+        for name, _, _ in ents:
+            offs.append(o)
+            o += (14 + len(name) + 3) & ~3
+        folder = bytearray(b'\xff' * 2048)
+        for k, (name, at, body) in enumerate(ents):   # a.txt at the top, default.xex its right, z.bin that one's right
+            right = offs[k + 1] // 4 if k + 1 < len(ents) else 0
+            folder[offs[k]:offs[k] + 14 + len(name)] = struct.pack('<HHIIBB', 0, right, at, len(body), 0, len(name)) + name
+            img[at * 2048:at * 2048 + len(body)] = body
+        img[33 * 2048:34 * 2048] = folder
+        open(d + '/disc.iso', 'wb').write(img)
+        assert open(iso_file(d + '/disc.iso', 'default.xex', d + '/out.xex'), 'rb').read() == b'XEX2 body'
+        try:
+            iso_file(d + '/disc.iso', 'nope.xex', d + '/x')
+            assert False
+        except ValueError as e:
+            assert 'has no nope.xex' in str(e)
+    finally:
         shutil.rmtree(d, ignore_errors=True)
 
 
@@ -2514,6 +2682,7 @@ def selftest():
     kpo, policy = policy, lambda n: '' if n == 'opencode' else kpo(n)   # (and OpenCode's settings folder came later: round 14)
     try:
         selftest_find()
+        selftest_files()
         selftest_moved()
         selftest_r10()
         selftest_r11()

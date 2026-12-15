@@ -6,6 +6,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const CONNECT = { direct: 'API key, direct', litellm: 'API key or cloud login, through LiteLLM', 'claude-cli': 'Claude subscription (claude CLI)', 'codex-cli': 'ChatGPT subscription (codex CLI)', 'opencode-cli': 'OpenCode free models (OpenCode app)', 'agy-cli': 'Google AI subscription (Antigravity CLI)' };
 let V = null;   // the last /api/settings answer
 let dirty = false;
+let finding = false;   // Find files was running at the last poll
 
 // the portal's wallpaper, the same one it shows (app.js keeps the choice in localStorage); resolves once it has loaded
 const wallReady = fetch('walls/walls.json').then(r => r.ok ? r.json() : []).then(w => new Promise(done => {
@@ -107,7 +108,7 @@ function addTile(o) {
 
 function readForm() {
   const s = { ...V.settings };
-  for (const k of ['xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs']) s[k] = $('#' + k).value;
+  for (const k of ['files', 'xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs']) s[k] = $('#' + k).value;
   s.report_to_map = $('#report_to_map').checked;
   s.agents = [...document.querySelectorAll('.agent-form')].map(el => {
     const a = { ...V.settings.agents[+el.dataset.i] };
@@ -122,7 +123,7 @@ function draw(o) {
   V = o;
   const s = o.settings;
   $('#me').innerHTML = o.me ? `<span class="dot on"></span> ${esc(o.me)}${o.push == null ? '' : ` <span class="small muted">· pushing to ${o.push ? `your fork <span class="mono">${esc(o.push)}</span>` : 'the C++ repo'}</span>`}` : '<span class="bad">not signed in: run <span class="mono">gh auth login</span></span>';
-  for (const k of ['xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs']) $('#' + k).value = s[k] ?? '';
+  for (const k of ['files', 'xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs']) $('#' + k).value = s[k] ?? '';
   $('#report_to_map').checked = !!s.report_to_map;
   $('#agents').innerHTML = s.agents.map(agentForm).join('') + addTile(o);
   drawLive(o);
@@ -305,6 +306,11 @@ function drawLive(o) {
     $('#check-sum').className = 'tag ' + (j.running ? 'OPEN' : bad ? 'CLOSED' : 'MERGED');
     $('#check-sum').textContent = j.running ? 'checking' : bad ? `${bad} to fix` : k === 'check' ? `all ${good} pass` : 'repos ready';
   }
+  const fj = o.jobs.find;   // Find files: its lines, and the boxes it filled in once it's done
+  if (fj) $('#find-log').innerHTML = fj.log.map(l => `<div class="${/^error|^no /.test(l) ? 'bad' : /^XDK:|^game image:/.test(l) ? 'ok' : ''}">${esc(l)}</div>`).join('') +
+    (fj.running ? '<div class="doing">working…</div>' : '');
+  if (fj && finding && !fj.running && !dirty) draw(o);
+  finding = !!fj?.running;
   for (const el of document.querySelectorAll('[data-log]')) {
     const a = el.dataset.log, last = ['test', 'dryrun'].map(k => k + ':' + a).filter(k => o.jobs[k]).sort((x, y) => o.jobs[y].started - o.jobs[x].started)[0];
     const lj = last && o.jobs[last];
@@ -349,6 +355,7 @@ async function poll() {
 $('#b-save').onclick = () => save().catch(() => {});
 $('#b-check').onclick = () => job('check').catch(() => {});
 $('#b-setup').onclick = () => job('setup').catch(() => {});
+$('#b-find').onclick = () => job('find').catch(() => {});
 document.querySelector('main').addEventListener('input', e => { if (!e.target.classList.contains('newkey')) setDirty(true); });
 $('#agents').onclick = async e => {
   const t = e.target.closest('button');

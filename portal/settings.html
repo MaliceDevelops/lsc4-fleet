@@ -53,6 +53,10 @@
     <div class="sec-h"><h2>You and your files</h2></div>
     <div class="fields">
       <div class="f"><span>GitHub account</span><div class="value" id="me"></div><small>Every claim, commit and PR is made as you, from <span class="mono">gh auth login</span>.</small></div>
+      <div class="f wide"><span>Downloads folder</span><div class="keyrow"><input id="files" placeholder="D:\lsc4-files" spellcheck="false" aria-label="Downloads folder">
+        <button id="b-find" class="primary">Find files</button></div><small>One folder with your XDK, your GTA IV disc (the .iso, or its <span class="mono">default.xex</span>)
+        and the TU8 update package. Find files fills in the two boxes next to this, makes <span class="mono">image.bin</span> there if it's missing,
+        and sets up the repos.</small><pre id="find-log" class="joblog"></pre></div>
       <label class="f"><span>XDK folder</span><input id="xdk" placeholder="C:\xdk6274\XDK" spellcheck="false"><small>Your own copy, with <span class="mono">bin\win32\cl.exe</span> and <span class="mono">include\xbox</span> in it.</small></label>
       <label class="f"><span>Game image</span><input id="image" placeholder="C:\lsc4\image.bin" spellcheck="false"><small>The TU8 <span class="mono">image.bin</span> you built from your own disc (Rust repo, JOIN.md).</small></label>
       <label class="f"><span>Show my board on the LSC4 map</span><div class="value"><input id="report_to_map" type="checkbox" class="switch"></div><small>Sends this portal's board to the map every 30 s while the portal runs. Only you see it there, signed in with GitHub. Keys and paths stay here.</small></label>
