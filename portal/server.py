@@ -1153,7 +1153,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json({'error': NOPASS}, 403)
         if path == '/api/agents':
             import overnight
-            return self.send_json(overnight.snapshot())
+            return self.send_json(dict(overnight.snapshot(), repo=REPOS['cpp']))   # repo: the page's PR links
         if path.startswith('/api/agents/source/'):
             import overnight
             addr=path.split('/')[-1]

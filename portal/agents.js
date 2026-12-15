@@ -8,6 +8,7 @@ if (/^#[\w-]{20,}$/.test(location.hash)) {
   localStorage.setItem('portal-pass',location.hash.slice(1));
   history.replaceState(null,'',location.pathname);
 }
+const prUrl=n=>'https://github.com/'+esc(data.repo)+'/pull/'+Number(n);   // the C++ repo of settings.json
 let data, tab='Remaining', frozen=false, busy=false, rows=[],selected='';
 const headers = {'X-Portal-Token':localStorage.getItem('portal-pass')||'','X-Portal':'1','Content-Type':'application/json'};
 async function api(payload,url) {
@@ -214,7 +215,7 @@ function renderProgress(){
     const outcomes=[['Remaining','Remaining'],['Exact','Exact matches'],['Released','Returned'],['Miss','Misses'],['Excluded','Excluded']];
     const state=phase.settled?'Settled':!left.length?'Finishing publication':phase.final?'Finishing last functions':'In progress';
     return '<section class="batchCard"><div class="batchTitle"><h2>Batch '+Number(n)+'</h2>'+
-      '<span>'+state+'</span>'+(pr?'<a class="link" target="_blank" rel="noopener" href="https://github.com/SuperSloppers/large-steal-car-4-cpp/pull/'+pr+'">PR #'+pr+' ↗</a>':'')+'</div>'+
+      '<span>'+state+'</span>'+(pr?'<a class="link" target="_blank" rel="noopener" href="'+prUrl(pr)+'">PR #'+pr+' ↗</a>':'')+'</div>'+
       '<div class="scales"><div class="total"><b>'+fmt(done)+'</b> of '+fmt(group.length)+' functions processed<strong>'+esc(pct(done,group.length))+'</strong></div>'+
       '<progress value="'+done+'" max="'+group.length+'" aria-label="Functions processed in batch '+Number(n)+'"></progress></div>'+
       '<div class="outcomes">'+outcomes.map(([key,label])=>{
@@ -278,7 +279,7 @@ function details(){
   const attempts=data.attempts.filter(([b,a])=>b===r.batch&&a===r.addr);
   $('detail').innerHTML='<div class="eyebrow">BATCH '+r.batch+' · '+esc(r.status)+'</div><h3>'+esc(r.addr)+'</h3><p>'+esc(r.why)+'</p>'+
     '<p>Work time '+clockCell(r)+' · '+fmt(r.turns)+' turns · '+fmt(r.runs)+' builds</p><p>Best '+esc(r.score||'pending')+(r.pushed?' · Pushed':'')+'</p><p>'+esc(r.path.map(cap).join(' → '))+'</p>'+
-    (r.pr?'<a class="link" target="_blank" rel="noopener" href="https://github.com/SuperSloppers/large-steal-car-4-cpp/pull/'+Number(r.pr)+'">View PR #'+Number(r.pr)+' ↗</a>':'')+
+    (r.pr?'<a class="link" target="_blank" rel="noopener" href="'+prUrl(r.pr)+'">View PR #'+Number(r.pr)+' ↗</a>':'')+
     attempts.map(([, ,m,t,n,x])=>'<h4>'+esc(cap(m))+' · '+t+' replies · '+n+' builds</h4><pre>'+esc((x.ledger||[]).join('\n')||'Awaiting feedback')+'</pre>'+
       (x.diff?.length?'<p>Candidate | Target</p><pre>'+esc(x.diff.join('\n'))+'</pre>':'')).join('')+
     (!attempts.length&&r.diff.length?'<pre>'+esc(r.diff.join('\n'))+'</pre>':'')+
