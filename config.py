@@ -29,7 +29,7 @@ PY = sys.executable.replace('\\', '/')
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker after it
 
-DEFAULTS = {'cpp_repo': 'SuperSloppers/large-steal-car-4-cpp', 'rust_repo': 'SuperSloppers/large-steal-car-4',
+DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'agents': [], 'report_to_map': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox

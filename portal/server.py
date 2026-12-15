@@ -1233,7 +1233,7 @@ def selftest():
     assert v['team']['cpp'][:3] == [20, 20.0, 30.0] and v['me']['rust_bytes'] == 7 and v['me']['cpp_rank'] == 2
     assert v['gates']['7'][1] == 'new' and len(v['mine']) == 1
     assert parse_feed({}, 'x') is None and parse_feed({'charts': {'days': [['d', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]}}, 'x')
-    assert pr_issues('105, 68: match rows', '') == [68, 105] and pr_issues('x', 'Closes #2780\nfixes SuperSloppers/a#9') == [9, 2780]
+    assert pr_issues('105, 68: match rows', '') == [68, 105] and pr_issues('x', 'Closes #2780\nfixes LSC4Team/a#9') == [9, 2780]
     assert pr_issues('no issue here', None) == []
     seen = {}
     assert pr_changes(seen, 'cpp', [{'number': 1, 'state': 'MERGED'}, {'number': 2, 'state': 'OPEN'}]) == []
