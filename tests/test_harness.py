@@ -1,4 +1,4 @@
-"""Offline regression tests. Run python -I test_harness.py. No real worker configuration or API."""
+"""Offline regression tests. Run python -I tests/test_harness.py. No real worker configuration or API."""
 import io
 import sys
 import tempfile
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the repo root
 import config   # the real one: the harness's checks (paths, keys, flags) are config's; config.scratch() keeps this PC's own state out
 import harness as h
 import harness_feedback as hf

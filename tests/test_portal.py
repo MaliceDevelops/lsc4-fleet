@@ -1,6 +1,6 @@
-"""The portal's Agents page data and its page routes.   python -I test_portal.py"""
+"""The portal's Agents page data and its page routes.   python -I tests/test_portal.py"""
 import http.client, http.server, json, os, sys, tempfile, threading, unittest
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'portal'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'portal'))
 import server
 
 

@@ -1,7 +1,7 @@
-"""Shared near misses (fleet.share, harness.near_shared) in a real git repo of its own.   python -I test_near.py"""
+"""Shared near misses (fleet.share, harness.near_shared) in a real git repo of its own.   python -I tests/test_near.py"""
 import os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 import fleet, harness
 
 

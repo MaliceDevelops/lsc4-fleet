@@ -1,7 +1,7 @@
-"""Batch branches go to your own fork when you can't push to the C++ repo (fleet.fork, open_pr); no network.   python -I test_fork.py"""
+"""Batch branches go to your own fork when you can't push to the C++ repo (fleet.fork, open_pr); no network.   python -I tests/test_fork.py"""
 import contextlib, os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 import fleet
 
 BRANCH = 'work-100-rolling-batch-3-tester-muse'

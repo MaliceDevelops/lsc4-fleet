@@ -1,7 +1,7 @@
 """Offline admission, scheduling and restart tests. No model calls or GitHub writes."""
 import sys, os, subprocess, types, unittest, time, tempfile, json
 from unittest.mock import patch
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 import config
 import overnight as o
 import fleet as f

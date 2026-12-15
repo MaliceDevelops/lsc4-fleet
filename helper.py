@@ -9,7 +9,7 @@ batch's end) sees a row still at work. Its miss waits beside it in the batch's `
 at most the conversation that ran. Whatever goes wrong here, the row ends as the miss it already was: no helper, or all of
 them resting; waiting longer than WAIT; a batch that has nothing else left to wait for.
 
-fleet.py starts one run() per helper worker, and is F here (it runs as __main__).   Tests: python -I test_helper.py"""
+fleet.py starts one run() per helper worker, and is F here (it runs as __main__).   Tests: python -I tests/test_helper.py"""
 import concurrent.futures as cf, json, os, re, sys, time, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config

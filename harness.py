@@ -5,7 +5,7 @@ parallel (--jobs), and each conversation stays a few short turns, so it costs a 
 
   python -I harness.py --rows <tsv> --worker <worker from settings> --wt <worktree> [--issue 105] [--rounds 8] [--jobs 3] [--commit] [--seed] [--passes N] [--max-tokens N]
   python -I harness.py --selftest
-  python -I test_harness.py   (offline, stub worker configuration)
+  python -I tests/test_harness.py   (offline, stub worker configuration)
 
 A poor second pass (<75% aligned) starts with the listing and prior edits, then gets the best source back.
 To compare with always showing it, pass --seed-ab or place an empty seed-ab.enabled file in state/ for the fleet.

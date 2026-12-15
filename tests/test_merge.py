@@ -1,7 +1,7 @@
-"""A PR that conflicts with main (fleet.merge_main, fleet.unblock) in a real git repo of its own.   python -I test_merge.py"""
+"""A PR that conflicts with main (fleet.merge_main, fleet.unblock) in a real git repo of its own.   python -I tests/test_merge.py"""
 import json, os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 import fleet, harness
 
 HEAD = {'matches.csv': 'address,symbol,flags\n', 'README.md': '# Matches\n\n| Address | What | Flags |\n|---|---|---|\n'}

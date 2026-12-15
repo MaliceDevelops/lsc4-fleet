@@ -1,16 +1,23 @@
-"""Offline tests of search.py. Run python -I test_search.py. No settings, model, compiler or Docker."""
+"""Offline tests of search.py. Run python -I tests/test_search.py. No settings, model, compiler or Docker."""
 import contextlib, http.server, json, sys, threading, tempfile, types, unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the repo root
 import config   # the real one: the checks of a source are the harness's, and read it; config.scratch() keeps this PC's own state out
 real_workers = config.workers
-config.workers = lambda s=None: {}
-config.keys = lambda: {'mikus_1': 'a-saved-key'}
-import harness as h
-import provider
-import search
+STUBS = dict(workers=lambda s=None: {}, keys=lambda: {'mikus_1': 'a-saved-key'})   # no settings or keys of this PC
+with patch.multiple(config, **STUBS):   # harness reads config.workers() as it is imported
+    import harness as h
+    import provider
+    import search
+
+
+def setUpModule():
+    """The same stubs while this file's tests run, and only then: they used to stay on for every later test file."""
+    p = patch.multiple(config, **STUBS)
+    p.start()
+    unittest.addModuleCleanup(p.stop)
 
 
 def listing(mine, game, verdict='NOT EXACT'):

@@ -14,7 +14,7 @@ containers) and the model's replies are what takes the time:
 harness.work() calls work_row() here for such an agent. It takes the same row and returns the same result, writes the
 same files and events, and an EXACT is still match.py's verdict alone.
 
-Tests: python -I test_search.py"""
+Tests: python -I tests/test_search.py"""
 import collections, itertools, json, os, re, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness as h

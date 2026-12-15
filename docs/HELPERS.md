@@ -46,4 +46,4 @@ functions are with the helper (a new claim needs a PR that names them).
 A better source the helper found without matching is kept, and the function's next try on this PC starts from it.
 After a restart the line is still there, and only a conversation that was running starts again.
 
-Tests: `python -I test_helper.py`.
+Tests: `python -I tests/test_helper.py`.

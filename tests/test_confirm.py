@@ -1,8 +1,8 @@
-"""Offline test of the Agents page's "Confirm subscription-only use" button: python -I test_confirm.py.
+"""Offline test of the Agents page's "Confirm subscription-only use" button: python -I tests/test_confirm.py.
 overnight.confirm_account is mocked: nothing reads this PC's Claude sign-in or writes the fleet's database."""
 import http.server, json, os, sys, threading, unittest, urllib.error, urllib.request
 from unittest.mock import patch
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the repo root (this file is in tests/)
 sys.path[:0] = [HERE, os.path.join(HERE, 'portal')]
 import config
 import server
