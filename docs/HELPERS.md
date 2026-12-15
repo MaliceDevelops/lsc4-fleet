@@ -18,6 +18,7 @@ the program on the settings page. The page says so when that's missing.
 | Setting | In `settings.json` | Empty |
 |---|---|---|
 | Close misses only: at most | `close` | every miss gets one more conversation, one at a time (the older kind of helper) |
+| ... or at least matched (%) | `close_pct` | 95 (0: only `close` counts) |
 | Functions per conversation | `group` | 5 |
 | Replies per conversation | `turns` | 10 |
 | Quota to keep, 5 hours (%) | `keep` | 20 |
@@ -25,8 +26,9 @@ the program on the settings page. The page says so when that's missing.
 
 ## What it does
 
-- A miss goes in line if it's at most `close` instructions short, had all its tries (an early stop doesn't count) and has a
-  source to go on from. The closest go first. Up to 40 wait at once.
+- A miss goes in line if it's at most `close` instructions short or at least `close_pct` % matched (so a big function close
+  to done, such as 566/584, gets a helper too), had all its tries (an early stop doesn't count) and has a source to go on
+  from. The fewest instructions short go first. Up to 40 wait at once.
 - A conversation starts with a full group, or 15 minutes after the first miss came. Each reply holds every open function,
   and each file sent is compiled and reported back. It ends after `turns` replies, or four in a row with nothing closer.
 - A match goes in the main agent's PR, with the helper's own Agent line on its commit. The PR says how many it got.

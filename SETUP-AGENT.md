@@ -195,7 +195,8 @@ Send-Portal /api/settings @{ agents = @($v.settings.agents) + @($new) } | Out-Nu
   conversation on this one's model, from the best source so far, one row at a time. A match goes in the other agent's
   PR with this agent's own Agent line on its commit. When its calls fail (a daily limit ran out) it rests an hour and
   misses go out as usual. Use it for a big model with a small allowance, so it isn't spent on rows the main one can do.
-- `close`: optional, with `helps`: it takes only misses at most this many instructions short (5 is a good start), a few per
+- `close`: optional, with `helps`: it takes only misses at most this many instructions short (5 is a good start), or at least
+  `close_pct` % matched (empty: 95; 0: off), a few per
   conversation, and keeps part of the subscription's quota. The other settings: docs/HELPERS.md.
 
 **Add the key.** Either way, you never see it:

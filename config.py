@@ -293,7 +293,7 @@ def workers(s=None):
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
                      share_near=a.get('share_near') is True, near_pct=int(a.get('near_pct') or 0),   # fleet.share; near_pct 0: fleet.NEAR (80)
                      overnight=a.get('overnight') is True,   # fleet.routed: a muse agent's overnight mode (overnight.py, the Agents page)
-                     close=int(a.get('close') or 0), group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),   # helper.py
+                     close=int(a.get('close') or 0), close_pct=int(a.get('close_pct', 95)), group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),   # helper.py (PCT)
                      keep=int(a.get('keep', 20)), keep_week=int(a.get('keep_week', 10)),
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
                      # (asked with the key, so only while the calls go to the preset's own address)

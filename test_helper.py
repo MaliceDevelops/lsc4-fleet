@@ -193,6 +193,13 @@ class Line(unittest.TestCase):
         b.update(line={}, running={}, released=['A'])   # handed back while it ran
         t.assertFalse(helper.wait_for(t.ag, b, miss('A')))
         b['released'] = []
+        for score, pct, want in (('566/584', None, True), ('555/584', None, True), ('554/584', None, False), ('566/584', 0, False),
+                                 ('566/584', 97, False), ('566/584', 96, True), ('4/9', 0, True), ('3/9', 0, False)):   # 95% or more matched, however far
+            b.update(line={}, running={})
+            harness.BACKENDS['big'].pop('close_pct', None) if pct is None else harness.BACKENDS['big'].update(close_pct=pct)
+            t.assertEqual(helper.wait_for(t.ag, b, miss('A', score)), want, (score, pct))
+        harness.BACKENDS['big'].pop('close_pct')
+        b.update(line={}, running={})
         harness.BACKENDS['big']['close'] = 0   # no close-miss helper: as if this file weren't there
         t.assertFalse(helper.wait_for(t.ag, b, miss('A')) or 'A' in b['running'])
         t.assertEqual(helper.helpers('muse'), [])
@@ -208,6 +215,20 @@ class Line(unittest.TestCase):
         t.now += helper.GATHER + 1
         t.assertEqual([a for a, *_ in helper.pick(t.ag, 'big')], ['A'])
         t.assertEqual(helper.pick(t.ag, 'big'), [])
+
+    def test_big_close(t):
+        """A big function 95% matched waits, and is picked, though it's more than `close` short; it ends when that's off."""
+        b = t.ag.batches[0]
+        b['running']['Z'] = 'muse'
+        for a, score in (('A', '566/584'), ('B', '8/9')):
+            t.assertTrue(helper.wait_for(t.ag, b, miss(a, score)))
+        t.assertEqual([a for a, *_ in helper.pick(t.ag, 'big', take=False)], ['B', 'A'])   # the fewest instructions short first
+        harness.BACKENDS['big']['close_pct'] = 0
+        t.assertEqual([a for a, *_ in helper.pick(t.ag, 'big', take=False)], [])   # (a group of 2 may still fill)
+        t.now += helper.GATHER + 1
+        t.assertEqual([a for a, *_ in helper.pick(t.ag, 'big', take=False)], ['B'])
+        t.assertEqual(helper.sweep(t.ag), 1)
+        t.assertEqual((set(b['line']), b['results']['A']['score']), ({'B'}, '566/584'))   # no helper is for it now: it ends as its miss
 
     def test_waits_no_longer(t):
         b = t.ag.batches[0]
