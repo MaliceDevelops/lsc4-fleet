@@ -1471,8 +1471,9 @@ def finalize(ag, b):
 
 
 def late(b):
-    """A batch's matches that are in neither its PR nor handed back."""
-    return [r for r in b['results'].values() if r['exact'] and r['addr'] not in b['pushed'] and r['addr'] not in b['released']]
+    """A batch's matches that are in neither its PR nor handed back. Under LOCK: workers add to b['results'] meanwhile."""
+    with LOCK:   # (a Condition on an RLock: callers that hold it already may call this)
+        return [r for r in b['results'].values() if r['exact'] and r['addr'] not in b['pushed'] and r['addr'] not in b['released']]
 
 
 def push_late(ag, b):
@@ -1488,11 +1489,20 @@ def push_late(ag, b):
     if b.get('pushing') and state == 'OPEN':   # a run stopped mid-push: did that push land?
         adopt_remote(ag, b)
         new = late(b)
+    elif b.get('pushing') and state:   # merged or closed since: it takes no more, but what landed is in it
+        head = sh(['gh', 'pr', 'view', str(b['pr']), '-R', CPP, '--json', 'headRefOid', '-q', '.headRefOid']).strip()
+        with LOCK:
+            was = b.pop('pushing')
+            if head == was['tip']:   # (else the rows stay late: settle carries them on, as with no record)
+                b['tip'] = head
+                b['pushed'] += [a for a in was['rows'] if a not in b['pushed']]
+            save()
+        new = late(b)
     if new and state == 'OPEN':
-        for r in new:
-            r['issue'] = b['issue']
         doing(ag, 'batch %d: pushing %d late matches to #%d' % (b['num'], len(new), b['pr']))
         for attempt in range(3):
+            for r in new:   # (each try: a row that matched since the last one has none yet)
+                r['issue'] = b['issue']
             tip, kept = build(ag, b['tip'], new)
             with LOCK:   # what goes up, before it does: a stop between the push and the save below can't lose track of it
                 b['pushing'] = {'tip': tip, 'rows': [r['addr'] for r in kept]}
@@ -1501,7 +1511,7 @@ def push_late(ag, b):
                 git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))
                 break
             except RuntimeError as e:
-                if 'non-fast-forward' not in str(e) or attempt == 2 or not adopt_remote(ag, b):
+                if not any(x in str(e) for x in REJECTED) or attempt == 2 or not adopt_remote(ag, b):
                     with LOCK:
                         b.pop('pushing', None)
                         save()
@@ -1610,15 +1620,34 @@ def unblock_one(ag, b):
             log("%s batch %d: #%d: main is not merged in: %s" % (ag.name, b['num'], b['pr'], why))
 
 
-def adopt_remote(ag, b):
-    """The branch on GitHub as this batch's own, when it is b['tip'] or comes after it: a run stopped between its push and
-    its save (a Restart mid-push) left it ahead. Its matches.csv rows past b['tip'] count as pushed. True when it took it;
-    False for anything else (someone else's commits): the push's refusal then stands. Clears b['pushing'] either way."""
-    git(*CRED, 'fetch', '-q', remote(), 'refs/heads/%s' % b['branch'])   # (your fork, when it pushes there)
-    there = git('rev-parse', 'FETCH_HEAD').strip()
+REJECTED = ('non-fast-forward', 'fetch first')   # git push's words for a branch that moved on (the second: to commits this clone lacks)
+
+
+def ours(tip, there):
+    """Whether every commit after tip up to there is this fleet's: committed here (this clone's git identity) with an Agent
+    line, as build() and merge_main() make them. Not a maintainer's fixup, nor GitHub's "Update branch" (GitHub commits it)."""
     try:
-        git('merge-base', '--is-ancestor', b['tip'], there)
+        git('merge-base', '--is-ancestor', tip, there)
     except RuntimeError:
+        return False
+    me = re.search(r'<([^>]*)>', git('var', 'GIT_COMMITTER_IDENT'))
+    # (first parent: a merge of main, merge_main's, brings main's own commits, which aren't the branch's)
+    msgs = [c.strip() for c in git('log', '--first-parent', '--format=%ce%n%B%x00', '%s..%s' % (tip, there)).split('\0') if c.strip()]
+    return bool(me) and all(c.split('\n', 1)[0] == me[1] and '\nAgent: ' in c for c in msgs)
+
+
+def adopt_remote(ag, b):
+    """The branch on GitHub as this batch's own, when it is b['tip'] or comes after it with only this fleet's commits (ours):
+    a run stopped between its push and its save (a Restart mid-push) left it ahead. Its matches.csv rows past b['tip'] count
+    as pushed. True when it took it; False for anything else (someone else's commits): the push's refusal then stands, and
+    unblock's "someone works on it" leaves the PR alone. Clears b['pushing'] either way."""
+    ref = 'refs/fleet/%s-%d' % (ag.name, b['num'])   # its own ref: FETCH_HEAD is every fetch's in this clone (fetch_main, the other fleet)
+    try:
+        git(*CRED, 'fetch', '-q', remote(), '+refs/heads/%s:%s' % (b['branch'], ref))   # (your fork, when it pushes there)
+        there = git('rev-parse', ref).strip()
+    finally:
+        git('update-ref', '-d', ref, ok=(0, 1))
+    if there != b['tip'] and not ours(b['tip'], there):
         with LOCK:
             b.pop('pushing', None)
             save()

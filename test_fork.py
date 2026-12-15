@@ -65,24 +65,38 @@ class LatePush(unittest.TestCase):
         t.g = lambda *a: subprocess.run([fleet.config.exe('git'), '-C', t.wt, '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
                                         capture_output=True, text=True, check=True).stdout.strip()
         os.makedirs(t.wt); t.g('init', '-q'); t.g('init', '-q', '--bare', t.fork)
+        t.g('config', 'user.name', 't'); t.g('config', 'user.email', 't@t')   # (the fleet's own git calls: its identity)
         t.t0 = t.commit('HEAD', [])[0]
 
-    def commit(t, parent, rows):   # as build(): one commit with these rows in matches.csv
-        text = (t.g('show', parent + ':matches.csv') + '\n' if rows else 'address,symbol,flags\n') + ''.join('%s,Sub,/O2\n' % r['addr'] for r in rows)
+    def commit(t, parent, rows, wt=None, who='t@t'):   # as build(): one commit with these rows in matches.csv
+        wt = wt or t.wt
+        g = lambda *a: subprocess.run([fleet.config.exe('git'), '-C', wt, '-c', 'user.name=t', '-c', 'user.email=' + who, *a],
+                                      capture_output=True, text=True, check=True).stdout.strip()
+        text = (g('show', parent + ':matches.csv') + '\n' if rows else 'address,symbol,flags\n') + ''.join('%s,Sub,/O2\n' % r['addr'] for r in rows)
         if rows:
-            t.g('checkout', '-q', '--detach', parent)
-        with open(t.wt + '/matches.csv', 'w', newline='\n') as f:
+            g('checkout', '-q', '--detach', parent)
+        with open(wt + '/matches.csv', 'w', newline='\n') as f:
             f.write(text.replace('\n\n', '\n'))
-        t.g('add', '.'); t.g('commit', '-qm', 'rows')
-        return t.g('rev-parse', 'HEAD'), list(rows)
+        g('add', '.'); g('commit', '-qm', 'rows\n\nAgent: tester muse')
+        return g('rev-parse', 'HEAD'), list(rows)
 
-    def run_late(t, b):
+    def elsewhere(t, rows, who='t@t'):   # a commit pushed to the fork from another clone: this one hasn't fetched it
+        o = t.d + '/other'
+        t.g('push', '-q', t.fork, t.t0 + ':refs/heads/work')
+        subprocess.run([fleet.config.exe('git'), 'clone', '-q', '-b', 'work', t.fork, o], capture_output=True, check=True)
+        tip = t.commit(t.t0, rows, wt=o, who=who)[0]
+        subprocess.run([fleet.config.exe('git'), '-C', o, 'push', '-q', 'origin', tip + ':refs/heads/work'], capture_output=True, check=True)
+        return tip
+
+    def run_late(t, b, state='OPEN', head='', build=None, git=None):
         sh = fleet.sh
+        gh = lambda cmd: head if 'headRefOid' in cmd else state
         with patch.object(fleet, 'WT', t.wt), patch.object(fleet, 'remote', lambda: t.fork), patch.object(fleet, 'CRED', []), \
-                patch.object(fleet, 'sh', lambda cmd, **k: 'OPEN' if cmd[0] == 'gh' else sh(cmd, **k)), \
-                patch.object(fleet, 'build', lambda ag, parent, rows: t.commit(parent, rows)), patch.object(fleet, 'gh_body', lambda *a: ''), \
+                patch.object(fleet, 'sh', lambda cmd, **k: gh(cmd) if cmd[0] == 'gh' else sh(cmd, **k)), \
+                patch.object(fleet, 'build', build or (lambda ag, parent, rows: t.commit(parent, rows))), patch.object(fleet, 'gh_body', lambda *a: ''), \
                 patch.object(fleet, 'pr_body', lambda *a: ''), patch.object(fleet, 'doing', lambda *a: None), \
-                patch.object(fleet, 'save', lambda: None), patch.object(fleet, 'log', lambda *a: None):
+                patch.object(fleet, 'save', lambda: None), patch.object(fleet, 'log', lambda *a: None), \
+                patch.object(fleet, 'git', git or fleet.git):
             return fleet.push_late(types.SimpleNamespace(name='muse'), b)
 
     def batch(t, *exact, **more):
@@ -102,6 +116,69 @@ class LatePush(unittest.TestCase):
         t.assertEqual((sorted(b['pushed']), 'pushing' in b), (['82000010', '82000020'], False))
         t.assertEqual(t.g('--git-dir', t.fork, 'rev-parse', 'work'), b['tip'])
         t.assertEqual(t.g('show', b['tip'] + ':matches.csv').split(), ['address,symbol,flags', '82000010,Sub,/O2', '82000020,Sub,/O2'])
+
+    def test_fetch_first_is_retried(t):
+        """The fork has a commit of this fleet's this clone never fetched: git says "fetch first", not "non-fast-forward".
+        The retry takes it, and a row that matched between the tries (no 'issue' yet) goes up too."""
+        t1 = t.elsewhere([dict(addr='82000010')])
+        b = t.batch('82000010', '82000020')
+        def build(ag, parent, rows):
+            t.assertTrue(all(r.get('issue') == '100' for r in rows), rows)   # (build names the issue in each commit)
+            b['results'].setdefault('82000030', dict(addr='82000030', exact=True))   # a worker finished one meanwhile
+            return t.commit(parent, rows)
+        t.assertEqual(t.run_late(b, build=build), 'OPEN')
+        t.assertEqual((sorted(b['pushed']), 'pushing' in b), (['82000010', '82000020', '82000030'], False))
+        t.assertEqual(t.g('--git-dir', t.fork, 'rev-parse', 'work'), b['tip'])
+        t.assertEqual(t.g('rev-parse', b['tip'] + '~1'), t1)
+
+    def test_someone_elses_commit_stands(t):
+        """A maintainer's fixup, or GitHub's "Update branch", on the PR: the fleet doesn't push on top of it."""
+        theirs = t.elsewhere([dict(addr='82000010')], who='maintainer@x')
+        b = t.batch('82000020')
+        with t.assertRaises(RuntimeError):
+            t.run_late(b)
+        t.assertEqual((b['tip'], b['pushed'], 'pushing' in b), (t.t0, [], False))
+        t.assertEqual(t.g('--git-dir', t.fork, 'rev-parse', 'work'), theirs)
+
+    def test_stopped_mid_push_then_merged(t):
+        """The PR merged (or closed) after a run stopped mid-push: what landed counts as in it, and the record goes."""
+        t1 = t.commit(t.t0, [dict(addr='82000010')])[0]; t.g('push', '-q', t.fork, t1 + ':refs/heads/work')
+        b = t.batch('82000010', pushing={'tip': t1, 'rows': ['82000010']})
+        t.assertEqual(t.run_late(b, state='MERGED', head=t1), 'MERGED')
+        t.assertEqual((b['tip'], b['pushed'], 'pushing' in b), (t1, ['82000010'], False))
+        b = t.batch('82000010', pushing={'tip': t1, 'rows': ['82000010']})   # it didn't land: the row stays late
+        t.assertEqual(t.run_late(b, state='CLOSED', head=t.t0), 'CLOSED')
+        t.assertEqual((b['tip'], b['pushed'], 'pushing' in b), (t.t0, [], False))
+
+    def test_stopped_after_merging_main(t):
+        """A run stopped right after merge_main pushed: the branch is ahead by this fleet's merge commit, which brings main's
+        commits (other people's). It is taken; the next rows go on top."""
+        t.g('checkout', '-q', '--detach', t.t0)
+        with open(t.wt + '/other.txt', 'w') as f:
+            f.write('main\n')
+        t.g('add', '.'); t.g('-c', 'user.email=someone@x', 'commit', '-qm', 'main moved on')
+        main = t.g('rev-parse', 'HEAD')
+        t1 = t.commit(t.t0, [dict(addr='82000010')])[0]
+        merge = t.g('commit-tree', t.g('rev-parse', main + '^{tree}'), '-p', t1, '-p', main, '-m', "100: merge main\n\nAgent: tester muse")
+        t.g('push', '-q', t.fork, merge + ':refs/heads/work')
+        b = t.batch('82000010', '82000020')
+        b['tip'], b['pushed'] = t1, ['82000010']
+        t.run_late(b)
+        t.assertEqual((sorted(b['pushed']), t.g('rev-parse', b['tip'] + '~1')), (['82000010', '82000020'], merge))
+
+    def test_fetch_head_of_another_fetch(t):
+        """Another fetch in the clone (fetch_main, the other fleet) right after adopt_remote's own doesn't change what it reads."""
+        t.g('push', '-q', t.fork, t.t0 + ':refs/heads/other')
+        t1 = t.commit(t.t0, [dict(addr='82000010')])[0]; t.g('push', '-q', t.fork, t1 + ':refs/heads/work')
+        real = fleet.git
+        def git(*a, **k):
+            out = real(*a, **k)
+            if 'fetch' in a and any('refs/heads/work' in x for x in a):
+                real('fetch', '-q', t.fork, 'refs/heads/other')
+            return out
+        b = t.batch('82000010', pushing={'tip': t1, 'rows': ['82000010']})
+        t.run_late(b, git=git)
+        t.assertEqual((b['tip'], b['pushed']), (t1, ['82000010']))
 
 if __name__ == '__main__':
     unittest.main()
