@@ -2,9 +2,10 @@
 import json, os, shutil, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import harness
-from lsc4fleet import pinning
-from lsc4fleet import commits, common, pull_requests
+from lsc4fleet.matching import harness
+from lsc4fleet.core import pinning
+from lsc4fleet.core import common
+from lsc4fleet.batches import commits, pull_requests
 
 HEAD = {'matches.csv': 'address,symbol,flags\n', 'README.md': '# Matches\n\n| Address | What | Flags |\n|---|---|---|\n'}
 ROW = {'matches.csv': '%s,Sub_%s,/O2\n', 'README.md': '| %s | does %s | /O2 |\n'}

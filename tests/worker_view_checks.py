@@ -2,7 +2,8 @@
 run in a process of their own: tests/test_selftests.py starts this file.   python -I tests/worker_view_checks.py"""
 import collections, ctypes, glob, json, os, re, statistics, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import config, worker_view
+from lsc4fleet.core import config
+from lsc4fleet.portal import worker_view
 
 
 def selftest():

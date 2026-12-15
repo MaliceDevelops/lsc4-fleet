@@ -3,8 +3,12 @@ run in a process of their own: tests/test_selftests.py starts this file.   pytho
 import argparse, collections, contextlib, csv, glob, hashlib, hmac, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import acls, batch_views, board_payload, config, litellm_proxies, map_commands, map_keylock, map_pairing, page_state, pinning, pr_alerts, runner, server
-from lsc4fleet import sessions, settings_api, standing, tools_hold, usage_limits, worker_view
+from lsc4fleet.core import acls, config, pinning, runner
+from lsc4fleet.matching import litellm_proxies
+from lsc4fleet.portal import batch_views, page_state, pr_alerts, server
+from lsc4fleet.map import board_payload, map_commands, map_keylock, map_pairing
+from lsc4fleet.batches import tools_hold
+from lsc4fleet.portal import sessions, settings_api, standing, usage_limits, worker_view
 
 
 def selftest():
@@ -464,7 +468,8 @@ def selftest():
         subprocess.run = lambda *a, **k: gits.append(a + (k.get('cwd'),) + ((k['env']['PATH'],) if k.get('env') else ())) or types.SimpleNamespace(stdout='', stderr='', returncode=0)
         try:
             assert settings_api.dry_run('muse', said.append) is False and gits == [('fetch', '-q', 'origin', 'main')] and "OK them at the top" in said[-1], said
-            from lsc4fleet import common   # the review's race: Dry run's fetch and checkout wait while a fleet claim holds the Rust clone
+            # the review's race: Dry run's fetch and checkout wait while a fleet claim holds the Rust clone
+            from lsc4fleet.core import common
             said[:], gits[:] = [], []
             with common.flock('fleet-rn', 60):
                 th = threading.Thread(target=settings_api.dry_run, args=('muse', said.append))

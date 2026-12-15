@@ -2,12 +2,15 @@
 own, so they run in a process of their own: tests/test_selftests.py starts this file.   python -I tests/fleet_checks.py"""
 import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob, hashlib, io, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import compile_compare, config, harness, helper, provider, row_commit
-from lsc4fleet import pinning, runner, tools_hold
-from lsc4fleet import overnight
-from lsc4fleet import fleet as F
-from lsc4fleet import (checks, claiming, commits, common, holds, lifecycle, pr_text, pull_requests, releases,
-                       rolling_claims)
+from lsc4fleet.core import config
+from lsc4fleet.matching import compile_compare, harness, helper, provider, row_commit
+from lsc4fleet.core import pinning, runner
+from lsc4fleet.batches import tools_hold
+from lsc4fleet.fleet import overnight
+from lsc4fleet.fleet import fleet as F
+from lsc4fleet.core import common
+from lsc4fleet.batches import (checks, claiming, commits, holds, pr_text, pull_requests, releases, rolling_claims)
+from lsc4fleet.fleet import lifecycle
 from tests import fleetparts
 
 stub = fleetparts.swap   # sets each name on the part of the fleet that has it (fleet.py is in several now)

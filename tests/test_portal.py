@@ -1,7 +1,7 @@
 """The portal's Agents page data and its page routes.   python -I tests/test_portal.py"""
 import http.client, http.server, json, os, sys, tempfile, threading, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import batch_views, portal_build, server
+from lsc4fleet.portal import batch_views, portal_build, server
 
 
 def result(addr, score, exact=False):
@@ -95,7 +95,8 @@ class Pages(unittest.TestCase):
 
     def test_the_portals_own_code_is_never_served(self):
         # it lived in portal/, so any program on this PC could read it there without the pass
-        for path in ('/server.py', '/workers.py', '/worker_view.py', '/../server.py', '/../lsc4fleet/server.py'):
+        for path in ('/server.py', '/workers.py', '/worker_view.py', '/../server.py', '/../lsc4fleet/server.py',
+                     '/../lsc4fleet/portal/server.py'):
             self.assertEqual(self.get(path)[0], 404, path)
 
 

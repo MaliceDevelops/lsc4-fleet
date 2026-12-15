@@ -8,9 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the repo root
-from lsc4fleet import config   # the real one: the harness's checks (paths, keys, flags) are config's; config.scratch() keeps this PC's own state out
-from lsc4fleet import compile_compare, model_calls, harness
-from lsc4fleet import harness_feedback
+# the real one: the harness's checks (paths, keys, flags) are config's; config.scratch() keeps this PC's own state out
+from lsc4fleet.core import config
+from lsc4fleet.matching import compile_compare, model_calls, harness
+from lsc4fleet.matching import harness_feedback
 from tests import harnessparts
 
 

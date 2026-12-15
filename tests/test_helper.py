@@ -2,8 +2,11 @@
 helpers on.   python -I tests/test_helper.py"""
 import json, os, random, sys, types, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import cli_agents, compile_compare, fleet, harness, helper, model_calls
-from lsc4fleet import common, holds, lifecycle
+from lsc4fleet.matching import cli_agents, compile_compare, harness, helper, model_calls
+from lsc4fleet.fleet import fleet
+from lsc4fleet.core import common
+from lsc4fleet.batches import holds
+from lsc4fleet.fleet import lifecycle
 import test_rolling as R
 from tests import fleetparts
 

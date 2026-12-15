@@ -1,8 +1,10 @@
 """Rolling claims (rolling_claims.advance) against a pretend GitHub that keeps nextbatch's rules.   python -I tests/test_rolling.py"""
 import contextlib, json, os, random, re, sys, tempfile, types, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import fleet, harness
-from lsc4fleet import claiming, commits, common, pull_requests, rolling_claims
+from lsc4fleet.matching import harness
+from lsc4fleet.fleet import fleet
+from lsc4fleet.core import common
+from lsc4fleet.batches import claiming, commits, pull_requests, rolling_claims
 from tests import fleetparts
 
 

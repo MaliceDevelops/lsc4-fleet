@@ -2,7 +2,9 @@
 run in a process of their own: tests/test_selftests.py starts this file.   python -I tests/report_checks.py"""
 import base64, hashlib, hmac, json, os, re, secrets, subprocess, sys, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import board_payload, config, map_commands, map_keylock, map_pairing, pinning, report, tools_hold
+from lsc4fleet.core import config, pinning
+from lsc4fleet.batches import tools_hold
+from lsc4fleet.map import board_payload, map_commands, map_keylock, map_pairing, report
 
 
 def selftest():

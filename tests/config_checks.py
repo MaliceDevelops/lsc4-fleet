@@ -2,8 +2,10 @@
 run in a process of their own: tests/test_selftests.py starts this file.   python -I tests/config_checks.py"""
 import ast, contextlib, csv, hashlib, hmac, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import config as cfg
-from lsc4fleet import acls, litellm_proxies, pinning, runner, tools_hold
+from lsc4fleet.core import config as cfg
+from lsc4fleet.core import acls, pinning, runner
+from lsc4fleet.matching import litellm_proxies
+from lsc4fleet.batches import tools_hold
 
 
 BASE_PY = getattr(sys, '_base_executable', sys.executable)   # the self-tests' Python itself: a venv's python.exe is a
@@ -694,7 +696,10 @@ def selftest():
             assert len(acls.acl_open([os.path.expanduser('~')])[0][1]) >= 2
         finally:
             acls.other = ko
-        assert cfg.HERE in acls.guarded() and cfg.KEYS_FILE in acls.guarded() and cfg.HERE + '/config.py' in acls.guarded() and cfg.HERE + '/lsc4fleet/config.py' in acls.guarded() and cfg.HERE + '/lsc4fleet' in acls.guarded() and cfg.STATE + '/map_key.json' in acls.guarded()
+        g = acls.guarded()
+        for p in (cfg.HERE, cfg.KEYS_FILE, cfg.HERE + '/config.py', cfg.HERE + '/lsc4fleet/core/config.py',
+                  cfg.HERE + '/lsc4fleet', cfg.STATE + '/map_key.json'):
+            assert p in g, p
         g = acls.guarded()   # the review's ACL case: state/, settings.json and the Python it runs on too
         assert all(p in g for p in (cfg.SETTINGS_FILE, cfg.STATE, cfg.STATE + '/tools_seen.json', cfg.STATE + '/map_pc.json', cfg.CPP_CLONE + '/tools', cfg.RUST_CLONE + '/.git/hooks', cfg.PY))
         # the review's case: the XDK's compiler and headers, the image, LiteLLM, and each program the fleet starts from PATH

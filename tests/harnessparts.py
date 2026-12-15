@@ -3,7 +3,8 @@ a stub is never set where nothing reads it."""
 import contextlib, os, sys
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import cli_agents, compile_compare, harness, model_calls, row_commit, seeds, source_rules
+from lsc4fleet.core import source_rules
+from lsc4fleet.matching import cli_agents, compile_compare, harness, model_calls, row_commit, seeds
 
 PARTS = [harness, source_rules, cli_agents, model_calls, compile_compare, seeds, row_commit]
 

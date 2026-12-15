@@ -2,8 +2,10 @@
 stub is never set where nothing reads it. A module the fleet imports (time, say) is swapped in every part that has it."""
 import os, sys, types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import (checks, claiming, commits, common, fleet, holds, lifecycle, near_share, night_routes, pr_text,
-                       pull_requests, releases, rolling_claims)
+from lsc4fleet.core import common
+from lsc4fleet.batches import (checks, claiming, commits, holds, near_share, pr_text, pull_requests, releases,
+                               rolling_claims)
+from lsc4fleet.fleet import fleet, lifecycle, night_routes
 
 PARTS = [common, lifecycle, holds, night_routes, checks, commits, near_share, pr_text, releases, pull_requests, claiming,
          rolling_claims, fleet]

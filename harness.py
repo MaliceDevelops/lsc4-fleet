@@ -4,7 +4,7 @@ The code is lsc4fleet/harness.py. This file stays here so start.cmd, the command
 process checks keep working."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
-from lsc4fleet import harness
+from lsc4fleet.matching import harness
 
 if __name__ == '__main__':
     harness.cli()

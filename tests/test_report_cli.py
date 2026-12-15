@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from lsc4fleet import board_payload, map_commands, map_pairing, report
+from lsc4fleet.map import board_payload, map_commands, map_pairing, report
 
 
 class Cli(unittest.TestCase):

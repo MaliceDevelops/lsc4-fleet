@@ -4,14 +4,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the repo root
-from lsc4fleet import config   # the real one: the checks of a source are the harness's, and read it; config.scratch() keeps this PC's own state out
+# the real one: the checks of a source are the harness's, and read it; config.scratch() keeps this PC's own state out
+from lsc4fleet.core import config
 real_workers = config.workers
 STUBS = dict(workers=lambda s=None: {}, keys=lambda: {'mikus_1': 'a-saved-key'})   # no settings or keys of this PC
 with patch.multiple(config, **STUBS):   # harness reads config.workers() as it is imported
-    from lsc4fleet import compile_compare, model_calls, harness
+    from lsc4fleet.matching import compile_compare, model_calls, harness
     from tests import harnessparts
-    from lsc4fleet import provider
-    from lsc4fleet import search
+    from lsc4fleet.matching import provider
+    from lsc4fleet.matching import search
 
 
 def setUpModule():
@@ -566,7 +567,8 @@ class Pacing(unittest.TestCase):
     def test_ask_and_slots(self):
         """model_calls.ask() tells the Pace what came back, and the fleet takes as many rows as it says."""
         import io
-        from lsc4fleet import claiming, common
+        from lsc4fleet.core import common
+        from lsc4fleet.batches import claiming
         m = provider.Pace(self.file)
         m.spacing = 0
         answers = [model_calls.urllib.error.HTTPError('u', 502, 'bad gateway', {}, io.BytesIO(b'')), None,

@@ -4,7 +4,7 @@ The code is lsc4fleet/report.py. This file stays here so start.cmd, the commands
 process checks keep working."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
-from lsc4fleet import report
+from lsc4fleet.map import report
 
 if __name__ == '__main__':
     report.cli()

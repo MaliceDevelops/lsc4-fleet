@@ -3,8 +3,10 @@ run in a process of their own: tests/test_selftests.py starts this file.   pytho
 import argparse, concurrent.futures as cf, contextlib, datetime, difflib, glob, hashlib, json, os, posixpath, random, re, shutil, subprocess, sys, tempfile, threading, time, types, urllib.error, urllib.request
 from functools import lru_cache
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet import cli_agents, compile_compare, config, harness, model_calls, pinning, row_commit, runner, seeds
-from lsc4fleet import source_rules, tools_hold
+from lsc4fleet.core import config, pinning, runner
+from lsc4fleet.matching import cli_agents, compile_compare, harness, model_calls, row_commit, seeds
+from lsc4fleet.core import source_rules
+from lsc4fleet.batches import tools_hold
 from tests import harnessparts
 
 

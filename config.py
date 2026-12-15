@@ -4,7 +4,7 @@ The code is lsc4fleet/config.py. This file stays here so start.cmd, the commands
 process checks keep working."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves this folder off the path
-from lsc4fleet import config
+from lsc4fleet.core import config
 
 if __name__ == '__main__':
     config.cli()
