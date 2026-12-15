@@ -16,10 +16,10 @@ same files and events, and an EXACT is still match.py's verdict alone.
 
 Tests: python -I tests/test_search.py"""
 import collections, itertools, json, os, re, sys, time
-from lsc4fleet import compile_compare, model_calls, seeds, source_rules, harness as h
-from lsc4fleet import harness_feedback as hf
+from lsc4fleet import compile_compare, model_calls, seeds, source_rules, harness
+from lsc4fleet import harness_feedback
 
-VARIANTS = 4         # sources per reply, the whole file included; 2 from h.O1_FROM on, where each is also built /O1
+VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
 REPEATS = 4          # this many known listings in a row: start over
 STALE = 6            # this many replies in a row without a new listing: the row is done
@@ -50,7 +50,7 @@ VARIANT = re.compile(r'```(?:variant|json)[ \t]*\n(.*?)```', re.S)
 
 def budget(size, info, passes=2):
     """Compiles a row gets from the model's files: what harness.py's passes add up to, or the agent's `runs`."""
-    return info.get('runs') or passes * h.cap(size)
+    return info.get('runs') or passes * harness.cap(size)
 
 
 def most_replies(info, passes=2, rounds=8):
@@ -104,7 +104,7 @@ def refused(src):
 
 def candidates(reply, limit):
     """([(source, why)], symbol, flags, what was wrong) from a reply. Variants are only ever text edits."""
-    src, sym, flags = h.parse_reply(reply)
+    src, sym, flags = harness.parse_reply(reply)
     if not src or not sym:
         return [], sym, flags, ['I need one ```cpp block and a `symbol:` line.']
     m = re.search(r'^\W*try:\s*(.+)', VARIANT.sub('', reply), re.M | re.I)
@@ -148,7 +148,7 @@ class Search:
         s.files[src.strip(), sym, flags] = out
         s.runs += counts
         t = Trial(s.runs, compile_compare.rank(out), src, sym, flags, why or 'no reason given', out, base)
-        key = hf.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
+        key = harness_feedback.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
         s.flat += 1
         if not key:
             s.ledger.append('%d. %s: no listing (%s)' % (t.n, t.why, next(
@@ -303,9 +303,9 @@ def write(path, text):
 def work_row(args, guide, matched, row):
     """One row from start to end: the same result as harness.work_row()."""
     n, addr, size, hint = row
-    info = h.BACKENDS.get(args.worker, {})
+    info = harness.BACKENDS.get(args.worker, {})
     ticket = getattr(args, 'ticket', None)   # overnight.py's budget for one visit, or None
-    d = '%s/%s/harness' % (h.TOOLS, args.worker)
+    d = '%s/%s/harness' % (harness.STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
     if os.path.exists(done):   # matched by an earlier run that was stopped before it committed
         with open(done, encoding='utf-8') as f:
@@ -323,7 +323,7 @@ def work_row(args, guide, matched, row):
     limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
     # a big `runs` buys more fresh starts, not longer stuck ones, and more of them before the row counts as done
     stale = max(STALE, limit // 15)
-    stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= h.O1_FROM else VARIANTS
+    stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= harness.O1_FROM else VARIANTS
     used = min(getattr(args, 'used', 0), limit)   # compiles it had before the fleet restarted: they count
     limit, early = max(limit - used, per), False
     if ticket:   # an overnight visit: the ticket sets the budget; Muse may explore longer after a stalled listing, Claude visits stay short
@@ -333,9 +333,9 @@ def work_row(args, guide, matched, row):
     hardest = -4   # the last reply that was asked for at the highest effort
     exact, talk, skipped = compile_compare.score(best[4])[2], None, ''
     if not exact:
-        packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(args.wt, n, addr, size, hint, matched, getattr(args, 'row_pin', None)))
-        skipped = hf.cannot_match(packet)   # (no model call: nothing it writes can match)
-        talk = Talk(h.RULES + guide + FORMAT, packet)
+        packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', harness.packet(args.wt, n, addr, size, hint, matched, getattr(args, 'row_pin', None)))
+        skipped = harness_feedback.cannot_match(packet)   # (no model call: nothing it writes can match)
+        talk = Talk(harness.RULES + guide + FORMAT, packet)
         if tried := seeds.near_shared(args.wt, addr)[3] if args.seed else []:   # (a shared near miss says what failed)
             talk.packet += '\n\nSomeone tried this function before. Their last ideas, none EXACT:\n' + '\n'.join('- ' + x for x in tried)
             talk.head = talk.packet
@@ -375,7 +375,7 @@ def work_row(args, guide, matched, row):
         tried, sym, flags, notes = candidates(reply, few)
         new, fresh, top = 0, 0, None
         for k, (src, why) in enumerate(tried):
-            for option in ([flags, '/O1'] if flags == '/O2' and int(addr, 16) >= h.O1_FROM else [flags]):
+            for option in ([flags, '/O1'] if flags == '/O2' and int(addr, 16) >= harness.O1_FROM else [flags]):
                 if (src.strip(), sym, option) in files:
                     notes.append('`%s` is a file you sent before; it was not compiled again.' % (why or 'the file'))
                     s.flat, s.repeats = s.flat + 1, s.repeats + 1
@@ -407,9 +407,9 @@ def work_row(args, guide, matched, row):
             notes = ['Your reply was empty: you ran out of tokens while thinking. Pick one small change and send the file.']
         elif top:
             notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, compile_compare.feedback(top.out, packet)))
-        key = hf.fingerprint([l for l in top.out.splitlines() if compile_compare.ROW.match(l)]) if top else ''
+        key = harness_feedback.fingerprint([l for l in top.out.splitlines() if compile_compare.ROW.match(l)]) if top else ''
         model_calls.log_event(args, 'compile' if new else 'repeat' if tried else 'empty' if not reply.strip()
-                              else 'banned' if h.parse_reply(reply)[0] and sym else 'format',
+                              else 'banned' if harness.parse_reply(reply)[0] and sym else 'format',
                     addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
                     pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search')
         if exact:

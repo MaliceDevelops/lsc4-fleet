@@ -23,11 +23,11 @@ Rows tsv: n, address, size[, hint]. Everything goes to state/<worker>/harness/: 
 matches.csv line inserted in address order, and the row committed alone with the worker's Agent line.
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
-from lsc4fleet import compile_compare, config, harness_feedback as hf, model_calls, row_commit, runner, seeds
+from lsc4fleet import compile_compare, config, harness_feedback, model_calls, row_commit, runner, seeds
 from lsc4fleet import source_rules, tools_hold
 
 
-TOOLS, PY, HERE = config.STATE, config.PY, config.HERE
+STATE_DIR, PY, HERE = config.STATE, config.PY, config.HERE
 MAPLE = os.path.dirname(HERE) + '/maple-tools/nearmiss'   # shortcut: this PC's layout (maple-tools beside the fleet
 # folder, where Codex saves its near misses); make it a setting if another member keeps theirs elsewhere
 BACKENDS = config.workers()   # worker -> its agent's settings, one worker per API key (settings.json, keys.json)
@@ -112,8 +112,8 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None):
     except (KeyError, OSError):
         image = None
     try:
-        calls, notes = hf.image_notes(words, image)
-        sib = hf.examples(wt, matched, addr, calls, words, image)
+        calls, notes = harness_feedback.image_notes(words, image)
+        sib = harness_feedback.examples(wt, matched, addr, calls, words, image)
     finally:
         if image:
             image.close()
@@ -141,7 +141,7 @@ def work(args, guide, matched, row):
 
 def work_row(args, guide, matched, row):
     n, addr, size, hint = row
-    d = '%s/%s/harness' % (TOOLS, args.worker)
+    d = '%s/%s/harness' % (STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
     if os.path.exists(done):  # matched by an earlier run that was stopped before it committed
         with open(done, encoding='utf-8') as f:
@@ -153,21 +153,21 @@ def work_row(args, guide, matched, row):
     best = seeds.seed(args, addr, seen) if args.seed else (-1.0, None, None, None, '')
     start = best[0]
     probes = len(seen.get('src', {}))
-    trial = getattr(args, 'seed_ab', False) or os.path.isfile(os.path.join(TOOLS, 'seed-ab.enabled'))
+    trial = getattr(args, 'seed_ab', False) or os.path.isfile(os.path.join(STATE_DIR, 'seed-ab.enabled'))
     initial = alignment(best)
-    band, arm = hf.experiment(addr, size, initial, trial)
+    band, arm = harness_feedback.experiment(addr, size, initial, trial)
     model_calls.log_event(args, 'start', addr, n, best=best, out=best[4])
     rnd, total, resets, eligible = 0, 0, 0, False
     # Optional A/B. Set the marker in the deployed copy only when starting a trial.
-    flat_trial = (129 <= size <= 256 and start > 0 and os.path.isfile(os.path.join(TOOLS, 'flat-ab.enabled')))
-    flat_arm = flat_trial and hf.compact_arm(addr, 'flat-' + band)
+    flat_trial = (129 <= size <= 256 and start > 0 and os.path.isfile(os.path.join(STATE_DIR, 'flat-ab.enabled')))
+    flat_arm = flat_trial and harness_feedback.compact_arm(addr, 'flat-' + band)
     flat_stopped = False
-    compact_trial = not flat_trial and os.path.isfile(os.path.join(TOOLS, 'compact-ab.enabled'))
-    compact = compact_trial and hf.compact_arm(addr, band)
+    compact_trial = not flat_trial and os.path.isfile(os.path.join(STATE_DIR, 'compact-ab.enabled'))
+    compact = compact_trial and harness_feedback.compact_arm(addr, band)
     replies, pass_replies, skipped = 0, [], ''
     if not compile_compare.score(best[4])[2]:
         first = packet(args.wt, n, addr, size, hint, matched, getattr(args,'row_pin',None))
-        skipped = hf.cannot_match(first)   # (no model call: nothing it writes can match)
+        skipped = harness_feedback.cannot_match(first)   # (no model call: nothing it writes can match)
     for pass_no in range(args.passes):
         if compile_compare.score(best[4])[2] or skipped:
             break
@@ -176,8 +176,8 @@ def work_row(args, guide, matched, row):
         reset = poor and arm == 'adaptive'
         resets += int(reset)
         pass_start = best[0]
-        packet_text = hf.compact_retry(first) if compact and pass_no else first
-        prompt = packet_text + hf.history_note(seen)
+        packet_text = harness_feedback.compact_retry(first) if compact and pass_no else first
+        prompt = packet_text + harness_feedback.history_note(seen)
         if reset:
             prompt += '\nReconstruct from the game listing first. Your earlier best is retained for comparison.'
         else:
@@ -320,7 +320,7 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
                 result = compile_compare.compile_text(args.wt, src, addr, sym, option)   # (alone in a fresh folder, as <ADDR>.cpp)
                 used += 1
                 files[key] = result
-                hf.remember(seen, [l for l in result.splitlines() if compile_compare.ROW.match(l)], previous, src, option,
+                harness_feedback.remember(seen, [l for l in result.splitlines() if compile_compare.ROW.match(l)], previous, src, option,
                             'p%dr%d' % (seen.get('pass_no', 1), rnd))
                 if compile_compare.score(result)[1] and compile_compare.rank(result) > best[0]:
                     best = (compile_compare.rank(result), src, sym, option, result)
@@ -335,7 +335,7 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
         what = 'compile' if used else 'repeat'
         seen['consecutive_repeats'] = 0 if used else seen.get('consecutive_repeats', 0) + 1
         exact = compile_compare.score(out)[2]
-        key = hf.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
+        key = harness_feedback.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
         times = seen.get('lst', {}).get(key, 0)
         note = compile_compare.feedback(out, seen.get('packet', ''), repeated=times >= 3)
         if not used:
@@ -346,7 +346,7 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
             note += ('\nYour code has now compiled to exactly this listing %d times. '
                      'Change the source representation, not just the line order.' % times)
             if times == 3 and used:
-                note += hf.history_note(seen, key)
+                note += harness_feedback.history_note(seen, key)
     seen['last_output'] = out
     model_calls.log_event(args, what, addr, rnd=rnd, out=out, best=best, usage=usage, flags=flags if out else '',
               pass_no=seen.get('pass_no', 1), input_tokens=usage[0]-before_tokens,
@@ -382,7 +382,7 @@ def main():
         print('already in matches.csv, skipped:', ' '.join(r[1] for r in done))
     rows = [r for r in rows if r[1] not in matched]
     guide = open(args.wt + '/HOW-TO-MATCH.md', encoding='utf-8').read()
-    os.makedirs('%s/%s/harness' % (TOOLS, args.worker), exist_ok=True)
+    os.makedirs('%s/%s/harness' % (STATE_DIR, args.worker), exist_ok=True)
     results = []
     with cf.ThreadPoolExecutor(args.jobs) as ex:
         for f in cf.as_completed([ex.submit(work, args, guide, matched, r) for r in rows]):
@@ -393,7 +393,7 @@ def main():
             results.append(r)
             print('row %s %s %s %s in %d rounds (%s compiles), %ds, %d+%d tokens, started at %s' % (r['n'], r['addr'], 'EXACT' if
                   r['exact'] else 'miss', r['score'], r['rounds'], r['runs'], r['secs'], *r['tokens'], r.get('start', '-')), flush=True)
-    with open('%s/%s/harness/results.tsv' % (TOOLS, args.worker), 'a', encoding='utf-8') as f:
+    with open('%s/%s/harness/results.tsv' % (STATE_DIR, args.worker), 'a', encoding='utf-8') as f:
         for r in sorted(results, key=lambda r: (int(r['n']) if r['n'].isdigit() else 1 << 30, r['addr'])):
             f.write('%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\n' % (r['n'], r['addr'], 'EXACT' if r['exact'] else 'miss',
                     r['score'], r['rounds'], r['secs'], *r['tokens']))

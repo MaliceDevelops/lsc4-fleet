@@ -32,7 +32,7 @@ class Near(unittest.TestCase):
         t.ag.batches = [t.b]
         out = compile_compare.Run('x'); out.verdict = (1, 1, True)
         env = {k: 't' for k in ('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL')}
-        t.on = [patch.object(common, 'WT', t.wt), patch.object(common, 'T', t.d),   # T: state/, where the git index is
+        t.on = [patch.object(common, 'CPP_CLONE', t.wt), patch.object(common, 'STATE_DIR', t.d),   # state/, where the git index is
                 patch.object(common, 'save', lambda: None), patch.object(common, 'log', lambda *a: None),
                 patch.dict(harness.BACKENDS, {'muse': dict(share_near=True, runs=200)}, clear=True), patch.object(compile_compare, 'compile_text', lambda *a: out),
                 patch.dict(os.environ, env)]

@@ -17,7 +17,7 @@ def describe(src):
 
 def near_miss(r):
     """The best score before the EXACT compile, from the key's events.jsonl."""
-    ev = [json.loads(l) for l in open('%s/%s/harness/events.jsonl' % (common.T, r.get('helper') or r['key']), encoding='utf-8') if r['addr'] in l]
+    ev = [json.loads(l) for l in open('%s/%s/harness/events.jsonl' % (common.STATE_DIR, r.get('helper') or r['key']), encoding='utf-8') if r['addr'] in l]
     ev = [e for e in ev if e['addr'] == r['addr']]
     last = max((i for i, e in enumerate(ev) if e['what'] == 'start'), default=0)
     c = [(e['eq'], e['tot']) for e in ev[last:] if e['what'] in ('start', 'compile') and e['tot'] and not e['exact']]
@@ -27,7 +27,7 @@ def near_miss(r):
 
 def change(r):
     """What the last step to EXACT changed: the previous different source in the conversation against the final one."""
-    p = '%s/%s/harness/%s.json' % (common.T, r.get('helper') or r['key'], r['addr'])
+    p = '%s/%s/harness/%s.json' % (common.STATE_DIR, r.get('helper') or r['key'], r['addr'])
     msgs = json.load(open(p, encoding='utf-8')) if os.path.exists(p) else []
     srcs = [harness.parse_reply(m['content'])[0] for m in msgs if m['role'] == 'assistant']
     prev = r.get('before') or next((s for s in reversed(srcs) if s and s.strip() != r['src'].strip()), None)

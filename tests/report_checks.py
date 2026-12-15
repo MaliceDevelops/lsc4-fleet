@@ -137,14 +137,14 @@ def selftest_tools():
     (tools_hold.tools_held) and shows its commits, newest first, until this PC's page OKs that very tools/. Start again
     (which the map can press) OKs nothing."""
     import shutil, tempfile
-    d, r, old = tempfile.mkdtemp(), tempfile.mkdtemp(), (config.WT, config.RN, tools_hold.TOOLS_SEEN)
+    d, r, old = tempfile.mkdtemp(), tempfile.mkdtemp(), (config.CPP_CLONE, config.RUST_CLONE, tools_hold.TOOLS_SEEN)
     def commit(repo, path, text, msg):
         os.makedirs(os.path.dirname(repo + '/' + path), exist_ok=True)
         open(repo + '/' + path, 'w').write(text)
         for a in (['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', msg], ['update-ref', 'refs/remotes/origin/main', 'HEAD']):
             subprocess.run(['git', '-C', repo, *a], capture_output=True, check=True)
     try:
-        config.WT, config.RN, tools_hold.TOOLS_SEEN = d, r, d + '/seen.json'
+        config.CPP_CLONE, config.RUST_CLONE, tools_hold.TOOLS_SEEN = d, r, d + '/seen.json'
         for x in (d, r):
             subprocess.run(['git', 'init', '-q', x], capture_output=True, check=True)
             commit(x, 'tools/match.py', 'a', 'first')
@@ -205,7 +205,7 @@ def selftest_tools():
         t = board_payload.tools_change({})
         assert len(t['cpp']['odd']) == 12 and t['cpp']['odd'][11] == ['820000B0', long] and t['cpp']['never'] == [], t
     finally:
-        config.WT, config.RN, tools_hold.TOOLS_SEEN = old
+        config.CPP_CLONE, config.RUST_CLONE, tools_hold.TOOLS_SEEN = old
         board_payload.TOOLS.clear()
         shutil.rmtree(d, ignore_errors=True); shutil.rmtree(r, ignore_errors=True)
 

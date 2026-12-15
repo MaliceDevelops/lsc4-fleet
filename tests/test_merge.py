@@ -21,7 +21,7 @@ class Merge(unittest.TestCase):
         t.ag = types.SimpleNamespace(name='muse', keys=['muse'], model='m', line='tester/muse (m)', batches=[])
         env = {k: 't' for k in ('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL')}
         import contextlib
-        t.on = [patch.object(common, 'WT', t.wt), patch.object(common, 'save', lambda: None), patch.object(common, 'log', lambda *a: t.logged.append(' '.join(map(str, a)))),
+        t.on = [patch.object(common, 'CPP_CLONE', t.wt), patch.object(common, 'save', lambda: None), patch.object(common, 'log', lambda *a: t.logged.append(' '.join(map(str, a)))),
                 patch.object(common, 'flock', lambda *a: contextlib.nullcontext()), patch.dict(pull_requests.LOOKED, {}, clear=True), patch.dict(os.environ, env)]
         [p.start() for p in t.on]
 

@@ -4,19 +4,19 @@ import it."""
 import collections, contextlib, hashlib, json, os, subprocess, tempfile, threading, time
 from lsc4fleet import config, harness, provider
 from lsc4fleet import pinning
-from lsc4fleet import overnight as night
+from lsc4fleet import overnight
 
 
-T, PY = harness.TOOLS, harness.PY
+STATE_DIR, PY = harness.STATE_DIR, harness.PY
 
 SETTINGS = config.load()
 CPP = SETTINGS['cpp_repo']
-RN = config.RN   # a sparse clone of the Rust repo, for tools/nextbatch.py
+RUST_CLONE = config.RUST_CLONE   # a sparse clone of the Rust repo, for tools/nextbatch.py
 CRED = config.CRED   # git through gh's sign-in
-STATE, STOP = None, T + '/fleet.stop'   # STATE: fleet-state-<agent>.json, one per fleet process (main sets it)
+STATE_FILE, STOP = None, STATE_DIR + '/fleet.stop'   # STATE_FILE: fleet-state-<agent>.json, one per fleet process (main sets it)
 LOCK = threading.Condition()   # guards every batch dict and Agent.busy
-CHECKED, CHECK_LOCK, RN_LOCK = {}, threading.Lock(), threading.Lock()   # main sha -> (EXACT, total) from a passing --all
-WT = None
+CHECKED, CHECK_LOCK, RUST_CLONE_LOCK = {}, threading.Lock(), threading.Lock()   # main sha -> (EXACT, total) from a passing --all
+CPP_CLONE = None   # the C++ clone this fleet works in: --wt, else config.CPP_CLONE (main sets it)
 ACTIVITY = {}   # agent -> [what the fleet is doing for it, since]; the portal shows it on the agent's cards
 STREAK = collections.Counter()   # key -> model calls that failed in a row
 MAX_PRS = int(SETTINGS['max_prs'])   # open C++ PRs one person may have (JOIN.md), counting every fleet's and your own; one draft doesn't count
@@ -45,7 +45,7 @@ def doing(ag, text):
 
 
 def git(*a, **k):
-    return sh(['git', '-C', WT, *a], **k)
+    return sh(['git', '-C', CPP_CLONE, *a], **k)
 
 
 FORK = ''   # login/repo: your own fork of the C++ repo when you can't push there (Triage); main sets it. '' pushes to origin
@@ -116,7 +116,7 @@ def flock(name, stale):
     """A lock shared with the other fleet process (Muse and Ergo run as two): a file made with O_EXCL, holding this
     process's PID and a value of this hold's own. Its time is renewed while it's held, so only a run killed while
     holding it leaves one that goes stale; a release removes only its own file, never one another holder made since."""
-    p, mine = '%s/%s.lock' % (T, name), '%d %s' % (os.getpid(), os.urandom(8).hex())
+    p, mine = '%s/%s.lock' % (STATE_DIR, name), '%d %s' % (os.getpid(), os.urandom(8).hex())
     while True:
         try:
             fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -154,37 +154,37 @@ def save():
     # one string, then one write: json.dump to a file encodes in Python, 1 s a save on 12-15's 55 MB state (0.33 s this way),
     # all under LOCK, so a batch's last 180 rows took 8 min to finish and the Agents page's heartbeat stalled
     text = json.dumps(dict({a.name: a.batches for a in AGENTS}, _checked=CHECKED, _activity=ACTIVITY), indent=1)
-    with open(STATE + '.tmp', 'w', encoding='utf-8') as f:
+    with open(STATE_FILE + '.tmp', 'w', encoding='utf-8') as f:
         f.write(text)
     for _ in range(50):
         try:
-            return os.replace(STATE + '.tmp', STATE)
+            return os.replace(STATE_FILE + '.tmp', STATE_FILE)
         except PermissionError:   # Windows refuses while the portal has the file open for a read
             time.sleep(0.1)
-    log('%s was busy for 5 s; the next save writes it' % os.path.basename(STATE))
+    log('%s was busy for 5 s; the next save writes it' % os.path.basename(STATE_FILE))
 
 
 HARNESS = '?'   # fleet_version() once the fleet starts (main); each row's result names it, and the guide it read, for state/muse-stats.py
 
 
 def routed(ag):
-    return getattr(ag,'night',False) and ag.name == 'muse'
+    return getattr(ag, 'overnight', False) and ag.name == 'muse'
 
 
 def gh_body(args, text):
     marker = None
     if args[:2]==['issue','comment'] and any(routed(ag) for ag in AGENTS):
         marker=hashlib.sha256((str(args)+text).encode()).hexdigest()
-        prior=night.read('post:'+marker)
+        prior=overnight.read('post:'+marker)
         if prior:
             if prior!='pending':
                 return prior
             hits=sh(['gh','api','--paginate',f'repos/{CPP}/issues/{args[2]}/comments?per_page=100',
                      '--jq',f'.[]|select(.user.login=="{config.me()}" and (.body|contains("{marker}")))|.html_url'])
             if hits.strip():
-                night.setval('post:'+marker,hits.strip().splitlines()[0])
+                overnight.setval('post:'+marker,hits.strip().splitlines()[0])
                 return hits.strip().splitlines()[0]
-        night.setval('post:'+marker,'pending')
+        overnight.setval('post:'+marker,'pending')
         # Lowercase separators prevent the claim parser reading addresses in the marker.
         text=text.replace('\nAgent: ',f'\n<!-- fleet-{marker} -->\nAgent: ')
     f = tempfile.NamedTemporaryFile('w', suffix='.md', delete=False, encoding='utf-8')
@@ -192,7 +192,7 @@ def gh_body(args, text):
     try:
         url=sh(['gh', *map(config.scrub, args), '--body-file', f.name]).strip()
         if marker:
-            night.setval('post:'+marker,url)
+            overnight.setval('post:'+marker,url)
         return url
     finally:
         os.remove(f.name)

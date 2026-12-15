@@ -64,9 +64,9 @@ NEXT_ID = [int(time.time() * 1000)]  # alert ids keep rising across restarts; th
 def alert(kind, repo, title, n=None, url=None):
     with page_state.LOCK:
         NEXT_ID[0] += 1
-        page_state.S['alerts'].append({'id': NEXT_ID[0], 'kind': kind, 'repo': repo, 'n': n, 'title': title, 'url': url,
+        page_state.LATEST['alerts'].append({'id': NEXT_ID[0], 'kind': kind, 'repo': repo, 'n': n, 'title': title, 'url': url,
                             't': time.time()})
-        del page_state.S['alerts'][:-30]
+        del page_state.LATEST['alerts'][:-30]
     head = {'merged': 'PR merged', 'closed': 'PR closed without merging', 'held': 'PR held: read the comment'}.get(kind, kind)
     toast('%s: %s #%s' % (head, repo, n) if n else head, title)
 

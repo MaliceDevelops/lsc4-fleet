@@ -372,22 +372,22 @@ def compare(addrs):
     global ON
     s, ON = config.load(), True
     s['sandbox_warm'] = 1
-    rows = {l.split(',')[0]: l.split(',') for l in open(config.WT + '/matches.csv', encoding='utf-8').read().splitlines()[1:]}
+    rows = {l.split(',')[0]: l.split(',') for l in open(config.CPP_CLONE + '/matches.csv', encoding='utf-8').read().splitlines()[1:]}
     lines = lambda r: [l for l in (r.stdout + r.stderr).splitlines() if l.strip()]
     from lsc4fleet import source_rules
     for a in addrs:
         with tempfile.TemporaryDirectory() as d:
-            src, (_, sym, flags) = open(config.WT + '/src/%s.cpp' % a, encoding='utf-8').read(), rows[a][:3]
+            src, (_, sym, flags) = open(config.CPP_CLONE + '/src/%s.cpp' % a, encoding='utf-8').read(), rows[a][:3]
             for what, text in (('as matched', src), ('with an error', src + '\nint x = ;\n')):
                 p, files = '%s/%s.cpp' % (d, a), {}
-                assert not source_rules.repo_reach(config.WT, text, files=files), a   # and the repo files it includes, checked
+                assert not source_rules.repo_reach(config.CPP_CLONE, text, files=files), a   # and the repo files it includes, checked
                 for n, b in {**files, a + '.cpp': text.encode('utf-8')}.items():
                     os.makedirs(os.path.dirname('%s/%s' % (d, n)), exist_ok=True)
                     open('%s/%s' % (d, n), 'wb').write(b)
                 t0 = time.time()
-                w = warm(s, os.path.abspath(config.WT), p, [sym, *flags.split()])
+                w = warm(s, os.path.abspath(config.CPP_CLONE), p, [sym, *flags.split()])
                 t1 = time.time()
-                f = match(s, config.WT, [p, sym, *flags.split()], only_fresh=True)
+                f = match(s, config.CPP_CLONE, [p, sym, *flags.split()], only_fresh=True)
                 assert w and w.returncode == f.returncode and lines(w) == lines(f), (a, what, w, f)
                 print('%s %s %s: same (%s), open %.1f s, new %.1f s' % (
                     a, flags, what, 'EXACT' if '-> EXACT' in f.stdout else 'no match', t1 - t0, time.time() - t1))

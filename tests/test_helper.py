@@ -289,14 +289,14 @@ class Line(unittest.TestCase):
 
     def test_real_start(t):
         """fleet.load itself, with a row in line and one that ran; then without a helper."""
-        d, keep = R.tempfile.mkdtemp(), (common.STATE, common.T, list(common.AGENTS))
+        d, keep = R.tempfile.mkdtemp(), (common.STATE_FILE, common.STATE_DIR, list(common.AGENTS))
         os.makedirs(d + '/muse/harness')
         b = dict(t.batch('ABC'), running={'A': 'big', 'B': 'muse'}, queue=['C'], line={'A': dict(r=miss('A'), since=t.now, tried=[], by='big', at=t.now)})
         ag = types.SimpleNamespace(name='muse', keys=['muse'], batches=[])
         try:
-            common.T, common.STATE, common.AGENTS[:] = d, d + '/fleet-state-muse.json', [ag]
+            common.STATE_DIR, common.STATE_FILE, common.AGENTS[:] = d, d + '/fleet-state-muse.json', [ag]
             for here in (True, False):
-                json.dump({'muse': [b]}, open(common.STATE, 'w'))
+                json.dump({'muse': [b]}, open(common.STATE_FILE, 'w'))
                 if not here:
                     del harness.BACKENDS['big']
                 fleet.load()
@@ -304,7 +304,7 @@ class Line(unittest.TestCase):
                 t.assertEqual((got['queue'], got['used']), (['C', 'B'], {}))
                 t.assertEqual((got['running'], set(got['line']), set(got['results'])), ({'A': 'big'}, {'A'}, set()) if here else ({}, set(), {'A'}))
         finally:
-            common.STATE, common.T, common.AGENTS[:] = keep
+            common.STATE_FILE, common.STATE_DIR, common.AGENTS[:] = keep
 
     def test_real_worker(t):
         """fleet.worker itself: a close miss goes in line and frees its slot, another is a result."""
@@ -382,7 +382,7 @@ class Talk(unittest.TestCase):
 
     def test_talk(t):
         a, b, c = '82000010', '82000020', '82000030'
-        keep = {m: {k: getattr(m, k) for k in ks} for m, ks in ((harness, ('packet', 'TOOLS', 'RULES')), (compile_compare, ('compile_text',)),
+        keep = {m: {k: getattr(m, k) for k in ks} for m, ks in ((harness, ('packet', 'STATE_DIR', 'RULES')), (compile_compare, ('compile_text',)),
                                                                (model_calls, ('ask', 'log_event')), (common, ('log', 'helper_note')),
                                                                (harness.config, ('line',)))}
         ws, sent, won, d = dict(harness.BACKENDS), [], [], R.tempfile.mkdtemp()
@@ -404,7 +404,7 @@ class Talk(unittest.TestCase):
                 return compile_compare.Run('error C2065: x')   # its source doesn't compile today
             n = [int(x) for x in R.re.findall(r'return (\d)', s)]
             return listing(n[0] if n else 7, 9)
-        compile_compare.compile_text, harness.packet, model_calls.ask, harness.TOOLS = compile_text, (lambda *x: 'PACKET'), ask, d
+        compile_compare.compile_text, harness.packet, model_calls.ask, harness.STATE_DIR = compile_text, (lambda *x: 'PACKET'), ask, d
         model_calls.log_event, common.log, common.helper_note, harness.config.line = (lambda *x, **k: None), (lambda *x: None), (lambda *x: None), (lambda w, i: 'u/big (m1)')
         sleep, helper.time.sleep = helper.time.sleep, lambda s: None
         try:

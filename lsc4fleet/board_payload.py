@@ -152,7 +152,7 @@ TOOLS = {}   # (repo, its tools/ id, the OK'd commit) -> tools/ commits since, w
 
 
 def git_out(*a, d=None):
-    r = subprocess.run([pinning.exe('git'), '-C', d or config.WT, *a], capture_output=True, text=True, encoding='utf-8', errors='replace',
+    r = subprocess.run([pinning.exe('git'), '-C', d or config.CPP_CLONE, *a], capture_output=True, text=True, encoding='utf-8', errors='replace',
                        creationflags=config.NOWIN)
     if r.returncode:
         raise RuntimeError(r.stderr.strip()[-200:])
@@ -164,7 +164,7 @@ def tools_change(s):
     commits}}, commits newest first (up to 5; none when this clone lacks the history). Until this PC's own settings page
     OKs it, the fleet claims and compiles nothing and runs none of that repo's tools; the board shows why."""
     seen, out = tools_hold.tools_seen(), {}
-    for w, d, k in (('cpp', config.WT, 'cpp_repo'), ('rust', config.RN, 'rust_repo')):
+    for w, d, k in (('cpp', config.CPP_CLONE, 'cpp_repo'), ('rust', config.RUST_CLONE, 'rust_repo')):
         t, was = tools_hold.tools_tree(d), seen.get(w) or {}
         if not tools_hold.tool_hold(w,d,t,was):
             continue

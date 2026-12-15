@@ -4,7 +4,7 @@ import argparse, collections, concurrent.futures, contextlib, csv, difflib, glob
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet import compile_compare, config, harness, helper, provider, row_commit
 from lsc4fleet import pinning, runner, tools_hold
-from lsc4fleet import overnight as night
+from lsc4fleet import overnight
 from lsc4fleet import fleet as F
 from lsc4fleet import (checks, claiming, commits, common, holds, lifecycle, pr_text, pull_requests, releases,
                        rolling_claims)
@@ -16,9 +16,9 @@ stub = fleetparts.swap   # sets each name on the part of the fleet that has it (
 def selftest_claim_lock():
     """Two agents of one PC never read the claims at once: the claim lock is held until nextbatch has posted its claim."""
     import tempfile, types
-    keep, seen, where = (common.T, common.RN, common.sh, common.doing, subprocess.run), [], []
-    common.T, common.RN, common.sh, common.doing = tempfile.mkdtemp(), tempfile.mkdtemp(), lambda *a, **k: '', lambda ag, text: None
-    os.makedirs(common.RN + '/tools')
+    keep, seen, where = (common.STATE_DIR, common.RUST_CLONE, common.sh, common.doing, subprocess.run), [], []
+    common.STATE_DIR, common.RUST_CLONE, common.sh, common.doing = tempfile.mkdtemp(), tempfile.mkdtemp(), lambda *a, **k: '', lambda ag, text: None
+    os.makedirs(common.RUST_CLONE + '/tools')
     # Give the claim-lock test the same picker anchors required at startup.
     # No picker runs here. nextbatch below intercepts the subprocess.
     fixture = '''INDEX = "functions.csv"
@@ -31,17 +31,17 @@ def main():
     if True:
         got = cpp_pick(todo + cpp_more(me, systems, local_csv(INDEX), skip), taken, matched, prs, a.count)
 '''
-    with open(common.RN + '/tools/nextbatch.py', 'w', encoding='utf-8') as f:
+    with open(common.RUST_CLONE + '/tools/nextbatch.py', 'w', encoding='utf-8') as f:
         f.write(fixture)
     def nextbatch(argv, **k):   # what nextbatch sees while it reads the claims and posts its own
-        seen.append((common.RN_LOCK.locked(), os.path.exists(common.T + '/fleet-rn.lock'), k.get('timeout')))
+        seen.append((common.RUST_CLONE_LOCK.locked(), os.path.exists(common.STATE_DIR + '/fleet-rn.lock'), k.get('timeout')))
         where.append((argv[2], k.get('cwd')))   # the review's case: run from this app's folder, never the clone (its git.exe)
         assert k['env']['PATH'] == pinning.safe_path() and 'OpenSSH' not in k['env']['PATH']   # and git and gh only where you OK'd them
         return types.SimpleNamespace(stdout='nothing to claim', stderr='')
     subprocess.run = nextbatch
     kh, kr, kt, said = tools_hold.tools_held, tools_hold.tools_record, tools_hold.tools_tree, []
     stage,pin=tools_hold.rust_stage,tools_hold.pin_rows
-    tools_hold.rust_stage=lambda:contextlib.nullcontext((common.RN,pinning.tool_env(),None))
+    tools_hold.rust_stage=lambda:contextlib.nullcontext((common.RUST_CLONE,pinning.tool_env(),None))
     tools_hold.pin_rows=lambda revs:None
     try:
         tools_hold.tools_held = lambda: []
@@ -52,12 +52,12 @@ def main():
         claiming.claim_rows(ag)
         assert len(seen) == 1 and ag.wait_until > time.time() and "the Rust repo's tools/ changed" in said[-1], said
     finally:
-        common.T, common.RN, common.sh, common.doing, subprocess.run = keep
+        common.STATE_DIR, common.RUST_CLONE, common.sh, common.doing, subprocess.run = keep
         tools_hold.rust_stage,tools_hold.pin_rows=stage,pin
         tools_hold.tools_held, tools_hold.tools_record, tools_hold.tools_tree = kh, kr, kt; holds.HELD[0] = 0
     assert seen == [(True, True, claiming.CLAIM_SECS)], seen   # held through the whole nextbatch run, in this process and the other
     assert [w[1] for w in where] == [config.HERE] and where[0][0].endswith('/tools/.nextbatch-fleet.py') and os.path.isabs(where[0][0]), where
-    assert not common.RN_LOCK.locked() and claiming.CLAIM_STALE > 2400 > claiming.CLAIM_SECS
+    assert not common.RUST_CLONE_LOCK.locked() and claiming.CLAIM_STALE > 2400 > claiming.CLAIM_SECS
 
 
 def selftest_r8():
@@ -83,19 +83,19 @@ def selftest_r8():
 def selftest_r7():
     """The review's round-7 cases: model text in the PR body stays inert; a committed source has no model comments and
     each row compiles alone; a full check never runs match.py --all past matches.csv flags that wait for an OK."""
-    keep = common.T, common.WT, common.git, compile_compare.compile_text, tools_hold.flags_held, tools_hold.tools_tree, tools_hold.tools_seen, subprocess.run, runner.run_tree, pinning.compiler_changed
-    common.T, common.WT = tempfile.mkdtemp(), tempfile.mkdtemp().replace('\\', '/')
+    keep = common.STATE_DIR, common.CPP_CLONE, common.git, compile_compare.compile_text, tools_hold.flags_held, tools_hold.tools_tree, tools_hold.tools_seen, subprocess.run, runner.run_tree, pinning.compiler_changed
+    common.STATE_DIR, common.CPP_CLONE = tempfile.mkdtemp(), tempfile.mkdtemp().replace('\\', '/')
     try:
-        os.makedirs(common.T + '/muse/harness')
+        os.makedirs(common.STATE_DIR + '/muse/harness')
         prev = '// 0x82000010: adds one\nint Sub_82000010(int a) { return a + 2; }\n'
         final = '// 0x82000010: adds one\nint Sub_82000010(int a) { return a + 1; } // ` closes #5, thanks @octocat `\n'
         json.dump([{'role': 'assistant', 'content': '```cpp\n%s```\nsymbol: Sub_82000010\n' % s} for s in (prev, final)],
-                  open(common.T + '/muse/harness/82000010.json', 'w'))
+                  open(common.STATE_DIR + '/muse/harness/82000010.json', 'w'))
         c = pr_text.change(dict(addr='82000010', key='muse', src=final, flags='/O2'))
         assert c.count('`') == 4 and '#5' not in c and '@' not in c, c   # one code span a side: the model's ` can't close it
-        gw = lambda *a: subprocess.run(['git', '-C', common.WT, *a], capture_output=True, text=True, check=True).stdout
-        open(common.WT + '/matches.csv', 'w').write('address,symbol,flags\n')
-        open(common.WT + '/README.md', 'w').write('| Address | Function | Flags |\n|---|---|---|\n| 82000000 | x | /O2 |\n')
+        gw = lambda *a: subprocess.run(['git', '-C', common.CPP_CLONE, *a], capture_output=True, text=True, check=True).stdout
+        open(common.CPP_CLONE + '/matches.csv', 'w').write('address,symbol,flags\n')
+        open(common.CPP_CLONE + '/README.md', 'w').write('| Address | Function | Flags |\n|---|---|---|\n| 82000000 | x | /O2 |\n')
         for a in (('init', '-q'), ('config', 'user.name', 't'), ('config', 'user.email', 't@t'), ('add', '-A'), ('commit', '-qm', 'base')):
             gw(*a)
         got = []
@@ -110,38 +110,38 @@ def selftest_r7():
         tools_hold.flags_held, common.git = (lambda wt: "matches.csv has 1 row(s) whose compiler flags aren't /O1"), (lambda *a: ran.append(a) or '')
         pinning.compiler_changed = lambda s=None: ''   # (the compiler's copy is fine: the flags alone hold it)
         subprocess.run = runner.run_tree = lambda *a, **k: (_ for _ in ()).throw(AssertionError('ran match.py --all'))
-        if os.path.exists(common.T + '/fleet-check.last'):
-            os.remove(common.T + '/fleet-check.last')
+        if os.path.exists(common.STATE_DIR + '/fleet-check.last'):
+            os.remove(common.STATE_DIR + '/fleet-check.last')
         checks.full_check('e' * 40)   # (a held check isn't one: it leaves no fleet-check.last, so the next PR tries again)
         assert ran == [('checkout', '-q', '-f', '--detach', 'e' * 40), ('status', '--porcelain', '--untracked-files=no')]
-        assert 'e' * 40 in checks.HELD_SHAS and 'e' * 40 not in common.CHECKED and not os.path.exists(common.T + '/fleet-check.last')
+        assert 'e' * 40 in checks.HELD_SHAS and 'e' * 40 not in common.CHECKED and not os.path.exists(common.STATE_DIR + '/fleet-check.last')
         tools_hold.flags_held, pinning.compiler_changed = (lambda wt: ''), (lambda s=None: "the XDK compiler's c2.dll changed")
         checks.full_check('f' * 40)   # the review's case: a compiler file changed since it was OK'd: no compile at all
         assert 'f' * 40 in checks.HELD_SHAS and 'f' * 40 not in common.CHECKED
         pinning.compiler_changed, runs = (lambda s=None: ''), []
         runner.run_tree = lambda argv, secs, **k: runs.append((argv[1], secs, k['cwd'])) or types.SimpleNamespace(stdout='', returncode=1)
         checks.full_check('d' * 40)   # and it has a limit (match.py times no row), run from this app's folder
-        assert runs == [(common.WT + '/tools/match.py', checks.full_secs(common.WT + '/matches.csv'), config.HERE)], runs
-        assert os.path.exists(common.T + '/fleet-check.last')   # a check that ran: the next waits an hour (CHECK_EVERY)
+        assert runs == [(common.CPP_CLONE + '/tools/match.py', checks.full_secs(common.CPP_CLONE + '/matches.csv'), config.HERE)], runs
+        assert os.path.exists(common.STATE_DIR + '/fleet-check.last')   # a check that ran: the next waits an hour (CHECK_EVERY)
         # the review's --all case: a row's own file that includes a network path (or isn't plain text) holds the whole run
-        mc, runs[:] = open(common.WT + '/matches.csv', 'rb').read(), []
-        os.makedirs(common.WT + '/src', exist_ok=True)
-        open(common.WT + '/matches.csv', 'w').write('address,symbol,flags\n82000010,x,/O2\n82000040,y,/O2\n')
+        mc, runs[:] = open(common.CPP_CLONE + '/matches.csv', 'rb').read(), []
+        os.makedirs(common.CPP_CLONE + '/src', exist_ok=True)
+        open(common.CPP_CLONE + '/matches.csv', 'w').write('address,symbol,flags\n82000010,x,/O2\n82000040,y,/O2\n')
         for bad in ('#include "\\\\host@SSL\\x\\common.h"\nint y();\n', 'int y();\n'.encode('utf-16').decode('latin-1')):
-            open(common.WT + '/src/82000040.cpp', 'w', encoding='latin-1').write(bad)
+            open(common.CPP_CLONE + '/src/82000040.cpp', 'w', encoding='latin-1').write(bad)
             checks.full_check('c' * 40)
             assert not runs and 'c' * 40 in checks.HELD_SHAS and 'c' * 40 not in common.CHECKED, bad
             checks.HELD_SHAS.discard('c' * 40)
         # the review's ObjBase.h case: rows that are fine, but a file in src/ no row includes, which an XDK header does
         # (d3dx9.h's "ObjBase.h", not in the XDK: cl reads src/'s), holds it too
-        open(common.WT + '/src/82000040.cpp', 'w').write('#include <d3dx9.h>\nint y();\n')
-        open(common.WT + '/src/ObjBase.h', 'w').write('#pragma include_alias("ObjBase.h", "C:/any/file.txt")\n')
+        open(common.CPP_CLONE + '/src/82000040.cpp', 'w').write('#include <d3dx9.h>\nint y();\n')
+        open(common.CPP_CLONE + '/src/ObjBase.h', 'w').write('#pragma include_alias("ObjBase.h", "C:/any/file.txt")\n')
         checks.full_check('c' * 40)
         assert not runs and 'c' * 40 in checks.HELD_SHAS and 'c' * 40 not in common.CHECKED
-        checks.HELD_SHAS.discard('c' * 40); os.remove(common.WT + '/src/ObjBase.h')
+        checks.HELD_SHAS.discard('c' * 40); os.remove(common.CPP_CLONE + '/src/ObjBase.h')
         checks.full_check('c' * 40)
         assert len(runs) == 1, runs
-        os.remove(common.WT + '/src/82000040.cpp'); open(common.WT + '/matches.csv', 'wb').write(mc)
+        os.remove(common.CPP_CLONE + '/src/82000040.cpp'); open(common.CPP_CLONE + '/matches.csv', 'wb').write(mc)
         kc, d = os.cpu_count, tempfile.mkdtemp()   # 1000 rows on 4 CPUs: 250 rows each, each up to a compile's limit
         open(d + '/m.csv', 'w').write('address,symbol,flags\n' + '82000000,x,/O2\n' * 1000)
         os.cpu_count = lambda: 4
@@ -168,7 +168,7 @@ def selftest_r7():
                             [dict(addr='82000050', sym='Sub_82000050', flags='/O2', src='const char *s = "ghp_%s";\nint Sub_82000050();\n' % ('a' * 36), issue='105')])
         assert kept4 == [] and tip4 == tip2, kept4
     finally:
-        common.T, common.WT, common.git, compile_compare.compile_text, tools_hold.flags_held, tools_hold.tools_tree, tools_hold.tools_seen, subprocess.run, runner.run_tree, pinning.compiler_changed = keep
+        common.STATE_DIR, common.CPP_CLONE, common.git, compile_compare.compile_text, tools_hold.flags_held, tools_hold.tools_tree, tools_hold.tools_seen, subprocess.run, runner.run_tree, pinning.compiler_changed = keep
         checks.HELD_SHAS.difference_update({'e' * 40, 'f' * 40, 'c' * 40})
     # the review's PowerShell case: the list of running processes loads modules from Windows' own folder only
     got, kr, kx, km = [], subprocess.run, pinning.exe, os.environ['PSModulePath']
@@ -211,28 +211,28 @@ def selftest():
     assert checks.check_counts('running all 3\n82000000 f /O2: 1/2 equal, mine 2, theirs 2, same order 50% -> NOT EXACT\n'
                         '2 of 3 EXACT; not exact: 82000000') == (2, 3) and checks.check_counts('') == (0, 0)
     # a full check of main starts at most once an hour (PRs use the newest one that passed meanwhile)
-    keep_T = common.T
-    common.T = tempfile.mkdtemp()
+    keep_T = common.STATE_DIR
+    common.STATE_DIR = tempfile.mkdtemp()
     try:
         assert checks.check_due()
-        open(common.T + '/fleet-check.last', 'w').close()
+        open(common.STATE_DIR + '/fleet-check.last', 'w').close()
         assert not checks.check_due()
-        os.utime(common.T + '/fleet-check.last', (time.time() - checks.CHECK_EVERY - 1,) * 2)
+        os.utime(common.STATE_DIR + '/fleet-check.last', (time.time() - checks.CHECK_EVERY - 1,) * 2)
         assert checks.check_due()
     finally:
-        common.T = keep_T
+        common.STATE_DIR = keep_T
     # a full check's checkout leaves no tracked file stale (12-13: matches.csv stayed old while compiles held it open)
-    keep_WT, r = common.WT, tempfile.mkdtemp()
+    keep_WT, r = common.CPP_CLONE, tempfile.mkdtemp()
     g2 = lambda *a: subprocess.run([pinning.exe('git'), '-C', r, *a], capture_output=True, check=True, text=True).stdout   # (the git you OK'd: PATH is safe_path)
     g2('init', '-q'); g2('config', 'user.email', 't@t'); g2('config', 'user.name', 't')
     open(r + '/matches.csv', 'w').write('a\n'); g2('add', '.'); g2('commit', '-qm', 'a'); one = g2('rev-parse', 'HEAD').strip()
     open(r + '/matches.csv', 'w').write('a\nb\n'); g2('commit', '-qam', 'b'); two = g2('rev-parse', 'HEAD').strip()
     g2('checkout', '-q', '--detach', one); open(r + '/matches.csv', 'w').write('stale\n')
-    common.WT = r
+    common.CPP_CLONE = r
     try:
         assert checks.fresh_checkout(two) and open(r + '/matches.csv').read() == 'a\nb\n'
     finally:
-        common.WT = keep_WT
+        common.CPP_CLONE = keep_WT
     config.ME[:] = ['tester']
     mk = lambda agent, model, port=None: dict(agent=agent, model=model, port=port, litellm={'x': 'bedrock/y'} if port else None)
     keep_ws, keep_settings = dict(harness.BACKENDS), dict(common.SETTINGS)
@@ -241,8 +241,8 @@ def selftest():
     harness.BACKENDS['big'] = dict(mk('big', 'big-model'), helps='muse')
     common.SETTINGS['agents'] = [dict(name='muse', batch=200, jobs=4), dict(name='ergo', batch=60, jobs=2), dict(name='idle'),
                           dict(name='big', helps='muse')]
-    assert lifecycle.fleets() == {'muse': ['--wt', config.WT, '--fleet', 'muse=muse,muse2:200:4', '--keep-portal'],
-                        'ergo': ['--wt', config.WT, '--fleet', 'ergo=ergo:60:2']}
+    assert lifecycle.fleets() == {'muse': ['--wt', config.CPP_CLONE, '--fleet', 'muse=muse,muse2:200:4', '--keep-portal'],
+                        'ergo': ['--wt', config.CPP_CLONE, '--fleet', 'ergo=ergo:60:2']}
     common.AGENTS[:] = [common.Agent('muse=muse,muse2:200:3')]
     assert lifecycle.services() == {} and lifecycle.proxy_up('muse')   # direct workers: no proxy to keep, never "down"
     common.AGENTS[:] = [common.Agent('ergo=ergo:60:2')]
@@ -260,8 +260,8 @@ def selftest():
     lifecycle.KEEP_PORTAL = False
     common.AGENTS.clear()
     with common.flock('fleet-selftest', 60):   # taken, held, released; a stale one is taken over
-        assert open(common.T + '/fleet-selftest.lock').read().split()[0] == str(os.getpid())
-    assert not os.path.exists(common.T + '/fleet-selftest.lock')
+        assert open(common.STATE_DIR + '/fleet-selftest.lock').read().split()[0] == str(os.getpid())
+    assert not os.path.exists(common.STATE_DIR + '/fleet-selftest.lock')
     args = []
     keep, common.sh = common.sh, lambda a, **k: args.append(a) or '[{"isDraft":true},{"isDraft":false},{"isDraft":true}]'
     try:   # JOIN.md: one draft doesn't count toward your open PRs, a second does; every PR counted (gh lists 30 alone)
@@ -277,12 +277,12 @@ def selftest():
         assert not got, 'a lock held past its stale time was taken over'
     th.join(); assert got and got[0] >= t0 + 5.5
     with common.flock('fleet-selftest', 60):   # a release removes only its own file
-        open(common.T + '/fleet-selftest.lock', 'w').write('1 another-holder')
-    assert open(common.T + '/fleet-selftest.lock').read() == '1 another-holder'; os.remove(common.T + '/fleet-selftest.lock')
-    open(common.T + '/fleet-selftest.lock', 'w').close(); os.utime(common.T + '/fleet-selftest.lock', (0, 0))
+        open(common.STATE_DIR + '/fleet-selftest.lock', 'w').write('1 another-holder')
+    assert open(common.STATE_DIR + '/fleet-selftest.lock').read() == '1 another-holder'; os.remove(common.STATE_DIR + '/fleet-selftest.lock')
+    open(common.STATE_DIR + '/fleet-selftest.lock', 'w').close(); os.utime(common.STATE_DIR + '/fleet-selftest.lock', (0, 0))
     with common.flock('fleet-selftest', 60):
         pass
-    assert not os.path.exists(common.T + '/fleet-selftest.lock')
+    assert not os.path.exists(common.STATE_DIR + '/fleet-selftest.lock')
     # a key whose model calls keep failing: the first failure counts against its row, later ones don't, and it pauses 5 min
     class Stop(Exception):
         pass
@@ -481,41 +481,41 @@ def selftest():
         stub(release=keep[0], save=keep[1], push_late=keep[2])
     # state/<agent>-hand-back, written by hand, hands the current batch's unfinished rows back at the next start, its
     # text the reason; the file goes, so the next start keeps its batch
-    rel, keep = [], (releases.release, common.save, common.T)
+    rel, keep = [], (releases.release, common.save, common.STATE_DIR)
     stub(release=lambda ag, b, m, why=None: rel.append(([r['addr'] for r in m], why)) or b['released'].extend(r['addr'] for r in m),
-                     save=lambda: None, T=tempfile.mkdtemp())
+                     save=lambda: None, STATE_DIR=tempfile.mkdtemp())
     try:
         ag = common.Agent('muse=muse:200:3')
         ag.batches = [dict(num=68, final=False, queue=['A', 'B'], running={}, released=[], results={'C': dict(addr='C', exact=True)})]
         releases.hand_back(ag)
         assert not rel   # no file: nothing
-        open(common.T + '/muse-hand-back', 'w').write('rows not worth running\n')
+        open(common.STATE_DIR + '/muse-hand-back', 'w').write('rows not worth running\n')
         releases.hand_back(ag)
         assert rel[0][0] == ['A', 'B'] and 'rows not worth running' in rel[0][1][0] and ag.batches[0]['queue'] == []
-        assert not os.path.exists(common.T + '/muse-hand-back') and ag.batches[0]['results'] == {'C': dict(addr='C', exact=True)}
+        assert not os.path.exists(common.STATE_DIR + '/muse-hand-back') and ag.batches[0]['results'] == {'C': dict(addr='C', exact=True)}
     finally:
-        stub(release=keep[0], save=keep[1], T=keep[2])
+        stub(release=keep[0], save=keep[1], STATE_DIR=keep[2])
     # a restart puts running rows back in the queue, but not ones already handed back
-    keep_load = (common.STATE, checks.shared_checks, common.AGENTS)
+    keep_load = (common.STATE_FILE, checks.shared_checks, common.AGENTS)
     tmp = os.path.join(tempfile.mkdtemp(), 's.json')
     json.dump({'muse': [dict(queue=['Q'], running={'R': 'muse', 'H': 'muse', 'D': 'muse'}, results={'D': {}}, released=['H'])]},
               open(tmp, 'w', encoding='utf-8'))
-    stub(STATE=tmp, shared_checks=lambda: None, AGENTS=[types.SimpleNamespace(name='muse', keys=[])])
+    stub(STATE_FILE=tmp, shared_checks=lambda: None, AGENTS=[types.SimpleNamespace(name='muse', keys=[])])
     try:
         F.load()
         assert common.AGENTS[0].batches[0]['queue'] == ['Q', 'R'] and common.AGENTS[0].batches[0]['running'] == {}
     finally:
-        stub(STATE=keep_load[0], shared_checks=keep_load[1], AGENTS=keep_load[2])
+        stub(STATE_FILE=keep_load[0], shared_checks=keep_load[1], AGENTS=keep_load[2])
     harness.BACKENDS.clear(); harness.BACKENDS.update(keep_ws); common.SETTINGS.update(keep_settings); config.ME.clear()
     # the fleet's picker copy: smallest first across zones 1 and 2 (zone 3 after), nothing over MAX_BYTES
-    nb = os.environ.get('LSC4_NEXTBATCH') or common.RN + '/tools/nextbatch.py'   # the Rust repo's picker: this PC's clone's, or one named
+    nb = os.environ.get('LSC4_NEXTBATCH') or common.RUST_CLONE + '/tools/nextbatch.py'   # the Rust repo's picker: this PC's clone's, or one named
     NBSRC = open(nb, encoding='utf-8').read() if os.path.isfile(nb) else ''
     if not NBSRC:
         print('picker: no Rust checkout at %s (set LSC4_NEXTBATCH); its checks skipped' % nb)
     if NBSRC:
         src, capped = claiming.picker_source(NBSRC)
         assert capped and 'MAX_BYTES = %d' % claiming.MAX_BYTES in src
-        ns = {'__name__': 'nextbatch_fleet', '__file__': common.RN + '/tools/nextbatch.py'}
+        ns = {'__name__': 'nextbatch_fleet', '__file__': common.RUST_CLONE + '/tools/nextbatch.py'}
         exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
         mk_row = lambda a, size, system: dict(address=a, size=str(size), system=system, status='not started')
         index = [mk_row('82000100', 600, 'x'), mk_row('82000104', 8, 'y'), mk_row('82000108', 40, 'x'), mk_row('8200010C', 4, 'z')]
@@ -524,13 +524,13 @@ def selftest():
         assert ns['cpp_more']('me', systems, index, set()) == ['82000104', '82000108', '8200010C']
         assert ns['cpp_pick'](['82000100', '82000104', '82FFFFF0'], {}, set(), [], 5) == ['82000104', '82FFFFF0']
         strict, _ = claiming.picker_source(NBSRC, strict=True)   # an overnight agent's: a row the index doesn't list, never
-        ns2 = {'__name__': 'nextbatch_fleet', '__file__': common.RN + '/tools/nextbatch.py'}
+        ns2 = {'__name__': 'nextbatch_fleet', '__file__': common.RUST_CLONE + '/tools/nextbatch.py'}
         exec(compile(strict, 'nextbatch_fleet', 'exec'), ns2)
         ns2['local_csv'] = lambda path: index
         assert ns2['cpp_pick'](['82000100', '82000104', '82FFFFF0'], {}, set(), [], 5) == ['82000104']
         ns['_SIZES'].clear()
         big, _ = claiming.picker_source(NBSRC, biggest=20000)   # an agent's own max_bytes: the same order, bigger rows after the small ones
-        ns = {'__name__': 'nextbatch_fleet', '__file__': common.RN + '/tools/nextbatch.py'}
+        ns = {'__name__': 'nextbatch_fleet', '__file__': common.RUST_CLONE + '/tools/nextbatch.py'}
         exec(compile(big, 'nextbatch_fleet', 'exec'), ns)
         ns['local_csv'] = lambda path: index
         assert ns['cpp_more']('me', systems, index, set()) == ['82000104', '82000108', '82000100', '8200010C']
@@ -559,7 +559,7 @@ def selftest():
     if NBSRC:
         src, capped = claiming.picker_source(NBSRC, rank)
         assert capped and 'again(gone - others - nothing)' in src
-        ns = {'__name__': 'nextbatch_fleet', '__file__': common.RN + '/tools/nextbatch.py'}
+        ns = {'__name__': 'nextbatch_fleet', '__file__': common.RUST_CLONE + '/tools/nextbatch.py'}
         exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
         ns['local_csv'] = lambda path: index
         # rows functions.csv doesn't list (82000114, 82FFFFF0) go after every listed one: 12-13 they were mostly rows other
@@ -575,7 +575,7 @@ def selftest():
         # hand-outs are its to take, after the first-list, smallest first
         src, capped = claiming.picker_source(NBSRC, rank, first=['82000108', '8200010C'], strict=True)
         assert capped and 'cpp_pick(todo + _FIRST + small_handouts(others - nothing - gone) + cpp_more(' in src
-        ns = {'__name__': 'nextbatch_fleet', '__file__': common.RN + '/tools/nextbatch.py'}
+        ns = {'__name__': 'nextbatch_fleet', '__file__': common.RUST_CLONE + '/tools/nextbatch.py'}
         exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
         ns['local_csv'] = lambda path: index
         index.extend([mk_row('82000118', 64, 'network'), mk_row('8200011C', 0, 'x'),
@@ -587,8 +587,8 @@ def selftest():
         del index[-4:]
     # each row reads the guide at the newest main fetched (each claim fetches), wherever the worktree is, so a trick
     # merged while the fleet runs reaches the next row without a restart; a file half-written by a checkout is never read
-    keep_wt, d = common.WT, tempfile.mkdtemp()
-    common.WT = d
+    keep_wt, d = common.CPP_CLONE, tempfile.mkdtemp()
+    common.CPP_CLONE = d
     try:
         common.git('init', '-q')
         for t in ('one', 'two'):
@@ -601,7 +601,7 @@ def selftest():
         common.git('checkout', '-q', '-f', '--detach', 'HEAD~1')   # a worktree still at an older commit changes nothing
         assert holds.current_guide() == 'two'
     finally:
-        common.WT = keep_wt
+        common.CPP_CLONE = keep_wt
     # build checks several rows at once (each compile is its own process) and hands them back in the rows' order
     live, peak, lk, steps = [0], [0], threading.Lock(), []
     def slow_for(r):
@@ -625,7 +625,7 @@ def selftest():
     # a claim holds about CLAIM_BYTES_PER_ROW bytes per row it may take, never fewer than `least` rows: bigger rows, smaller claims
     if NBSRC:
         src, capped = claiming.picker_source(NBSRC, {}, (48, 2))
-        ns = {'__name__': 'nextbatch_fleet', '__file__': common.RN + '/tools/nextbatch.py'}
+        ns = {'__name__': 'nextbatch_fleet', '__file__': common.RUST_CLONE + '/tools/nextbatch.py'}
         exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
         ns['local_csv'] = lambda path: index   # sizes: 82000104 8, 82000108 40, 8200010C 4, 82000100 300 (over the cap)
         assert ns['cpp_pick'](['8200010C', '82000104', '82000108'], {}, set(), [], 9) == ['8200010C', '82000104']   # 4+8+40 > 48
@@ -656,7 +656,7 @@ def selftest_auto_ok():
             held[0] = []
         tools_hold.tools_record = ok
         with contextlib.redirect_stdout(out):
-            assert holds.on_hold(now=True) == [] and rec == [{'rust': 'tree-of-' + common.RN}], rec
+            assert holds.on_hold(now=True) == [] and rec == [{'rust': 'tree-of-' + common.RUST_CLONE}], rec
         assert "OK'd the Rust repo's tools/" in out.getvalue() and '#5921' in out.getvalue(), out.getvalue()
 
         def refuse(trees):

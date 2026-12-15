@@ -27,7 +27,7 @@ every batch and claim no more.
 import argparse, hashlib, json, os, re, sys, threading, time, types
 from lsc4fleet import config, harness, helper, provider
 from lsc4fleet import tools_hold
-from lsc4fleet import overnight as night
+from lsc4fleet import overnight
 from lsc4fleet import checks, claiming, common, holds, lifecycle, night_routes, pull_requests, releases
 from lsc4fleet import rolling_claims
 
@@ -56,7 +56,7 @@ def rescue(ag, key, a, guide, matched, row, r):
         return r
     hb, idle = harness.BACKENDS[h], 'waiting for a row %s misses' % ag.name.capitalize()
     try:
-        os.makedirs('%s/%s/harness' % (common.T, h), exist_ok=True)
+        os.makedirs('%s/%s/harness' % (common.STATE_DIR, h), exist_ok=True)
         common.log('%s %s: %s takes one more try' % (key, row[1], h))
         common.helper_note(h, 'one more try at %s, which %s missed' % (row[1], ag.by(key)))
         r2 = harness.work(types.SimpleNamespace(**dict(vars(a), worker=h, passes=1, used=0)), guide, matched, row)
@@ -79,7 +79,7 @@ def rescue(ag, key, a, guide, matched, row, r):
 
 
 def load():
-    old = json.load(open(common.STATE, encoding='utf-8')) if os.path.exists(common.STATE) else {}
+    old = json.load(open(common.STATE_FILE, encoding='utf-8')) if os.path.exists(common.STATE_FILE) else {}
     checks.shared_checks()
     for a in common.AGENTS:
         a.batches = old.get(a.name, [])
@@ -97,7 +97,7 @@ def compiled(ag, b):
     start their budget over (search.work_row); their best source is read back as any earlier one is."""
     used = {}
     for k in ag.keys:
-        f = '%s/%s/harness/events.jsonl' % (common.T, k)
+        f = '%s/%s/harness/events.jsonl' % (common.STATE_DIR, k)
         for l in open(f, encoding='utf-8', errors='replace') if os.path.exists(f) else ():
             try:
                 e = json.loads(l)
@@ -109,7 +109,7 @@ def compiled(ag, b):
 
 
 def worker(ag, key):
-    a = types.SimpleNamespace(worker=key, wt=common.WT, issue='105', rounds=8, seed=True, passes=2)
+    a = types.SimpleNamespace(worker=key, wt=common.CPP_CLONE, issue='105', rounds=8, seed=True, passes=2)
     while True:
         while 'cpp' in holds.on_hold():   # no compiles while the C++ team's changed tools/ waits for your OK (a Rust one: no claims)
             time.sleep(30)
@@ -168,7 +168,7 @@ def worker(ag, key):
 
 
 def tick(ag):
-    if common.routed(ag) and night.policy()['mode'] in ('pause','complete'):
+    if common.routed(ag) and overnight.policy()['mode'] in ('pause','complete'):
         return
     if common.routed(ag):
         for batch in ag.batches:
@@ -214,20 +214,20 @@ def supervise(ag):
         except Exception as e:   # GitHub or git hiccup: log it, try again next minute
             common.log('%s: %s' % (ag.name, e))
             if common.routed(ag):
-                night.event('Supervisor · '+config.scrub(config.paths(str(e)))[:155])
+                overnight.event('Supervisor · '+config.scrub(config.paths(str(e)))[:155])
         time.sleep(60)
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--wt', default=config.WT); ap.add_argument('--fleet', action='append', default=[])
+    ap.add_argument('--wt', default=config.CPP_CLONE); ap.add_argument('--fleet', action='append', default=[])
     ap.add_argument('--up', action='store_true')
     ap.add_argument('--status', action='store_true'); ap.add_argument('--portal', action='store_true'); ap.add_argument('--open', action='store_true')
     ap.add_argument('--keep-portal', action='store_true'); ap.add_argument('--restart')
     ap.add_argument('--stop', nargs='?', const='', default=None)
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    os.makedirs(common.T, exist_ok=True)
+    os.makedirs(common.STATE_DIR, exist_ok=True)
     if a.up:
         return lifecycle.up()
     if a.portal:
@@ -238,20 +238,20 @@ def main():
         return lifecycle.restart(a.restart)
     if a.stop is not None:
         return lifecycle.stop(a.stop or None)
-    common.WT, lifecycle.KEEP_PORTAL = a.wt.replace('\\', '/'), a.keep_portal
+    common.CPP_CLONE, lifecycle.KEEP_PORTAL = a.wt.replace('\\', '/'), a.keep_portal
     assert 'noreply.github.com' in common.git('config', 'user.email'), 'commits need your GitHub noreply address: press "Set up repos"'
     common.FORK = common.fork()
     if common.FORK:
         common.log("you can't push to %s: batch branches go to your fork %s" % (common.CPP, common.FORK))
     UP_AT[0] = time.time()
     common.AGENTS.extend(common.Agent(s) for s in a.fleet)
-    common.STATE ='%s/fleet-state-%s.json' % (common.T, '-'.join(g.name for g in common.AGENTS))
-    night.init()
+    common.STATE_FILE ='%s/fleet-state-%s.json' % (common.STATE_DIR, '-'.join(g.name for g in common.AGENTS))
+    overnight.init()
     for ag in common.AGENTS:
-        ag.night = ag.name == 'muse' and harness.BACKENDS[ag.keys[0]].get('overnight') is True   # (settings: Overnight mode)
+        ag.overnight = ag.name == 'muse' and harness.BACKENDS[ag.keys[0]].get('overnight') is True   # (settings: Overnight mode)
         if common.routed(ag):
-            night.buffer_telemetry()
-            ag.instance=open(common.T+'/overnight-muse.lock','a+b')
+            overnight.buffer_telemetry()
+            ag.instance=open(common.STATE_DIR+'/overnight-muse.lock','a+b')
             ag.instance.seek(0)
             if os.name == 'nt':
                 import msvcrt
@@ -275,16 +275,16 @@ def main():
                     batch['row_pin']=tools_hold.pin_rows()
                 for oid in batch['row_pin']:
                     tools_hold.pinned_bytes(oid)
-        ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.WT + '/matches.csv').read().splitlines()[1:]}
+        ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.CPP_CLONE + '/matches.csv').read().splitlines()[1:]}
         if common.routed(ag):
             night_routes.recover_claims(ag)
-            for m in night.MODELS:
+            for m in overnight.MODELS:
                 harness.BACKENDS[m]=dict(agent=m,connect='claude-cli',api_model=m,model=m,loop='search',port=None)
-                os.makedirs(common.T+'/'+m+'/harness',exist_ok=True)
+                os.makedirs(common.STATE_DIR+'/'+m+'/harness',exist_ok=True)
             for k in ag.keys:
                 harness.BACKENDS[k]['loop']='search'
-            with night.db() as c:
-                previous=night.get(c,'view',{})
+            with overnight.db() as c:
+                previous=overnight.get(c,'view',{})
             for b in ag.batches:
                 if not b['settled']:
                     night_routes.recover_clocks(b,previous)
@@ -293,20 +293,20 @@ def main():
                     old=[r for r in b['rows'] if r[1] not in b.get('tiers',{}) and r[1] in b['results']
                          and not b['results'][r[1]].get('excluded') and 0<r[2]<=claiming.max_bytes(ag) and r[2]%4==0]
                     if old:
-                        b.setdefault('tiers',{}).update(night.classify_batch(old))
+                        b.setdefault('tiers',{}).update(overnight.classify_batch(old))
             with common.LOCK:
                 common.save()
             threading.Thread(target=night_routes.watch_night,args=(ag,),daemon=True).start()
-        ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.WT + '/matches.csv').read().splitlines()[1:]}
+        ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.CPP_CLONE + '/matches.csv').read().splitlines()[1:]}
         for k in ag.keys:
-            os.makedirs('%s/%s/harness' % (common.T, k), exist_ok=True)
+            os.makedirs('%s/%s/harness' % (common.STATE_DIR, k), exist_ok=True)
             p = provider.pace(harness.BACKENDS[k])
             for _ in range(type(p).MOST + type(p).MOST // 4 if p else ag.jobs):   # (an adaptive key's threads mostly wait for their turn)
                 threading.Thread(target=night_routes.solve_overnight if common.routed(ag) else worker, args=(ag, k), daemon=True).start()
         if common.routed(ag):   # the one Claude worker: rows Muse hands over
             threading.Thread(target=night_routes.solve_overnight, args=(ag,), daemon=True).start()
         for w in helper.helpers(ag.name):
-            os.makedirs('%s/%s/harness' % (common.T, w), exist_ok=True)
+            os.makedirs('%s/%s/harness' % (common.STATE_DIR, w), exist_ok=True)
             threading.Thread(target=helper.run, args=(ag, w), daemon=True).start()
     threading.Thread(target=checks.base, daemon=True).start()   # the first full check runs while the first batch does
     threading.Thread(target=lifecycle.keepup, daemon=True).start()
@@ -319,13 +319,13 @@ def main():
     for ag in common.AGENTS:   # one supervisor per agent: a 10-minute nextbatch claim for one never holds up another
         threading.Thread(target=supervise, args=(ag,), daemon=True).start()
     while True:
-        if (any(common.routed(g) for g in common.AGENTS) and night.policy()['mode'] == 'drain'
+        if (any(common.routed(g) for g in common.AGENTS) and overnight.policy()['mode'] == 'drain'
                 and all(all(x['settled'] for x in g.batches) for g in common.AGENTS)):
-            night.event('Drain completed')
-            night.flush_telemetry()
+            overnight.event('Drain completed')
+            overnight.flush_telemetry()
             return
         if os.path.exists(common.STOP) and all(not g.cur() and all(x['settled'] for x in g.batches) for g in common.AGENTS):
-            night.flush_telemetry()
+            overnight.flush_telemetry()
             common.log('fleet.stop: every batch is finished; stopping'); return
         time.sleep(60)
 

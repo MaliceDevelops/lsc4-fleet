@@ -41,7 +41,7 @@ def names():
     with tools_hold.batch_index([decoder,index]) as f:
         for r in csv.DictReader(f):
             n[int(r['address'], 16)] = (r['name'] or '-') + ' [' + r['system'] + ']'
-    with open(config.WT + '/matches.csv', newline='') as f:
+    with open(config.CPP_CLONE + '/matches.csv', newline='') as f:
         for r in csv.DictReader(f):
             a = int(r['address'], 16)
             n[a] = n.get(a, '') + ' {cpp ' + r['symbol'] + '}'

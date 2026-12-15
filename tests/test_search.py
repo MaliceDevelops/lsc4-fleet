@@ -8,7 +8,7 @@ from lsc4fleet import config   # the real one: the checks of a source are the ha
 real_workers = config.workers
 STUBS = dict(workers=lambda s=None: {}, keys=lambda: {'mikus_1': 'a-saved-key'})   # no settings or keys of this PC
 with patch.multiple(config, **STUBS):   # harness reads config.workers() as it is imported
-    from lsc4fleet import compile_compare, model_calls, harness as h
+    from lsc4fleet import compile_compare, model_calls, harness
     from tests import harnessparts
     from lsc4fleet import provider
     from lsc4fleet import search
@@ -43,7 +43,7 @@ def build(wt, src, addr, sym, flags):
     """A stub compiler: each `rN = K;` in the file is one `li`; a barrier puts r5 and r6 back in order."""
     if 'oops' in src:
         return 'x.cpp(1) : error C2065: oops'
-    got = ['li r%s, %s' % m for m in h.re.findall(r'r(\d) = (\d);', src)]
+    got = ['li r%s, %s' % m for m in harness.re.findall(r'r(\d) = (\d);', src)]
     if 'Barrier();' in src:
         got.sort()
     return listing(got + ['blr'], GAME)
@@ -75,9 +75,9 @@ class Tests(unittest.TestCase):
                 k = next(n)
                 return answers(k) if callable(answers) else answers[min(k, len(answers) - 1)]
             args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=rounds, passes=2, used=used)
-            with harnessparts.patch(TOOLS=d, MAPLE=d, packet=lambda *a: packet, ask=ask,
+            with harnessparts.patch(STATE_DIR=d, MAPLE=d, packet=lambda *a: packet, ask=ask,
                                 compile_text=lambda wt, src, addr, sym, flags: compiled(compiler(wt, src, addr, sym, flags), addr), BACKENDS={'w': dict(info, loop='search')}):
-                r = h.work(args, '## Register choice\n- **Wrong li** -> write the li constant (82000000)\n', {}, row)
+                r = harness.work(args, '## Register choice\n- **Wrong li** -> write the li constant (82000000)\n', {}, row)
                 self.assertEqual(Path(d, 'w/harness/%s.exact.json' % row[1]).exists(), r['exact'])
                 self.log = json.loads(Path(d, 'w/harness/%s.json' % row[1]).read_text()) if sent else []
             ev = [json.loads(l) for l in Path(d, 'w/harness/events.jsonl').read_text().splitlines()]
@@ -118,7 +118,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(search.candidates(reply(bad + '\n' + base), 4)[0], [], bad)
         self.assertEqual(len(search.candidates(reply('#include <xtl.h>\n#include "common.h"\n' + base), 4)[0]), 1)
         self.assertEqual(search.candidates('no code', 4)[0], [])
-        self.assertEqual(h.parse_reply(reply(base, ok))[0].strip(), base)   # the variant's fences are no cpp block
+        self.assertEqual(harness.parse_reply(reply(base, ok))[0].strip(), base)   # the variant's fences are no cpp block
 
     def test_fake_verdict(self):
         """A source can make cl print a summary of its own: only match.py's last line and exit code count."""
@@ -139,7 +139,7 @@ class Tests(unittest.TestCase):
         long = ['li r3, %d' % k for k in range(60)] + ['blr']
 
         def rising(wt, src, addr, sym, flags):   # one more instruction right each time: it goes on, but not forever
-            k = int(h.re.search(r'k(\d+)', src)[1])
+            k = int(harness.re.search(r'k(\d+)', src)[1])
             return listing(long[:k + 1] + ['nop'] * (60 - k), long)
         r, _, _ = self.run_row(lambda k: reply('int k%d;' % k), compiler=rising, rounds=50, local_tries=0)
         self.assertEqual(r['runs'], 20 + search.STRETCH)
@@ -289,7 +289,7 @@ void f(int* p) {
         p[i] = 0;
     return;
 }'''
-        at = sorted({int(h.re.search(r'lines? (\d+)', why)[1]) for _, why in search.barriers(src, compiled(listing(['nop'], ['blr'])))})
+        at = sorted({int(harness.re.search(r'lines? (\d+)', why)[1]) for _, why in search.barriers(src, compiled(listing(['nop'], ['blr'])))})
         self.assertEqual(at, [4])   # never inside an unbraced branch, after a return, or before a keyword
         for text, _ in search.barriers(src, compiled(listing(['nop'], ['blr']))):
             rest = [l for l in text.splitlines() if 'Barrier' not in l]
@@ -323,7 +323,7 @@ void f(int* p) {
         fake = types.SimpleNamespace(time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s), strftime=model_calls.time.strftime)
         w = dict(connect='direct', api_model='m', key='k', url='http://127.0.0.1/x', max_tokens=5)
         with patch.object(model_calls, 'time', fake), patch.object(model_calls.urllib.request, 'urlopen', answer), \
-                patch.dict(h.BACKENDS, {'a': w, 'b': w}), patch.dict(model_calls.REST, clear=True):
+                patch.dict(harness.BACKENDS, {'a': w, 'b': w}), patch.dict(model_calls.REST, clear=True):
             self.assertEqual(model_calls.ask('a', [], [0, 0]), 'hi')
             self.assertGreaterEqual(calls[1] - calls[0], 30)
             self.assertGreaterEqual(model_calls.REST['a'], 1030)
@@ -382,8 +382,8 @@ void f(int* p) {
         usage = [0, 0]
         write = lambda p, o: Path(p).write_text(json.dumps(o))
         try:
-            with tempfile.TemporaryDirectory() as d, patch.dict(h.BACKENDS, mikus=b), patch.dict(provider.METERS, clear=True), \
-                    patch.multiple(provider.config, STATE=d, write=write), patch.object(h, 'TOOLS', d), \
+            with tempfile.TemporaryDirectory() as d, patch.dict(harness.BACKENDS, mikus=b), patch.dict(provider.METERS, clear=True), \
+                    patch.multiple(provider.config, STATE=d, write=write), patch.object(harness, 'STATE_DIR', d), \
                     patch.object(model_calls.CALLER, 'addr', '82000000', create=True):
                 Path(d, 'mikus/harness').mkdir(parents=True)
                 self.assertEqual(model_calls.ask('mikus', [{'role': 'user', 'content': 'x'}], usage, effort='max'), 'ok')
@@ -545,7 +545,7 @@ class Pacing(unittest.TestCase):
             for _ in range(400):
                 if len(order) + len(m.waiting) > i:
                     break
-                h.time.sleep(.005)
+                harness.time.sleep(.005)
         go.set()
         for t in ts:
             t.join(10)
@@ -579,7 +579,7 @@ class Pacing(unittest.TestCase):
             return types.SimpleNamespace(headers={}, read=lambda: b'{"choices": [{"message": {"content": "hi"}}], "usage": {"completion_tokens": 7}}')
         w = dict(agent='a', connect='direct', api_model='m', key='k', url='http://127.0.0.1/x', max_tokens=5, adaptive=True)
         with patch.object(provider, 'pace', lambda b: m if b and b.get('adaptive') else None), patch.object(model_calls.urllib.request, 'urlopen', urlopen), \
-                patch.object(h.time, 'sleep', lambda s: self.assertEqual(m.active, 0)), patch.dict(h.BACKENDS, {'a': w, 'b': dict(w, adaptive=False)}):
+                patch.object(harness.time, 'sleep', lambda s: self.assertEqual(m.active, 0)), patch.dict(harness.BACKENDS, {'a': w, 'b': dict(w, adaptive=False)}):
             self.assertEqual(model_calls.ask('a', [], [0, 0]), 'hi')
             self.assertEqual([(e[0], e[1], e[3]) for e in m.events], [(False, 502, 0), (True, 0, 7)])
             with self.assertRaisesRegex(RuntimeError, '401'):

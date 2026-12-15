@@ -244,7 +244,7 @@ def agents():
     cards, ws = [], config.workers()
     for w, (name, lane, port, model, logo) in harness_workers(ws).items():
         ev = EVENTS.setdefault(w, [])
-        ev += jsonl(follow('%s/%s/harness/events.jsonl' % (page_state.TOOLS, w)))
+        ev += jsonl(follow('%s/%s/harness/events.jsonl' % (page_state.STATE_DIR, w)))
         del ev[:-20000]
         mine = lambda r, f: (config.HERE + '/' + f) in (r.get('CommandLine') or '').replace('\\', '/')   # this folder's, not another copy's
         run_ = next((r for r in procs if mine(r, 'harness.py') and re.search(r'--worker\s+%s\b' % w, r['CommandLine'])), None)

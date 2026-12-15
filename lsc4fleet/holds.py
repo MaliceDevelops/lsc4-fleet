@@ -29,7 +29,7 @@ def auto_ok(held):
     """OKs the held repos' tools/ on main as this PC's settings page does (tools_hold.tools_record) and logs the commits it
     OK'd. Returns what still holds: what the record refuses (matches.csv rows no OK can pass, a tools/ that moved again
     or could not be read) waits as before."""
-    seen, repos = tools_hold.tools_seen(), {'cpp': config.WT, 'rust': config.RN}
+    seen, repos = tools_hold.tools_seen(), {'cpp': config.CPP_CLONE, 'rust': config.RUST_CLONE}
     try:
         tools_hold.tools_record({w: tools_hold.tools_tree(repos[w]) for w in held})
     except (OSError, ValueError, RuntimeError) as e:

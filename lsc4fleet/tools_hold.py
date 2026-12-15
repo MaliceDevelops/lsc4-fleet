@@ -276,18 +276,18 @@ def tool_hold(w,d,t,was,rev='origin/main'):
 
 def tools_held():
     seen=tools_seen()
-    return [w for w,d in (('cpp',config.WT),('rust',config.RN))
+    return [w for w,d in (('cpp',config.CPP_CLONE),('rust',config.RUST_CLONE))
             if tool_hold(w,d,tools_tree(d),seen.get(w) or {})]
 
 
 def approved_rust(rev='origin/main'):
     """Bind the exact commit checked to the data used by this picker."""
-    sha=_commit(config.RN,rev)
+    sha=_commit(config.RUST_CLONE,rev)
     was=tools_seen().get('rust') or {}
-    if not was.get('commit') or tool_hold('rust',config.RN,tools_tree(config.RN,sha),was,sha):
+    if not was.get('commit') or tool_hold('rust',config.RUST_CLONE,tools_tree(config.RUST_CLONE,sha),was,sha):
         raise RuntimeError('Rust tools need approval')
     approved=was['commit']
-    if tools_tree(config.RN,approved)!=was.get('tree'):
+    if tools_tree(config.RUST_CLONE,approved)!=was.get('tree'):
         raise RuntimeError('Rust approval record does not match its commit')
     return approved,sha
 
@@ -304,7 +304,7 @@ def pinned_bytes(oid):
 
 
 def pin_rows(revs=None):
-    """Freeze a decoder and function index for one batch. Workers never import from RN."""
+    """Freeze a decoder and function index for one batch. Workers never import from the Rust clone (RUST_CLONE)."""
     if revs is None:
         try:
             revs=approved_rust('HEAD')
@@ -313,7 +313,7 @@ def pin_rows(revs=None):
             revs=approved_rust((tools_seen().get('rust') or {}).get('commit') or 'HEAD')
     approved,sha=revs
     index=INDEX_PATH+'functions.csv'
-    files={**_tree_files(config.RN,approved,RUST_RUNS[1]),**_tree_files(config.RN,sha,index)}
+    files={**_tree_files(config.RUST_CLONE,approved,RUST_RUNS[1]),**_tree_files(config.RUST_CLONE,sha,index)}
     if set(files)!={RUST_RUNS[1],index}:
         raise RuntimeError('Missing Rust decoder or function index')
     for path,oid in files.items():
@@ -321,7 +321,7 @@ def pin_rows(revs=None):
         if os.path.exists(dest):
             pinned_bytes(oid)
             continue
-        raw=_check_blob(oid,_git_bytes(config.RN,'cat-file','blob',oid))
+        raw=_check_blob(oid,_git_bytes(config.RUST_CLONE,'cat-file','blob',oid))
         directory=os.path.dirname(dest)
         os.makedirs(directory,exist_ok=True)
         fd,tmp=tempfile.mkstemp(dir=directory)
@@ -345,18 +345,18 @@ def rust_stage():
     current CSV inputs are materialized. Git still needs the clone for behind_main."""
     revs=approved_rust()
     approved,sha=revs
-    files=_tree_files(config.RN,approved,'tools')
-    inputs=_tree_files(config.RN,sha,*(INDEX_PATH+n+'.csv' for n in ('functions','attempts','issues')))
+    files=_tree_files(config.RUST_CLONE,approved,'tools')
+    inputs=_tree_files(config.RUST_CLONE,sha,*(INDEX_PATH+n+'.csv' for n in ('functions','attempts','issues')))
     if not set(RUST_RUNS)<=files.keys() or INDEX_PATH+'functions.csv' not in inputs:
         raise RuntimeError('Approved picker snapshot is incomplete')
     with tempfile.TemporaryDirectory(prefix='fleet-picker-') as directory:
         root=directory.replace('\\','/')
-        for path,raw in _blobs(config.RN,{**files,**inputs}):
+        for path,raw in _blobs(config.RUST_CLONE,{**files,**inputs}):
             dest=os.path.join(root,path)
             os.makedirs(os.path.dirname(dest),exist_ok=True)
             with open(dest,'xb') as f:
                 f.write(raw)
-        env=dict(pinning.tool_env(),GIT_DIR=os.path.join(config.RN,'.git'),GIT_WORK_TREE=root)
+        env=dict(pinning.tool_env(),GIT_DIR=os.path.join(config.RUST_CLONE,'.git'),GIT_WORK_TREE=root)
         env.pop('GTA4_INDEX_CACHE',None)
         yield root,env,revs
 
@@ -366,7 +366,7 @@ def tools_record(trees=None):
     settings page showed and you OK'd there): those, if still the same. Without (Set up repos, Start fleet, which the map
     can press too): only a repo with none recorded yet, so neither ever OKs a change."""
     s = tools_seen()
-    for w, d in (('cpp', config.WT), ('rust', config.RN)):
+    for w, d in (('cpp', config.CPP_CLONE), ('rust', config.RUST_CLONE)):
         if trees is None and (w in s or not os.path.isdir(os.path.join(d,'.git'))) or trees is not None and w not in trees:
             continue
         commit=_commit(d,'origin/main')

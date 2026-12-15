@@ -52,8 +52,8 @@ def seed(args, addr, seen=None):
     seen = {} if seen is None else seen
     files = seen.setdefault('src', {})
     best = (-1.0, None, None, None, '')
-    cands = (glob.glob('%s/nearmiss/%s-*best.cpp' % (harness.TOOLS, addr)) + glob.glob('%s/%s-*.cpp' % (harness.MAPLE, addr))
-             + glob.glob('%s/*/harness/%s.cpp' % (harness.TOOLS, addr)))
+    cands = (glob.glob('%s/nearmiss/%s-*best.cpp' % (harness.STATE_DIR, addr)) + glob.glob('%s/%s-*.cpp' % (harness.MAPLE, addr))
+             + glob.glob('%s/*/harness/%s.cpp' % (harness.STATE_DIR, addr)))
     shared = near_shared(args.wt, addr)
     for p in cands + [None] * bool(shared[0]):
         try:

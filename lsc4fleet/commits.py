@@ -47,7 +47,7 @@ def verify_all(rows, exact_for, jobs=8, step=None):
 def index_file(ag):
     """The git index build, share and merge_main write their trees with: in this checkout's state/, so a test run or a
     second checkout never shares it with this fleet (in the system temp folder one did, and its PR commits failed)."""
-    return os.path.join(common.T, 'fleet-%s.idx' % ag.name)
+    return os.path.join(common.STATE_DIR, 'fleet-%s.idx' % ag.name)
 
 
 def build(ag, parent, rows):
@@ -74,7 +74,7 @@ def build(ag, parent, rows):
 
     def exact_for(r):
         def exact(text):   # each compile alone in a fresh folder, not beside the other rows' files
-            return compile_compare.score(compile_compare.compile_text(common.WT, text, r['addr'], r['sym'], r['flags']))[2]
+            return compile_compare.score(compile_compare.compile_text(common.CPP_CLONE, text, r['addr'], r['sym'], r['flags']))[2]
         return exact
     for i, (r, ok) in enumerate(verify_all(ready, exact_for, step=lambda n: show('checked %d of %d' % (n, len(ready)))), 1):
         a = r['addr']

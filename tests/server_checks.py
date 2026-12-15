@@ -44,7 +44,7 @@ def selftest():
     v = standing.by_size(idx, {'82000000'}, res, spans, {'82000000': 'open', '82000004': 'yours', '82000008': 'network', '8200000C': 'open'})
     assert v[0]['held'] == {'yours': 1} and v[1]['held'] == {} and v[2]['held'] == {'network': 1} and v[-1]['held'] == {'open': 1}
     # your matches: every file you added to C++ main that is still matched, from git history (a PR's file list stops at 100)
-    g, kw, kr, km = tempfile.mkdtemp().replace('\\', '/'), config.WT, config.RN, config.me
+    g, kw, kr, km = tempfile.mkdtemp().replace('\\', '/'), config.CPP_CLONE, config.RUST_CLONE, config.me
     git = lambda *a, who='Tester': page_state.run(['git', '-C', g, *a], env=dict(os.environ, GIT_AUTHOR_NAME='T', GIT_COMMITTER_NAME='T',
                                        GIT_AUTHOR_EMAIL='1+%s@x' % who, GIT_COMMITTER_EMAIL='c@x'))
     os.makedirs(g + '/src'); os.makedirs(g + '/rust/docs/function-index')
@@ -57,12 +57,12 @@ def selftest():
     open(g + '/src/82000008.cpp', 'w').write('')
     git('add', '.'); git('commit', '-qm', 'theirs', who='NotTester')
     git('update-ref', 'refs/remotes/origin/main', 'HEAD')
-    config.WT = config.RN = g
+    config.CPP_CLONE = config.RUST_CLONE = g
     config.me = lambda: 'Tester'
     try:   # 82000004 left matches.csv; 82000008 is someone else's; 82000010 has no size yet
         assert standing.my_cpp_code() == {'fns': 2, 'bytes': 16, 'unsized': 1}, standing.my_cpp_code()
     finally:
-        config.WT, config.RN, config.me = kw, kr, km
+        config.CPP_CLONE, config.RUST_CLONE, config.me = kw, kr, km
     assert pr_alerts.pr_issues('105, 68: match rows', '') == [68, 105] and pr_alerts.pr_issues('x', 'Closes #2780\nfixes SuperSloppers/a#9') == [9, 2780]
     assert pr_alerts.pr_issues('no issue here', None) == []
     seen = {}
@@ -458,11 +458,11 @@ def selftest():
                 th.start(); time.sleep(1)
                 assert gits == [] and "waiting for the fleet's claim" in said[0], (gits, said)
             th.join(30)
-            assert gits[0] == ('fetch', '-q', 'origin', 'main') and not os.path.exists(common.T + '/fleet-rn.lock')
+            assert gits[0] == ('fetch', '-q', 'origin', 'main') and not os.path.exists(common.STATE_DIR + '/fleet-rn.lock')
             tools_hold.tools_held, gits[:] = (lambda: []), []   # the review's case: nextbatch runs from this app's folder, not the clone
             settings_api.dry_run('muse', said.append)
             nb = [x for x in gits if isinstance(x[0], list)]
-            assert len(nb) == 1 and nb[0][0][2] == config.RN + '/tools/nextbatch.py' and nb[0][1] == config.HERE, nb
+            assert len(nb) == 1 and nb[0][0][2] == config.RUST_CLONE + '/tools/nextbatch.py' and nb[0][1] == config.HERE, nb
             assert nb[0][2] == pinning.safe_path() and config.SYS_PATH[0] in nb[0][2]   # gh and git by name: only where you OK'd them
         finally:
             tools_hold.tools_held, config.git, config.workers, subprocess.run = kw
@@ -484,9 +484,9 @@ def selftest():
             assert len(ran) == 2
             # a failed read keeps by size going without it, and says why until a read works (not only for a minute)
             page_state.run, standing.HELD['t'] = (lambda *a, **k: (_ for _ in ()).throw(RuntimeError('no snapshot'))), 0
-            assert standing.holders() is None and standing.holders() is None and page_state.S['err']['holders'] == 'RuntimeError: no snapshot'
+            assert standing.holders() is None and standing.holders() is None and page_state.LATEST['err']['holders'] == 'RuntimeError: no snapshot'
             page_state.run, standing.HELD['t'] = (lambda *a, **k: '{}'), 0
-            assert standing.holders() == {} and 'holders' not in page_state.S['err']
+            assert standing.holders() == {} and 'holders' not in page_state.LATEST['err']
         finally:
             tools_hold.tools_held, page_state.run, tools_hold.rust_stage = kw[0], kr, ks
             standing.HELD.update(t=0, v=None)

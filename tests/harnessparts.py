@@ -37,9 +37,9 @@ class Names:
 
 if __name__ == '__main__':   # each name stubbed where it lives, and put back
     real = model_calls.ask
-    with patch(ask=print, TOOLS='x'):
-        assert model_calls.ask is print and harness.TOOLS == 'x'
-    assert model_calls.ask is real and harness.TOOLS != 'x'
+    with patch(ask=print, STATE_DIR='x'):
+        assert model_calls.ask is print and harness.STATE_DIR == 'x'
+    assert model_calls.ask is real and harness.STATE_DIR != 'x'
     g = Names()
     keep = {k: g[k] for k in ('ask', 'compile_text')}
     g['ask'], g['compile_text'] = print, len

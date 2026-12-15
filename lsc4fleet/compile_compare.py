@@ -2,7 +2,7 @@
 up with the game's (aligned), and the feedback the model gets next."""
 import difflib, os, re, shutil, tempfile, types
 from functools import lru_cache
-from lsc4fleet import config, harness_feedback as hf, model_calls, pinning, runner, source_rules, tools_hold
+from lsc4fleet import config, harness_feedback, model_calls, pinning, runner, source_rules, tools_hold
 
 
 SUMMARY = re.compile(r'(\d+)/(\d+) equal, mine (\d+), theirs (\d+)')
@@ -159,7 +159,7 @@ def aligned(out):
             for k in range(i2 - i1):
                 a, b = mine[i1 + k], theirs[j1 + k]
                 i, j = i1 + k, j1 + k
-                jump = (hf.branch_difference(a, b, i, j, base, mapping, len(theirs))
+                jump = (harness_feedback.branch_difference(a, b, i, j, base, mapping, len(theirs))
                         if a.startswith('b') and (i != j or i in marked) else '')
                 if jump:
                     lines.append(jump)
@@ -236,11 +236,11 @@ def feedback(out, packet_text='', repeated=False):
         rows = [l for l in out.splitlines() if ROW.match(l)]
         eq, total, exact = score(out)
         summary = SUMMARY.search(summ[-1])
-        marks = hf.positional(rows)
+        marks = harness_feedback.positional(rows)
         extra = []
         if not exact and marks and eq >= .7 * total and summary[3] == summary[4]:
             pcs = set(re.findall(r'^([0-9A-F]{8}) loads ', packet_text, re.M))
-            tag, hint = hf.symptom(rows, marks, pcs, ', direct callee) ---' in packet_text)
+            tag, hint = harness_feedback.symptom(rows, marks, pcs, ', direct callee) ---' in packet_text)
             if tag:
                 extra.append(tag + ('. Try: ' + hint if hint and not repeated else ''))
             # Include positional pairs that alignment turns into insert/delete operations.
@@ -249,7 +249,7 @@ def feedback(out, packet_text='', repeated=False):
             if pairs:
                 extra.append('By position (yours | game): ' + '; '.join(pairs))
         if not exact:
-            extra += hf.moved(diff, ' '.join(extra))
+            extra += harness_feedback.moved(diff, ' '.join(extra))
         if not diff and not exact:
             diff = [l for l in rows if l.startswith('**')] or ['No differing words printed. Check size and symbol.']
         more = '\n(%d more not shown)' % (len(diff) - 40) if len(diff) > 40 else ''

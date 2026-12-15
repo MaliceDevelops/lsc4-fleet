@@ -12,7 +12,7 @@ them resting; waiting longer than WAIT; a batch that has nothing else left to wa
 fleet.py starts one run() per helper worker.   Tests: python -m unittest tests.test_helper"""
 import concurrent.futures as cf, json, os, re, sys, time, types
 from lsc4fleet import config
-from lsc4fleet import cli_agents, compile_compare, model_calls, harness as h
+from lsc4fleet import cli_agents, compile_compare, harness, harness_feedback, model_calls
 from lsc4fleet import search
 from lsc4fleet import common, holds   # the running fleet's lock, log and state
 
@@ -45,7 +45,7 @@ different ideas. Keep your text around the code short.""" % (SOURCES - 1)
 
 def helpers(name):
     """The workers that take agent name's close misses."""
-    return [w for w, i in h.BACKENDS.items() if i.get('helps') == name and i.get('close')]
+    return [w for w, i in harness.BACKENDS.items() if i.get('helps') == name and i.get('close')]
 
 
 def there(w):
@@ -67,13 +67,13 @@ def matched(r):
 def takes(w, r):
     """Whether helper w is for miss r: one with a source to go on from, at most `close` instructions short or at least
     `close_pct` % matched."""
-    i, n = h.BACKENDS[w], short(r)
+    i, n = harness.BACKENDS[w], short(r)
     return 0 < n and (n <= i['close'] or 0 < i.get('close_pct', PCT) <= matched(r))
 
 
 def left(ag, x):
     """The helpers that may still try the waiting row x."""
-    return [w for w in helpers(ag.name) if there(w) and h.BACKENDS[w]['agent'] not in x['tried'] and takes(w, x['r'])]
+    return [w for w in helpers(ag.name) if there(w) and harness.BACKENDS[w]['agent'] not in x['tried'] and takes(w, x['r'])]
 
 
 def wait_for(ag, b, r):
@@ -140,7 +140,7 @@ def only_line(b):
 def pick(ag, w, take=True):
     """Up to `group` rows for helper w, those that hold up their batch (only_line) first, then untried and closest first:
     [(address, its row, its place in line, issue)]; [] while a fuller group may still come. take=False only looks."""
-    me, want = h.BACKENDS[w]['agent'], h.BACKENDS[w]['group']
+    me, want = harness.BACKENDS[w]['agent'], harness.BACKENDS[w]['group']
     with common.LOCK:
         free = [(not only_line(b), len(x['tried']), short(x['r']), a, b, x) for b in ag.batches for a, x in (b.get('line') or {}).items()
                 if not x.get('by') and me not in x['tried'] and a not in b.get('released', []) and takes(w, x['r'])]
@@ -164,7 +164,7 @@ def pick(ag, w, take=True):
 
 def too_little(w):
     """None while helper w has enough of its subscription left for another conversation; else (when to look again, why)."""
-    i, q = h.BACKENDS[w], None
+    i, q = harness.BACKENDS[w], None
     for go in range(3):
         try:
             q = cli_agents.quota(i)
@@ -198,7 +198,7 @@ def failed(w):
 
 def note(w, text):
     """The helper's line on the portal, and in the log when it changes."""
-    if common.ACTIVITY.get(h.BACKENDS[w]['agent'], [''])[0] != text:
+    if common.ACTIVITY.get(harness.BACKENDS[w]['agent'], [''])[0] != text:
         common.log('%s: %s' % (w, text))
         common.helper_note(w, text)
 
@@ -211,8 +211,8 @@ class Row:
         s.n, s.a, s.size, s.hint = row
         s.x, s.r, s.exact, s.talk = x, x['r'], None, []
         s.args = types.SimpleNamespace(worker=w, issue=issue)
-        s.packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', h.packet(wt, s.n, s.a, s.size, s.hint, matched))
-        if why := h.hf.cannot_match(s.packet):   # (a miss that waited from before the harness knew to skip it)
+        s.packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', harness.packet(wt, s.n, s.a, s.size, s.hint, matched))
+        if why := harness_feedback.cannot_match(s.packet):   # (a miss that waited from before the harness knew to skip it)
             raise RuntimeError('%s: not tried: %s' % (s.a, why))
         s.s, flags = search.Search({}), s.r.get('flags') or '/O2'
         s.s.add(s.r['src'], s.r['sym'], flags, "the earlier model's best", compile_compare.compile_text(wt, s.r['src'], s.a, s.r['sym'], flags), counts=False)
@@ -257,12 +257,12 @@ class Row:
         """Its best source where seeds.seed looks, so a later try of the function, by any agent, starts there."""
         b = s.exact or s.s.best
         if b.rank > compile_compare.rank(s.first) or s.exact:
-            with open('%s/%s/harness/%s.cpp' % (h.TOOLS, w, s.a), 'w', encoding='utf-8') as f:
+            with open('%s/%s/harness/%s.cpp' % (harness.STATE_DIR, w, s.a), 'w', encoding='utf-8') as f:
                 f.write(b.src)
 
     def result(s, w, usage):
         """The row's result now: its own match, or the miss with the better of the two sources."""
-        i, b, r = h.BACKENDS[w], s.exact or s.s.best, s.r
+        i, b, r = harness.BACKENDS[w], s.exact or s.s.best, s.r
         eq, tot, exact = compile_compare.score(b.out)
         models = [m for m in (r.get('helped') or '').split(' and ') if m and m != i['model']] + [i['model']]
         spent = [a + c for a, c in zip(r.get('helper_tokens') or [0, 0], usage)]
@@ -301,7 +301,7 @@ def ask(w, msgs, usage):
 def talk(w, wt, picked, guide, matched, won):
     """One conversation about the picked rows. won(row) is called as soon as a row matches. Returns (rows, what stopped it
     early or None); a row whose source doesn't compile today is left out."""
-    i, xs, usage, why = h.BACKENDS[w], [], [0, 0], None
+    i, xs, usage, why = harness.BACKENDS[w], [], [0, 0], None
     with cf.ThreadPoolExecutor(3) as ex:
         for f in [ex.submit(Row, w, wt, row, x, issue, matched) for _, row, x, issue in picked]:
             try:
@@ -311,7 +311,7 @@ def talk(w, wt, picked, guide, matched, won):
         if not xs:
             return [], None
         share = lambda: [u // len(xs) for u in usage]
-        msgs = [{'role': 'system', 'content': '\n\n'.join([h.RULES + guide + search.FORMAT, INTRO])},
+        msgs = [{'role': 'system', 'content': '\n\n'.join([harness.RULES + guide + search.FORMAT, INTRO])},
                 {'role': 'user', 'content': '\n\n'.join([x.text for x in xs] + ['Now answer for: ' + ' '.join(x.a for x in xs)])}]
         for x in [x for x in xs if x.exact]:
             won(x, share())
@@ -349,7 +349,7 @@ def talk(w, wt, picked, guide, matched, won):
         for x in xs:
             x.usage = share()
             x.event('done', 0, x.usage, runs=x.s.runs, replies=len(x.talk) // 2, loop='search')
-            with open('%s/%s/harness/%s.json' % (h.TOOLS, w, x.a), 'w', encoding='utf-8') as f:
+            with open('%s/%s/harness/%s.json' % (harness.STATE_DIR, w, x.a), 'w', encoding='utf-8') as f:
                 json.dump(x.talk, f, indent=1)
     return xs, why
 
@@ -378,7 +378,7 @@ def step(ag, w):
     if low := too_little(w):
         rest(w, *low)
         return 5
-    picked, me, why = pick(ag, w), h.BACKENDS[w]['agent'], 'it stopped on an error'
+    picked, me, why = pick(ag, w), harness.BACKENDS[w]['agent'], 'it stopped on an error'
     if not picked:   # (another helper took them meanwhile)
         return 15
     common.log('%s takes %s' % (w, ' '.join('%s (%s)' % (a, x['r']['score']) for a, _, x, _ in picked)))
@@ -387,7 +387,7 @@ def step(ag, w):
         common.log('%s %s EXACT in %s compiles' % (w, row.a, row.s.runs))
         deliver(ag, row.x, row.result(w, usage))
     try:
-        rows, why = talk(w, common.WT, picked, holds.current_guide(), ag.matched, won)
+        rows, why = talk(w, common.CPP_CLONE, picked, holds.current_guide(), ag.matched, won)
         with common.LOCK:
             for row in rows:
                 if not row.exact:   # the next helper, if any, goes on from the better source
@@ -407,7 +407,7 @@ def step(ag, w):
             until = int(m[1]) / (1000 if len(m[1]) == 13 else 1) + 60
         elif LIMIT.search(why):
             try:
-                until = ((cli_agents.quota(h.BACKENDS[w]) or {}).get('resets') or 0) + 60
+                until = ((cli_agents.quota(harness.BACKENDS[w]) or {}).get('resets') or 0) + 60
             except Exception:
                 pass
         rest(w, until if until > time.time() else failed(w), 'its calls failed (%s)' % config.scrub(config.paths(why))[:90])

@@ -25,7 +25,7 @@ def fleets():
     for a in common.SETTINGS['agents']:
         mine = [w for w, i in ws.items() if i['agent'] == a['name']]
         if mine and not a.get('helps'):   # a helper claims nothing: it runs inside the fleet it helps
-            out[a['name']] = ['--wt', config.WT, '--fleet', '%s=%s:%d:%d' % (a['name'], ','.join(mine), int(a.get('batch', 100)),
+            out[a['name']] = ['--wt', config.CPP_CLONE, '--fleet', '%s=%s:%d:%d' % (a['name'], ','.join(mine), int(a.get('batch', 100)),
                                                                              int(a.get('jobs', 2)))] + (['--keep-portal'] if not out else [])
     return out
 
@@ -38,13 +38,13 @@ launch = runner.launch
 
 
 def start_portal():
-    return launch([common.PY, '-I', PORTAL[0]], config.HERE, common.T + '/portal.log')
+    return launch([common.PY, '-I', PORTAL[0]], config.HERE, common.STATE_DIR + '/portal.log')
 
 
 def revive_portal():
     """The portal, started by a process of its own that ends: as this fleet's child it would go with it when stop() ends
     the fleet's whole process tree, and the Stop button runs in the portal: the fleets after this one then kept running."""
-    return launch([common.PY, '-I', config.HERE + '/fleet.py', '--portal'], config.HERE, common.T + '/portal-start.log')
+    return launch([common.PY, '-I', config.HERE + '/fleet.py', '--portal'], config.HERE, common.STATE_DIR + '/portal-start.log')
 
 
 def start_proxy(k):
@@ -115,7 +115,7 @@ def up():
             print('%s fleet already running (pids %s)' % (name, ' '.join(map(str, pids))))
         else:
             print('starting the %s fleet: pid %d; log state/fleet-%s.log' % (
-                name, launch([common.PY, '-I', config.HERE + '/fleet.py', *args], config.HERE, '%s/fleet-%s.log' % (common.T, name)), name))
+                name, launch([common.PY, '-I', config.HERE + '/fleet.py', *args], config.HERE, '%s/fleet-%s.log' % (common.STATE_DIR, name)), name))
     print('each starts its proxies that are down within 30 s (the first also the portal); python -I fleet.py --status to look')
 
 
@@ -174,7 +174,7 @@ def stop(name=None):
         if os.name != 'nt':
             continue
         subprocess.run([pinning.exe('taskkill'), '/PID', str(pid), '/T', '/F'], capture_output=True)
-    for f in glob.glob(common.T + '/*.lock'):
+    for f in glob.glob(common.STATE_DIR + '/*.lock'):
         try:
             if int((open(f).read().split() or ['0'])[0]) in pids:
                 os.remove(f)
@@ -189,7 +189,7 @@ def status():
         pids = running(name)
         print('%s fleet: %s' % (name, 'running (pids %s)' % ' '.join(map(str, pids)) if pids else 'NOT running: python -I fleet.py --up'))
     st = {}
-    for f in glob.glob(common.T + '/fleet-state-*.json'):
+    for f in glob.glob(common.STATE_DIR + '/fleet-state-*.json'):
         one = json.load(open(f, encoding='utf-8'))
         st.update((k, v) for k, v in one.items() if not k.startswith('_'))
         st.setdefault('_activity', {}).update(one.get('_activity', {}))
@@ -209,7 +209,7 @@ def status():
         if act:
             print('  %s: %s (for %d min)' % (name, act[0], (time.time() - act[1]) // 60))
     for name in fleets():
-        f = '%s/fleet-%s.log' % (common.T, name)
+        f = '%s/fleet-%s.log' % (common.STATE_DIR, name)
         tail = open(f, encoding='utf-8', errors='replace').read().splitlines()[-200:] if os.path.exists(f) else []
         errs = [l for l in tail if re.search(r'Traceback|Error|error', l)][-3:]
         print('recent errors in fleet-%s.log:' % name if errs else 'no errors in the last 200 lines of fleet-%s.log' % name,

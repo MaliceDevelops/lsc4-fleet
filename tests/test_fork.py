@@ -45,8 +45,8 @@ class Fork(unittest.TestCase):
 
     def test_overnight_pr_uses_your_fork(t):   # an overnight agent's PR (publish_intent) goes where every other push goes
         url, b = 'https://github.com/tester/' + common.CPP.split('/')[1], dict(num=3, issue='100', running={}, queue=[], rows=[])
-        with patch.object(fleet.night, 'event', lambda *a, **k: None):
-            gh, gits, made = t.open_pr(False, ag=types.SimpleNamespace(name='muse', night=True), tip='c' * 40, b=b)
+        with patch.object(fleet.overnight, 'event', lambda *a, **k: None):
+            gh, gits, made = t.open_pr(False, ag=types.SimpleNamespace(name='muse', overnight=True), tip='c' * 40, b=b)
         t.assertEqual(gits, [(*common.CRED, 'ls-remote', '--heads', url), (*common.CRED, 'ls-remote', '--heads', url, 'refs/heads/' + BRANCH),
                              (*common.CRED, 'push', '-q', url, 'c' * 40 + ':refs/heads/' + BRANCH)])
         t.assertEqual(made[:6], ['pr', 'create', '-R', common.CPP, '--head', 'tester:' + BRANCH])
@@ -93,7 +93,7 @@ class LatePush(unittest.TestCase):
     def run_late(t, b, state='OPEN', head='', build=None, git=None):
         sh = common.sh
         gh = lambda cmd: head if 'headRefOid' in cmd else state
-        with patch.object(common, 'WT', t.wt), patch.object(common, 'remote', lambda: t.fork), patch.object(common, 'CRED', []), \
+        with patch.object(common, 'CPP_CLONE', t.wt), patch.object(common, 'remote', lambda: t.fork), patch.object(common, 'CRED', []), \
                 patch.object(common, 'sh', lambda cmd, **k: gh(cmd) if cmd[0] == 'gh' else sh(cmd, **k)), \
                 patch.object(commits, 'build', build or (lambda ag, parent, rows: t.commit(parent, rows))), patch.object(common, 'gh_body', lambda *a: ''), \
                 patch.object(pr_text, 'pr_body', lambda *a: ''), patch.object(common, 'doing', lambda *a: None), \

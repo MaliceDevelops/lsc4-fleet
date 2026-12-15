@@ -36,7 +36,7 @@ if os.name != 'nt':   # macOS starts a process with room for 256 open files: a f
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\', '/')   # the app's folder (this is in lsc4fleet/)
 STATE = HERE + '/state'
 SETTINGS_FILE, KEYS_FILE = HERE + '/settings.json', HERE + '/keys.json'
-WT, RN = STATE + '/cpp', STATE + '/rust'   # the fleet's own C++ clone, and a sparse clone of the Rust repo for nextbatch
+CPP_CLONE, RUST_CLONE = STATE + '/cpp', STATE + '/rust'   # the fleet's own C++ clone, and a sparse clone of the Rust repo for nextbatch
 PY = sys.executable.replace('\\', '/')
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 RAMP = 5   # minutes a fleet takes after it starts to reach its full rows at once, unless the agent's `ramp` says otherwise
@@ -363,26 +363,26 @@ def setup_repos(say=print):
     """Clone what the fleet works in (once): the C++ repo, and the two folders of the Rust repo nextbatch needs."""
     s = load()
     os.makedirs(STATE, exist_ok=True)
-    if not os.path.exists(WT + '/.git'):
+    if not os.path.exists(CPP_CLONE + '/.git'):
         say('cloning %s into state/cpp (a few minutes)' % s['cpp_repo'])
-        git('clone', '-q', '--filter=blob:none', 'https://github.com/%s' % s['cpp_repo'], WT)
-    if not os.path.exists(RN + '/.git'):
+        git('clone', '-q', '--filter=blob:none', 'https://github.com/%s' % s['cpp_repo'], CPP_CLONE)
+    if not os.path.exists(RUST_CLONE + '/.git'):
         say('cloning the parts of %s that nextbatch needs into state/rust' % s['rust_repo'])
-        git('clone', '-q', '--depth', '1', '--filter=blob:none', '--sparse', 'https://github.com/%s' % s['rust_repo'], RN)
-        git('sparse-checkout', 'set', 'tools', 'rust/docs/function-index', cwd=RN)
-    for d in (WT, RN):   # file contents download on demand, and plain git can't sign in to a private repo: use gh in both
+        git('clone', '-q', '--depth', '1', '--filter=blob:none', '--sparse', 'https://github.com/%s' % s['rust_repo'], RUST_CLONE)
+        git('sparse-checkout', 'set', 'tools', 'rust/docs/function-index', cwd=RUST_CLONE)
+    for d in (CPP_CLONE, RUST_CLONE):   # file contents download on demand, and plain git can't sign in to a private repo: use gh in both
         git('config', 'core.symlinks', 'false', cwd=d)   # a link in the team's files is checked out as a plain file
         git('config', '--replace-all', 'credential.helper', '', cwd=d)
         git('config', '--add', 'credential.helper', '!gh auth git-credential', cwd=d)
     # commits carry your GitHub noreply address, never a private one
     uid = subprocess.run([pinning.exe('gh'), 'api', 'user', '-q', '.id'], capture_output=True, text=True, creationflags=NOWIN).stdout.strip()
-    git('config', 'user.name', me(), cwd=WT)
-    git('config', 'user.email', '%s+%s@users.noreply.github.com' % (uid, me()), cwd=WT)
+    git('config', 'user.name', me(), cwd=CPP_CLONE)
+    git('config', 'user.email', '%s+%s@users.noreply.github.com' % (uid, me()), cwd=CPP_CLONE)
     tools_hold.tools_record()   # a new clone's tools/ is the one the fleet may run; a later change waits for an OK on this PC
     if 'cpp' in tools_hold.tools_held():
         say("the C++ repo's tools/ changed since you OK'd it: OK it on this PC's settings page, then Set up repos again")
     elif os.path.exists(runner.xdk(s) + '/bin/win32/cl.exe'):   # SETUP.md: once per XDK copy, stops a kernel memory leak on Windows 11
-        subprocess.run([PY, '-I', WT + '/tools/xdk_asinvoker.py', runner.xdk(s) + '/bin/win32/cl.exe'], capture_output=True, creationflags=NOWIN)
+        subprocess.run([PY, '-I', CPP_CLONE + '/tools/xdk_asinvoker.py', runner.xdk(s) + '/bin/win32/cl.exe'], capture_output=True, creationflags=NOWIN)
     say('repos ready')
 
 
@@ -421,7 +421,7 @@ def check(on=None):
     now('Fleet clones (state/cpp, state/rust)')
     try:
         ok, fix = all(os.path.exists(d + '/.git') and 'gh auth' in subprocess.run([pinning.exe('git'), 'config', '--get-all', 'credential.helper'],
-                      cwd=d, capture_output=True, text=True, creationflags=NOWIN).stdout for d in (WT, RN)), 'press "Set up repos"'
+                      cwd=d, capture_output=True, text=True, creationflags=NOWIN).stdout for d in (CPP_CLONE, RUST_CLONE)), 'press "Set up repos"'
     except RuntimeError as e:   # git changed since you OK'd it
         ok, fix = False, str(e)
     add('Fleet clones (state/cpp, state/rust)', ok, '', fix)
@@ -464,7 +464,7 @@ def test_compile(s, ready):
     """(ok, detail) for the checklist's test compile, or None when the clones, compiler or image aren't there yet."""
     if 'cpp' in tools_hold.tools_held():   # it runs the C++ repo's tools/match.py: never a copy that waits for your OK
         return False, "the C++ repo's tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them: OK them at the top of this page first"
-    if why := tools_hold.flags_held(WT):
+    if why := tools_hold.flags_held(CPP_CLONE):
         return False, why
     return smoke(s) if ready else None
 
@@ -473,19 +473,19 @@ def smoke(s):
     """match.py on the first matched row whose flags are FLAGS: proves compiler, image and clone agree. It passes only the
     file, so match.py takes symbol and flags from that row, picked as match.py picks it (the last with that address)."""
     try:
-        rows = {r['address'].upper(): r for r in tools_hold.csv_rows(open(WT + '/matches.csv', 'rb').read())}
+        rows = {r['address'].upper(): r for r in tools_hold.csv_rows(open(CPP_CLONE + '/matches.csv', 'rb').read())}
     except (OSError, ValueError) as e:
         return False, 'matches.csv: %s' % e
     a = next((a for a, r in rows.items() if not tools_hold.never(r) and tools_hold.FLAGS.fullmatch(r['flags'])), None)
     if not a:
         return False, 'matches.csv has no row with /O1, /O2 or /O2 /GR to test with'
     from lsc4fleet import source_rules   # (the checks a model's source and the repo files it includes get: cl reads src/ in place)
-    if bad := source_rules.src_ok(WT, [r + '.cpp' for r in rows]):
+    if bad := source_rules.src_ok(CPP_CLONE, [r + '.cpp' for r in rows]):
         return False, '%s %s: not compiled' % (bad, source_rules.REPO_BAD)
     if why := pinning.compiler_changed(s):
         return False, why
     try:
-        r = runner.match(WT, [WT + '/src/%s.cpp' % a], runner.COMPILE_SECS, s=s)
+        r = runner.match(CPP_CLONE, [CPP_CLONE + '/src/%s.cpp' % a], runner.COMPILE_SECS, s=s)
     except RuntimeError as e:   # the sandbox did not run
         return False, str(e)
     ok = '-> EXACT' in r.stdout

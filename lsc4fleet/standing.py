@@ -8,17 +8,17 @@ def my_cpp_code():
     """Functions you added to C++ main that its matches.csv still lists, and their code size (sizes from the Rust repo's
     functions.csv). From the fleet's C++ clone as last fetched: git history, since a PR's file list stops at 100 files."""
     sizes, ME = {}, config.me()
-    for d, name in ((config.RN, 'Rust'), (config.WT, 'C++')):
+    for d, name in ((config.RUST_CLONE, 'Rust'), (config.CPP_CLONE, 'C++')):
         if not os.path.exists(d + '/.git'):
             raise RuntimeError('no %s clone yet: press "Set up repos" on the settings page' % name)
-    for l in page_state.run(['git', '-C', config.RN, 'show',
+    for l in page_state.run(['git', '-C', config.RUST_CLONE, 'show',
                   'origin/main:rust/docs/function-index/functions.csv']).splitlines()[1:]:
         p = l.split(',', 2)
         if len(p) > 1 and p[1].isdigit():
             sizes[p[0].upper()] = int(p[1])
-    added = re.findall(r'^src/([0-9A-Fa-f]{8})\.cpp$', page_state.run(['git', '-C', config.WT, 'log', 'origin/main', '--author=[+<]%s@' % ME,
+    added = re.findall(r'^src/([0-9A-Fa-f]{8})\.cpp$', page_state.run(['git', '-C', config.CPP_CLONE, 'log', 'origin/main', '--author=[+<]%s@' % ME,
                                                              '--diff-filter=A', '--name-only', '--format=', '--', 'src/'], timeout=120), re.M)
-    matched = {l.split(',')[0].upper() for l in page_state.run(['git', '-C', config.WT, 'show', 'origin/main:matches.csv']).splitlines()[1:]}
+    matched = {l.split(',')[0].upper() for l in page_state.run(['git', '-C', config.CPP_CLONE, 'show', 'origin/main:matches.csv']).splitlines()[1:]}
     addrs = {a.upper() for a in added} & matched
     return {'fns': len(addrs), 'bytes': sum(sizes.get(a, 0) for a in addrs), 'unsized': sum(a not in sizes for a in addrs)}
 
@@ -63,25 +63,25 @@ def holders():
         HELD['t'] = time.time()
         from lsc4fleet import claiming, common
         try:
-            with common.RN_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE), tools_hold.rust_stage() as (root, env, _):
+            with common.RUST_CLONE_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE), tools_hold.rust_stage() as (root, env, _):
                 HELD['v'] = json.loads(page_state.run([config.PY, '-I', config.HERE + '/holders.py', root], timeout=300, env=env))
             with page_state.LOCK:
-                page_state.S['err'].pop('holders', None)
+                page_state.LATEST['err'].pop('holders', None)
         except Exception as e:   # by size goes on without it; the page says why until a read works
             HELD['v'] = None
             with page_state.LOCK:
-                page_state.S['err']['holders'] = '%s: %s' % (type(e).__name__, e)
+                page_state.LATEST['err']['holders'] = '%s: %s' % (type(e).__name__, e)
     return HELD['v']
 
 
 def sizes():
-    index = page_state.run(['git', '-C', config.RN, 'show', 'origin/main:rust/docs/function-index/functions.csv'])
+    index = page_state.run(['git', '-C', config.RUST_CLONE, 'show', 'origin/main:rust/docs/function-index/functions.csv'])
     matched = {l.split(',')[0].upper() for l in page_state.run(['gh', 'api', 'repos/%s/contents/matches.csv' % page_state.REPOS['cpp'], '-H',
                                                       'Accept: application/vnd.github.raw']).splitlines()[1:]}
-    st = '%s/fleet-state-muse.json' % page_state.TOOLS
+    st = '%s/fleet-state-muse.json' % page_state.STATE_DIR
     results = [b['results'] for b in json.load(open(st, encoding='utf-8')).get('muse', [])] if os.path.exists(st) else []
     span = {}   # address -> (first, last) event time of its latest run on any Muse key
-    for f in glob.glob('%s/muse*/harness/events.jsonl' % page_state.TOOLS):
+    for f in glob.glob('%s/muse*/harness/events.jsonl' % page_state.STATE_DIR):
         seen = {}
         for l in open(f, encoding='utf-8', errors='replace'):
             try:

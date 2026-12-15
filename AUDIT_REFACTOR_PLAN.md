@@ -285,7 +285,10 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
   module's `--selftest` (`tests/test_selftests.py`); `.github/workflows/tests.yml` runs it on Windows for each PR. The
   tests run offline: checked on a clean copy with no gh login and no git name. The inline selftests move into test
   files in phase 3, module by module.
-- Phase 4 started: `CONTRIBUTING.md`.
+- Phase 4 under way: `CONTRIBUTING.md`; the 55 lines over 160 characters wrapped, and a test keeps every line under
+  160 (no mass reformat: it would put every open PR in conflict); the cryptic globals renamed (`T` and `TOOLS` ->
+  `STATE_DIR`, `common.STATE` -> `STATE_FILE`, `WT`/`RN` -> `CPP_CLONE`/`RUST_CLONE`, `page_state.S` -> `LATEST`, the
+  `night`, `h` and `hf` aliases -> their module names, `ag.night` -> `ag.overnight`).
 - Phase 3 under way, without a freeze (decision 5): `fleet.py`'s self-checks moved to `tests/fleet_checks.py`, then
   `fleet.py` (3,100 lines) split into 13 files of 65 to 360 lines (section 6). Then `config.py`'s self-checks moved
   to `tests/config_checks.py` and `config.py` (2,800 lines) split into 6 files of 74 to 534 lines. Then the

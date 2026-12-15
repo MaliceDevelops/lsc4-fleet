@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the repo root
 from lsc4fleet import config   # the real one: the harness's checks (paths, keys, flags) are config's; config.scratch() keeps this PC's own state out
-from lsc4fleet import compile_compare, model_calls, harness as h
-from lsc4fleet import harness_feedback as hf
+from lsc4fleet import compile_compare, model_calls, harness
+from lsc4fleet import harness_feedback
 from tests import harnessparts
 
 
@@ -61,7 +61,7 @@ class Tests(unittest.TestCase):
         # a decorated name is a symbol (a vcall thunk ??_9C, a scalar deleting destructor ??_GC): match.py looks it up as given
         for line, sym in (('symbol: ??_9C', '??_9C'), ('symbol: `??_9C@@$BIM@AA`', '??_9C@@$BIM@AA'), ('symbol: ??_GFoo@@UAAPAXI@Z', '??_GFoo@@UAAPAXI@Z'),
                           ('symbol: Sub_82A75784', 'Sub_82A75784'), ('symbol: C::~C', 'C::~C'), ('symbol: -x', None)):
-            self.assertEqual(h.parse_reply('```cpp\nint x;\n```\n' + line + '\nflags: /O2')[1], sym, line)
+            self.assertEqual(harness.parse_reply('```cpp\nint x;\n```\n' + line + '\nflags: /O2')[1], sym, line)
         # a VMX128 word match.py prints as .long is told as its instruction, by the batch's pinned decoder
         out = listing([('.long 0x100058c3', 'vor v0, v13, v13'), ('blr', 'blr')])
         self.assertIn('`.long 0x100058c3`', compile_compare.feedback(out))   # no row pin: as it was
@@ -83,32 +83,32 @@ class Tests(unittest.TestCase):
                 ('li r6, 3', 'mr r30, r28'), ('blr',)*2]
         note = compile_compare.feedback(listing(rows))
         self.assertIn("Moved: `mr r30, r28` is at +0x4 in yours and +0x10 in the game's", note)
-        self.assertEqual(hf.moved(['+0x4: extra in yours: `a`', "+0x8: missing from yours (the game has): `a`"], 'Moved instruction, yours +0x4 | game +0x8'), [])
+        self.assertEqual(harness_feedback.moved(['+0x4: extra in yours: `a`', "+0x8: missing from yours (the game has): `a`"], 'Moved instruction, yours +0x4 | game +0x8'), [])
         # the inside of another function: it reads a saved register first, or pops a frame it never pushed
         words = lambda *ins: '\n'.join('%08X  00000000  %-34s ' % (0x82000000 + 4 * k, t) for k, t in enumerate(ins))
-        self.assertIn('reads r30', hf.inside(words('lwz r11, 0x2c(r30)', 'li r29, 0', 'blr')))
-        self.assertIn('pops a stack frame', hf.inside(words('li r3, 0', 'addi r1, r1, 0xa0', 'b 0x829ff808')))
-        self.assertIn('reads r30', hf.inside(words('mr r3, r30', 'bl 0x8248a368', 'addi r1, r31, 0x140')))
-        self.assertIn('pops a stack frame', hf.inside(words('lwz r1, 0(r1)', 'lwz r12, -8(r1)', 'mtlr r12', 'blr')))
-        self.assertIn('no PowerPC instruction', hf.cannot_match('82A75784  01010088  .long 0x01010088 \n82A75788  02010088  .long 0x02010088 '))
-        self.assertEqual(hf.odd_word('82000000  4e800020  blr \n82000004  00000000  .long 0x00000000 \n82000008  01010088  .long 0x01010088 '), '')
+        self.assertIn('reads r30', harness_feedback.inside(words('lwz r11, 0x2c(r30)', 'li r29, 0', 'blr')))
+        self.assertIn('pops a stack frame', harness_feedback.inside(words('li r3, 0', 'addi r1, r1, 0xa0', 'b 0x829ff808')))
+        self.assertIn('reads r30', harness_feedback.inside(words('mr r3, r30', 'bl 0x8248a368', 'addi r1, r31, 0x140')))
+        self.assertIn('pops a stack frame', harness_feedback.inside(words('lwz r1, 0(r1)', 'lwz r12, -8(r1)', 'mtlr r12', 'blr')))
+        self.assertIn('no PowerPC instruction', harness_feedback.cannot_match('82A75784  01010088  .long 0x01010088 \n82A75788  02010088  .long 0x02010088 '))
+        self.assertEqual(harness_feedback.odd_word('82000000  4e800020  blr \n82000004  00000000  .long 0x00000000 \n82000008  01010088  .long 0x01010088 '), '')
         for whole in (words('mflr r12', 'std r30, -0x18(r1)', 'stw r31, -0x14(r1)', 'stwu r1, -0x80(r1)', 'mr r31, r3', 'lwz r3, 4(r31)',
                             'addi r1, r1, 0x80', 'blr'),
                       words('lwz r11, 0(r3)', 'lwz r11, 0x88(r11)', 'mtctr r11', 'bctr'),
                       words('cmpwi cr6, r3, 0', 'beqlr cr6', 'lwz r3, 0(r13)', 'blr'),
                       words('b 0x82000040', 'lwz r3, 0(r31)')):
-            self.assertEqual(hf.inside(whole), '', whole)
+            self.assertEqual(harness_feedback.inside(whole), '', whole)
 
     def test_image(self):
         buf = io.BytesIO(bytes(16) + bytes.fromhex('3f8000004008000000000000'))
         words = ['82000000  3d608200  lis r11, -0x7e00', '82000004  c00b0010  lfs f0, 16(r11)',
                  '82000008  c80b0014  lfd f0, 20(r11)', '8200000C  81630004  lwz r11,4(r3)',
                  '82000010  c00b0010  lfs f0, 16(r11)', '82000014  4bfffff1  bl 0x82000004']
-        calls, notes = hf.image_notes(words, buf)
+        calls, notes = harness_feedback.image_notes(words, buf)
         self.assertEqual(calls, ['82000004'])
         self.assertEqual(notes, ['82000004 loads 82000010 bits 0x3f800000 = 1',
                                  '82000008 loads 82000014 bits 0x4008000000000000 = 3'])
-        self.assertEqual(hf.image_notes(words, None), (calls, []))
+        self.assertEqual(harness_feedback.image_notes(words, None), (calls, []))
 
     def test_examples(self):
         with tempfile.TemporaryDirectory() as d:
@@ -120,7 +120,7 @@ class Tests(unittest.TestCase):
                 if key == '82000120':
                     code += '    Sub_82000200(id);\n'
                 (src/(key+'.cpp')).write_text(code+'}\n')
-            text = hf.examples(d, matched, '82000000', ['82000200'], [], None)
+            text = harness_feedback.examples(d, matched, '82000000', ['82000200'], [], None)
             self.assertIn('direct callee', text)
             self.assertIn('void Sub_82000200(int id)', text)
             self.assertIn('Sub_82000200(id);', text)
@@ -129,8 +129,8 @@ class Tests(unittest.TestCase):
     def run_row(self, d, row, reply, build, rounds=4, passes=2):
         cfg = types.SimpleNamespace(worker='w', issue='105', wt='', seed=True, rounds=rounds, passes=passes)
         Path(d, 'w/harness').mkdir(parents=True, exist_ok=True)
-        with harnessparts.patch(TOOLS=d, MAPLE=d, packet=lambda *a:'game words', ask=reply, compile_text=as_text(build, d)):
-            return h.work_row(cfg, '', {}, row)
+        with harnessparts.patch(STATE_DIR=d, MAPLE=d, packet=lambda *a:'game words', ask=reply, compile_text=as_text(build, d)):
+            return harness.work_row(cfg, '', {}, row)
 
     def test_seeds_cache_and_reset(self):
         with tempfile.TemporaryDirectory() as d:
@@ -190,16 +190,16 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             Path(d, 'w/harness').mkdir(parents=True)
             cfg = types.SimpleNamespace(worker='w', issue='105', wt='', seed=True, rounds=4, passes=2)
-            with harnessparts.patch(TOOLS=d, MAPLE=d, packet=lambda *a: 'game words\n' + tail, ask=lambda *a: self.fail('model called'),
+            with harnessparts.patch(STATE_DIR=d, MAPLE=d, packet=lambda *a: 'game words\n' + tail, ask=lambda *a: self.fail('model called'),
                                 compile_text=as_text(lambda *a: listing([('li r3, 1', 'li r3, 2')]), d)):
-                r = h.work_row(cfg, '', {}, ['-', '82000004', 64, ''])
+                r = harness.work_row(cfg, '', {}, ['-', '82000004', 64, ''])
         self.assertEqual((r['exact'], r['runs'], r['replies']), (False, 0, 0))
         self.assertIn('pops a stack frame', r['skipped'])
-        self.assertIn('pops a stack frame', hf.cannot_match(tail))
+        self.assertIn('pops a stack frame', harness_feedback.cannot_match(tail))
 
     def test_clobbered_input(self):
         code = ['lwz r11, 4(r3)', 'slwi r10, r4, 2', 'lwzx r11, r11, r10']
-        self.assertIn('def +0x0 lwz', hf.context(code, 2, 'r11', True))
+        self.assertIn('def +0x0 lwz', harness_feedback.context(code, 2, 'r11', True))
 
     def test_close_second_pass(self):
         with tempfile.TemporaryDirectory() as d:
@@ -225,7 +225,7 @@ class Tests(unittest.TestCase):
                                 compile_text=as_text(build, d), log_event=lambda *a, **kw:None):
                 best = (-1.0, None, None, None, '')
                 for rnd, want in [(1, 2), (2, 0)]:
-                    best, _, used, _ = h.one_round(a, d, '82A00004', [], [0, 0], best, rnd, 2, seen)
+                    best, _, used, _ = harness.one_round(a, d, '82A00004', [], [0, 0], best, rnd, 2, seen)
                     self.assertEqual(used, want)
                     self.assertEqual(len(seen['hist']), 2)
 
@@ -252,12 +252,12 @@ class Tests(unittest.TestCase):
         shared = '\n--- src/8236BCF1.cpp (matched, /O2, shared call) ---\nvoid g();'
         near = '\n--- src/8236BCF2.cpp (matched, /O2, nearby) ---\nvoid h();'
         end = '\nName the function Sub_12345678'
-        self.assertEqual(hf.compact_retry(a+callee+near+end), a+callee+end)
-        self.assertEqual(hf.compact_retry(a+callee+shared+end), a+callee+shared+end)
-        self.assertEqual(hf.compact_retry(a+near+end), 'game\nImage reads'+end)
-        self.assertEqual(hf.compact_retry('game'), 'game')
-        self.assertEqual({hf.compact_arm(str(i), '5-2') for i in range(20)}, {True, False})
-        self.assertEqual(hf.edit('// old\nint i;', '// new\n int j;'), '-int i; +int j;')
+        self.assertEqual(harness_feedback.compact_retry(a+callee+near+end), a+callee+end)
+        self.assertEqual(harness_feedback.compact_retry(a+callee+shared+end), a+callee+shared+end)
+        self.assertEqual(harness_feedback.compact_retry(a+near+end), 'game\nImage reads'+end)
+        self.assertEqual(harness_feedback.compact_retry('game'), 'game')
+        self.assertEqual({harness_feedback.compact_arm(str(i), '5-2') for i in range(20)}, {True, False})
+        self.assertEqual(harness_feedback.edit('// old\nint i;', '// new\n int j;'), '-int i; +int j;')
 
     def test_pivot_names_best_after_regression(self):
         with tempfile.TemporaryDirectory() as d:
@@ -281,7 +281,7 @@ class Tests(unittest.TestCase):
                              lambda *a:listing([('li r3, 1', 'li r3, 2'), ('blr', 'blr')]), 2)
             self.assertEqual((r['replies'], r['rounds'], r['pass_replies']), (4, 2, [2, 2]))
             self.assertFalse(r['compact_trial'])
-            events = [h.json.loads(t) for t in Path(d,'w/harness/events.jsonl').read_text().splitlines()]
+            events = [harness.json.loads(t) for t in Path(d,'w/harness/events.jsonl').read_text().splitlines()]
             es = [e for e in events if e['what'] in ('repeat', 'compile')]
             self.assertEqual([e['pass_no'] for e in es], [1, 1, 2, 2])
             self.assertEqual([e['builds'] for e in es], [1, 0, 0, 0])
@@ -290,7 +290,7 @@ class Tests(unittest.TestCase):
 
     def test_flat_trial(self):
         for improve,arm,want in [(False,True,6),(True,True,8),(False,False,8)]:
-            with tempfile.TemporaryDirectory() as d, patch.object(hf, 'compact_arm', return_value=arm):
+            with tempfile.TemporaryDirectory() as d, patch.object(harness_feedback, 'compact_arm', return_value=arm):
                 Path(d,'flat-ab.enabled').touch()
                 Path(d,'82000004-codex-tricks.cpp').write_text('int seed;')
                 calls=[]
@@ -308,8 +308,8 @@ class Tests(unittest.TestCase):
 
     def test_experiment(self):
         args = [('82%06X' % k, 180, .67, True) for k in range(64)]
-        a = [hf.experiment(*x) for x in args]
-        self.assertEqual(a, [hf.experiment(*x) for x in args])
+        a = [harness_feedback.experiment(*x) for x in args]
+        self.assertEqual(a, [harness_feedback.experiment(*x) for x in args])
         self.assertEqual({arm for _, arm in a}, {'adaptive', 'always-seed'})
 
 

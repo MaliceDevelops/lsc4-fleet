@@ -54,7 +54,7 @@ def guarded():
     return ([config.HERE, config.HERE + '/lsc4fleet', config.HERE + '/portal', config.KEYS_FILE, config.SETTINGS_FILE, config.STATE,
              pinning.RUN]
             + [config.STATE + '/' + f for f in ('map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json', 'acl_ok.json')]
-            + [d + s for d in (config.WT, config.RN) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')]
+            + [d + s for d in (config.CPP_CLONE, config.RUST_CLONE) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')]
             + sorted(p.replace('\\', '/') for g in ('*.py', 'lsc4fleet/*.py', '*.cmd', '*.sh', 'requirements.txt', 'portal/*',
                                                     'state/*/litellm.yaml') for p in glob.glob(config.HERE + '/' + g))
             + [p.replace('\\', '/') for p in dict.fromkeys(py)])

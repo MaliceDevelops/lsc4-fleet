@@ -2,7 +2,7 @@
 unblocked when main moved, and settled."""
 import json, re, time
 from lsc4fleet import config
-from lsc4fleet import overnight as night
+from lsc4fleet import overnight
 from lsc4fleet import checks, commits, common, near_share, pr_text, releases
 
 
@@ -76,7 +76,7 @@ def publish_intent(ag,b):
             b.update(pr=number,tip=tip,pushed=work['addresses'],draft=work['draft'],fork=work.get('fork',''))   # (where its branch is: moved)
             del b['publish_intent']
             common.save()
-    night.event('PR #%d · %d verified matches'%(number,len(work['addresses'])),b['num'])
+    overnight.event('PR #%d · %d verified matches'%(number,len(work['addresses'])),b['num'])
     return True
 
 

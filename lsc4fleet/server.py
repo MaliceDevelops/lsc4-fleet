@@ -4,7 +4,7 @@
   python -I tests/server_checks.py   its checks
 
 This file is the HTTP side: the pass, the routes (Handler) and main(), which starts the collector threads. They fill
-one state dict (page_state.S) that GET /api/state returns, and only read (gh, the agents' own logs): sessions,
+one state dict (page_state.LATEST) that GET /api/state returns, and only read (gh, the agents' own logs): sessions,
 batch_views, standing, pr_alerts, usage_limits. The settings API (settings_api: /api/settings and the other POSTs)
 writes settings.json and keys.json and starts or stops the fleet.
 It binds 127.0.0.1, refuses other Host headers, answers /api/* only with this start's pass (X-Portal-Token, from
@@ -71,9 +71,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if not any(r['addr']==addr for r in snap.get('rows',[])):
                 return self.send_json({'error':'Row no longer active'},404)
             sources=[]
-            root=os.path.realpath(page_state.TOOLS)
+            root=os.path.realpath(page_state.STATE_DIR)
             for w in ('opus','sonnet','muse',*['muse'+str(i) for i in range(2,21)]):
-                src=os.path.join(page_state.TOOLS,w,'harness',addr+'.cpp')
+                src=os.path.join(page_state.STATE_DIR,w,'harness',addr+'.cpp')
                 if not os.path.isfile(src) or os.path.realpath(src)!=os.path.join(root,w,'harness',addr+'.cpp'):
                     continue
                 with open(src,encoding='utf8',errors='replace') as f:
@@ -82,7 +82,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json({'sources':sorted(sources,key=lambda x:-x['at'])[:4]})
         if path == '/api/state':
             with page_state.LOCK:
-                return self.send_json(dict(page_state.S, now=time.time()))
+                return self.send_json(dict(page_state.LATEST, now=time.time()))
         if path == '/api/workers':
             return self.send_json(worker_view.view({a: settings_api.RUNNING[2].get(a, 0) for a in settings_api.fleet_running()}))
         if path == '/api/settings':

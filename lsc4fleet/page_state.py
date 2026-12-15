@@ -1,14 +1,14 @@
-"""What the portal's parts share: the state dict GET /api/state returns (S, changed only under LOCK), the
+"""What the portal's parts share: the state dict GET /api/state returns (LATEST, changed only under LOCK), the
 collector threads that fill it (every), the fleet's state folder and repos, and run() for gh, git and the rest."""
 import subprocess, threading, time
 from lsc4fleet import config, pinning
 
 
-TOOLS = config.STATE   # every worker's harness logs and the fleet's state files
+STATE_DIR = config.STATE   # every worker's harness logs and the fleet's state files
 REPOS = {'cpp': config.load()['cpp_repo'], 'rust': config.load()['rust_repo']}
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
-S = {'at': {}, 'err': {}, 'alerts': []}
+LATEST = {'at': {}, 'err': {}, 'alerts': []}
 LOCK = threading.Lock()
 
 
@@ -28,11 +28,11 @@ def every(name, secs, fn):
             try:
                 v = fn()
                 with LOCK:
-                    S[name], S['at'][name] = v, time.time()
-                    S['err'].pop(name, None)
+                    LATEST[name], LATEST['at'][name] = v, time.time()
+                    LATEST['err'].pop(name, None)
             except Exception as e:
                 with LOCK:
-                    S['err'][name] = '%s: %s' % (type(e).__name__, e)
+                    LATEST['err'][name] = '%s: %s' % (type(e).__name__, e)
                 wait = min(secs, 60)   # a failed read (no clone yet, gh signed out) tries again within a minute
             time.sleep(max(1.0, wait - (time.time() - t0)))
     threading.Thread(target=loop, name=name, daemon=True).start()

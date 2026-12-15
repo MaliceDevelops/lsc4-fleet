@@ -10,7 +10,7 @@ def claim_progress(cmdline, created, events):
     m = re.search(r'--rows\s+"?([^"\s]+)', cmdline)
     if not m:
         return None
-    path = m.group(1) if os.path.isabs(m.group(1)) else os.path.join(page_state.TOOLS, m.group(1))  # relative to the state folder
+    path = m.group(1) if os.path.isabs(m.group(1)) else os.path.join(page_state.STATE_DIR, m.group(1))  # relative to the state folder
     try:
         addrs = {l.split('\t')[1].upper() for l in open(path, encoding='utf-8') if len(l.split('\t')) >= 3}
     except OSError:
@@ -29,7 +29,7 @@ def claim_progress(cmdline, created, events):
 def fleet_state(path=None):
     """fleet.py's state: one file per fleet process (Muse and Ergo run as two), merged. path: a file or a pattern, for tests."""
     whole = {'_activity': {}}
-    for f in glob.glob(path or page_state.TOOLS + '/fleet-state-*.json'):
+    for f in glob.glob(path or page_state.STATE_DIR + '/fleet-state-*.json'):
         one = json.load(open(f, encoding='utf-8'))   # OSError / ValueError: the caller's to handle
         whole.update((k, v) for k, v in one.items() if not k.startswith('_'))
         whole['_activity'].update(one.get('_activity') or {})
@@ -171,7 +171,7 @@ def near_misses():
                                                       'Accept: application/vnd.github.raw']).splitlines()[1:]}
     best = {}
     for w in sessions.harness_workers():
-        p = '%s/%s/harness/results.tsv' % (page_state.TOOLS, w)
+        p = '%s/%s/harness/results.tsv' % (page_state.STATE_DIR, w)
         for l in open(p, encoding='utf-8').read().splitlines() if os.path.exists(p) else []:
             c = l.split('\t')
             m = re.match(r'(\d+)/(\d+)$', c[3]) if len(c) > 3 else None

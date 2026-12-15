@@ -19,7 +19,7 @@ def log_event(args, what, addr, n='', rnd=0, out='', best=(-1.0,), usage=(0, 0),
     line = json.dumps(dict(t=round(time.time(), 1), worker=args.worker, issue=args.issue, n=n, addr=addr, what=what,
                            round=rnd, eq=eq, tot=tot, best=round(best[0], 4), exact=exact, flags=flags,
                            tok=list(usage), rl=RATE.get(args.worker), **metrics))
-    with LOG_LOCK, open('%s/%s/harness/events.jsonl' % (harness.TOOLS, args.worker), 'a', encoding='utf-8') as f:
+    with LOG_LOCK, open('%s/%s/harness/events.jsonl' % (harness.STATE_DIR, args.worker), 'a', encoding='utf-8') as f:
         f.write(line + '\n')
 
 
@@ -34,7 +34,7 @@ def log_call(worker, what, **more):
         if 'why' in more:   # an error can quote the key it was sent
             more['why'] = config.scrub(more['why'])[:200]
         line = json.dumps(dict(t=round(time.time(), 1), addr=CALLER.addr, what=what, **more))
-        with LOG_LOCK, open('%s/%s/harness/calls.jsonl' % (harness.TOOLS, worker), 'a', encoding='utf-8') as f:
+        with LOG_LOCK, open('%s/%s/harness/calls.jsonl' % (harness.STATE_DIR, worker), 'a', encoding='utf-8') as f:
             f.write(line + '\n')
 
 

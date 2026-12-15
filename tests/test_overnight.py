@@ -182,7 +182,7 @@ def post():
             o.control(dict(key='mode',value='drain',revision=p['revision']))
 
     def test_no_new_claims_on_drain_or_empty_tiers(self):
-        ag=types.SimpleNamespace(name='muse',night=True,batches=[],cur=lambda:None,wait_until=0)
+        ag=types.SimpleNamespace(name='muse',overnight=True,batches=[],cur=lambda:None,wait_until=0)
         with patch.object(claiming,'claim') as claim,patch.object(holds,'on_hold',return_value=[]),patch.object(claiming,'past_stop',return_value=False):
             o.control(dict(key='tiers',value=[],revision=0))
             f.tick(ag)
@@ -197,7 +197,7 @@ def post():
     def test_rust_hold_only_stops_claims(self):
         # rows run the Rust clone's files on disk, which only a claim past the hold check moves: the batch still finishes
         b=dict(num=76,final=True,settled=False,queue=[],running={},results={},pr=940,released=[],pushed=[])
-        ag=types.SimpleNamespace(name='muse',night=True,batches=[b],cur=lambda:None,wait_until=0,
+        ag=types.SimpleNamespace(name='muse',overnight=True,batches=[b],cur=lambda:None,wait_until=0,
                                  count=432,keys=['muse'],jobs=432,busy={'muse':0})
         with patch.object(pull_requests,'settle') as settle,patch.object(claiming,'claim'),patch.object(releases,'release'),\
              patch.object(releases,'release_notes'),patch.object(claiming,'past_stop',return_value=False):
@@ -243,7 +243,7 @@ def post():
         # tools_held: the Rust clone is held only when that code differs from the commit you OK'd
         git('update-ref','refs/remotes/origin/main','HEAD')
         seen={'rust':{'tree':'an older tree','commit':git('rev-parse','HEAD~1')}}
-        with patch.object(config,'RN',d),patch.object(config,'WT',tempfile.mkdtemp()),patch.object(tools_hold,'tools_seen',lambda:seen):
+        with patch.object(config,'RUST_CLONE',d),patch.object(config,'CPP_CLONE',tempfile.mkdtemp()),patch.object(tools_hold,'tools_seen',lambda:seen):
             self.assertEqual(tools_hold.tools_held(),['rust'])
             ok=commit({'tools/nextbatch.py':'import attempts\n'})
             seen['rust']['commit']=ok
@@ -314,7 +314,7 @@ def post():
 
     def test_rolling_refill(self):
         b=dict(num=75,final=True,settled=False,queue=[],running={'a':'muse'},results={},pr=933,released=[],pushed=[])
-        ag=types.SimpleNamespace(name='muse',night=True,batches=[b],cur=lambda:None,wait_until=0,
+        ag=types.SimpleNamespace(name='muse',overnight=True,batches=[b],cur=lambda:None,wait_until=0,
                                  count=432,keys=['muse'],jobs=432,busy={'muse':5})
         with patch.object(common,'slots',return_value=432),patch.object(claiming,'claim') as claim,patch.object(holds,'on_hold',return_value=[]),patch.object(claiming,'past_stop',return_value=False):
             self.assertEqual(claiming.refill_capacity(ag),427)
@@ -361,7 +361,7 @@ def post():
         # up to 10 min on the full check of main, every slot idle
         b=dict(num=99,final=True,settled=False,queue=[],running={},results={'m':dict(addr='m',exact=False)},
                pr=1080,released=['m'],pushed=[])
-        ag=types.SimpleNamespace(name='muse',night=True,batches=[b],cur=lambda:None,wait_until=0,
+        ag=types.SimpleNamespace(name='muse',overnight=True,batches=[b],cur=lambda:None,wait_until=0,
                                  count=432,keys=['muse'],jobs=432,busy={'muse':0})
         order=[]
         with patch.object(common,'slots',return_value=432),patch.object(holds,'on_hold',return_value=[]),\

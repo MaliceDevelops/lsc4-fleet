@@ -3,7 +3,7 @@ timed (overnight.py is the control plane they report to)."""
 import csv, hashlib, json, os, re, time, types
 from lsc4fleet import config, harness
 from lsc4fleet import tools_hold
-from lsc4fleet import overnight as night
+from lsc4fleet import overnight
 from lsc4fleet import claiming, common, holds, lifecycle
 
 
@@ -35,7 +35,7 @@ def recover_claims(ag):
                 if owners.get(addr)!=(me,ag.name.lower()) or addr in ag.matched:
                     b['queue'].remove(addr)
                     b['released'].append(addr)
-                    night.event('Skipped · no live ownership or already matched',b['num'],addr)
+                    overnight.event('Skipped · no live ownership or already matched',b['num'],addr)
 
 
 def prepare_routes(ag, b):
@@ -57,7 +57,7 @@ def prepare_routes(ag, b):
             b['queue'].remove(addr)
             b['results'][addr]=dict(n='-',addr=addr,size=size,untried=True,exact=False,score='0/0',
                 key=ag.keys[0],runs=0,tokens=[0,0],diff=[],excluded=True)
-    b.setdefault('tiers',{}).update(night.classify_batch(valid))
+    b.setdefault('tiers',{}).update(overnight.classify_batch(valid))
     b.setdefault('handoffs',{})
     b.setdefault('preferred',{})
     # Reserve one primary structural problem for the shared subscription.
@@ -103,9 +103,9 @@ def combine(prev,r,key,model,size):
         out['tokens']=[sum(x) for x in zip(prev['tokens'],r['tokens'])]
     path=(prev or {}).get('path',[])
     out['path']=path if path and path[-1]==model else path+[model]
-    if out['exact'] and out['solver'] in night.MODELS:
-        with night.db() as c:
-            actual=night.get(c,'last:'+out['solver'],{}).get('model',out['solver'])
+    if out['exact'] and out['solver'] in overnight.MODELS:
+        with overnight.db() as c:
+            actual=overnight.get(c,'last:'+out['solver'],{}).get('model',out['solver'])
         out.update(helper=out['solver'],line=config.line(out['solver'],dict(agent=out['solver'],model=actual)))
     return out
 
@@ -139,11 +139,11 @@ def solve_overnight(ag, key=None):
             time.sleep(5)
             continue
         try:
-            with night.db(timeout=1) as c:
+            with overnight.db(timeout=1) as c:
                 c.execute('BEGIN')
-                p=night.current_policy(c)
-                eligible=[m for m in night.MODELS if not night.admission(c,m,time.time())[0]]
-        except night.sqlite3.Error:
+                p=overnight.current_policy(c)
+                eligible=[m for m in overnight.MODELS if not overnight.admission(c,m,time.time())[0]]
+        except overnight.sqlite3.Error:
             time.sleep(1)
             continue
         with common.LOCK:
@@ -168,10 +168,10 @@ def solve_overnight(ag, key=None):
         result=None
         paused=False
         try:
-            ticket=night.Ticket(b['num'],addr,model,tier,spent=row_seconds(b,addr,prev or {},time.monotonic()))
+            ticket=overnight.Ticket(b['num'],addr,model,tier,spent=row_seconds(b,addr,prev or {},time.monotonic()))
             guide=holds.current_guide()
             history=ticket.previous() or '\n'.join((prev or {}).get('history',[]))
-            a=types.SimpleNamespace(worker=worker,wt=common.WT,issue=b['issue'],rounds=8,seed=True,passes=1,ticket=ticket,history=history,
+            a=types.SimpleNamespace(worker=worker,wt=common.CPP_CLONE,issue=b['issue'],rounds=8,seed=True,passes=1,ticket=ticket,history=history,
                                     row_pin=b.get('row_pin'))
             r=harness.work(a,guide,ag.matched,row)
             result=combine(prev,r,key or (prev or {}).get('key',ag.keys[0]),model,row[2])
@@ -212,7 +212,7 @@ def solve_overnight(ag, key=None):
                     gap=result.get('aligned_gap')
                     visits=result['path']
                     pending=sum(len(x.get('handoffs',{})) for x in ag.batches)
-                    spent=b['work_seconds'][addr]>=night.ROW_SECONDS   # its hour is up: no more visits, so the batch can settle
+                    spent=b['work_seconds'][addr]>=overnight.ROW_SECONDS   # its hour is up: no more visits, so the batch can settle
                     if (not spent and not result['exact'] and model=='muse' and set(visits)=={'muse'} and tier>=2 and pending<3
                         and (gap is None or gap>1) and ('sonnet' in eligible or (tier==4 and 'opus' in eligible))):
                         b.get('cleanup',{}).pop(addr,None)
@@ -235,7 +235,7 @@ def solve_overnight(ag, key=None):
                     common.LOCK.notify_all()
         for message in messages:
             try:
-                night.event(message,b['num'],addr,model)
+                overnight.event(message,b['num'],addr,model)
             except Exception as exc:
                 common.log('Skipped worker event: '+type(exc).__name__)
         if result is None:
@@ -264,9 +264,9 @@ def watch_night(ag):
         try:
             if time.time()-last>=60:
                 try:
-                    night.refresh_windows()
+                    overnight.refresh_windows()
                     last=time.time()
-                except night.sqlite3.Error:
+                except overnight.sqlite3.Error:
                     pass  # retry on the next heartbeat
             proxies={k:lifecycle.proxy_up(k) for k in ag.keys}   # (outside the lock: a down proxy takes 2 s to answer)
             hold=holds.on_hold()
@@ -278,14 +278,14 @@ def watch_night(ag):
                 phases={b['num']:dict(settled=b['settled'],started=b.get('started'),draft=b.get('draft'),
                                       final=b['final'],issue=b.get('issue')) for b in shown}
                 view=dict(heartbeat=time.time(),rows=rows,phases=phases,slots=sum(common.slots(ag,k) for k in ag.keys),
-                     museLimits=[night.limits('muse',i) for i in (1,4)],
+                     museLimits=[overnight.limits('muse',i) for i in (1,4)],
                      batches=[b['num'] for b in active],sent=sum(len(b['pushed']) for b in active),
                      note=common.ACTIVITY.get(ag.name,[''])[0],hold=hold,next=ag.wait_until,
                      workers={**{k:dict(busy=ag.busy[k],proxy=proxies[k]) for k in ag.keys},   # the page's alive check
-                              **{m:dict(busy=sum(w==m for b in ag.batches for w in b['running'].values())) for m in night.MODELS}},
+                              **{m:dict(busy=sum(w==m for b in ag.batches for w in b['running'].values())) for m in overnight.MODELS}},
                      batch=ag.batches[-1]['num'] if ag.batches else None,prCap=common.MAX_PRS,
                      draining=os.path.exists(common.STOP),pid=os.getpid())
-            night.flush_telemetry(view)
+            overnight.flush_telemetry(view)
         except Exception as e:
             common.log('Agents view: '+str(e)[:120])
         time.sleep(4)

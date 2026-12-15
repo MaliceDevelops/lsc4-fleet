@@ -176,9 +176,9 @@ def selftest():
             os.rmdir(wt + '/src/j'); shutil.rmtree(out)
     # the review's splice case where a model's reply is checked: a round, a seed and a stopped run's result
     g, calls = harnessparts.Names(), []
-    keep = {k: g[k] for k in ('ask', 'log_event', 'compile_text', 'TOOLS')}
+    keep = {k: g[k] for k in ('ask', 'log_event', 'compile_text', 'STATE_DIR')}
     g['ask'], g['log_event'] = (lambda w, m, u: '```cpp\n__pra\\\ngma(once)\nint f();\n```\nsymbol: f\nflags: /O2\n'), (lambda *a, **k: None)
-    g['compile_text'], g['TOOLS'] = (lambda *a: calls.append(a) or ''), wt
+    g['compile_text'], g['STATE_DIR'] = (lambda *a: calls.append(a) or ''), wt
     try:
         A = type('A', (), {'worker': 'w', 'wt': wt})
         for r in ('__pra\\\ngma(once)\n', '#\\u0069nclude "//x.invalid/k.h"\n', '??=include "//x.invalid/k.h"\n', '/**/#include "common.h"\n',
@@ -277,7 +277,7 @@ def selftest():
                 '#inc\\\nlude "../k"', '#import "C:/x.tlb"', '#pragma include_alias("a.h", "C:/k")', '/* #include "C:/k" */',
                 '__pragma(include_alias("a", "C:/k"))', '#inc\\\rlude "C:/k"', '#/*\n*/include "C:/k"', '#define I 1 /*\n*/ include "C:/k"', '#include "\\\\server\\share\\k"'):
         assert not source_rules.includes_ok(bad), bad
-    src = os.environ.get('LSC4_CPP_SRC') or config.WT + '/src'   # every source the C++ repo has passes it: none is blocked
+    src = os.environ.get('LSC4_CPP_SRC') or config.CPP_CLONE + '/src'   # every source the C++ repo has passes it: none is blocked
     if os.path.isdir(src):
         fs = glob.glob(src + '/*.cpp')
         read = lambda f: open(f, encoding='utf-8', errors='replace').read()
@@ -334,13 +334,13 @@ def selftest():
     assert row_commit.readme_insert(t, '82000010', '// 0x82000010: c | d\nint x;', '/O1').split('\n')[3] == '| 82000010 | c / d | /O1 |'
     assert row_commit.readme_insert(t, '82000030', 'int x;', '/O2').split('\n')[4:6] == ['| 82000030 | - | /O2 |', '## Limits']
     import tempfile, types
-    keep, harness.TOOLS = harness.TOOLS, tempfile.mkdtemp()
-    os.makedirs(harness.TOOLS + '/w/harness')
+    keep, harness.STATE_DIR = harness.STATE_DIR, tempfile.mkdtemp()
+    os.makedirs(harness.STATE_DIR + '/w/harness')
     o = compile_compare.Run('82000000 x /O2: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT'); o.verdict = (3, 8, False)
     model_calls.log_event(types.SimpleNamespace(worker='w', issue='68'), 'compile', '82000000', rnd=2, best=(0.5,), usage=[10, 5], out=o, flags='/O2')
-    e = json.loads(open(harness.TOOLS + '/w/harness/events.jsonl', encoding='utf-8').read())
+    e = json.loads(open(harness.STATE_DIR + '/w/harness/events.jsonl', encoding='utf-8').read())
     assert (e['what'], e['eq'], e['tot'], e['best'], e['tok'], e['exact'], e['round']) == ('compile', 3, 8, 0.5, [10, 5], False, 2)
-    harness.TOOLS = keep
+    harness.STATE_DIR = keep
     u = [0, 0]
     ev = '{"type":"step_start"}\n{"type":"text","part":{"text":"a"}}\n{"type":"step_finish","part":{"tokens":{"input":5,"output":2,"cache":{"read":3}}}}\n'
     assert cli_agents.opencode_reply(ev, u) == 'a' and u == [8, 2]
@@ -351,9 +351,9 @@ def selftest():
             assert 'opencode' in str(e)
     # the round loop: a row still climbing at round 8 gets 5 more rounds; a flat one stops at 8
     g = harnessparts.Names()
-    keep = {k: g[k] for k in ('one_round', 'packet', 'log_event', 'TOOLS')}
-    g['TOOLS'] = tempfile.mkdtemp()
-    os.makedirs(g['TOOLS'] + '/w/harness')
+    keep = {k: g[k] for k in ('one_round', 'packet', 'log_event', 'STATE_DIR')}
+    g['STATE_DIR'] = tempfile.mkdtemp()
+    os.makedirs(g['STATE_DIR'] + '/w/harness')
     g['packet'], g['log_event'] = (lambda *a: 'p'), (lambda *a, **k: None)
     a = types.SimpleNamespace(worker='w', seed=False, passes=1, rounds=8, wt='', issue='105')
     try:
@@ -371,7 +371,7 @@ def selftest():
     br = V(L([('li r3, 0', 'li r3, 0'), ('bgt cr6, 0x84', 'bgt cr6, 0x8200007c')]) + '\nx: 1/2 equal, mine 2, theirs 2, same order 100% -> NOT EXACT')
     assert compile_compare.aligned(br)[0] == 1 and "+0x4: yours `bgt cr6, 0x84` | the game's `bgt cr6, 0x8200007c`" in compile_compare.feedback(br), compile_compare.feedback(br)
     # the same file again costs no compile; the same listing a third time asks for another way to write it
-    keep = {k: g[k] for k in ('ask', 'compile_text', 'log_event', 'TOOLS', 'MAPLE')}
+    keep = {k: g[k] for k in ('ask', 'compile_text', 'log_event', 'STATE_DIR', 'MAPLE')}
     d = tempfile.mkdtemp()   # (the row's harness folder)
     rep = lambda s: '```cpp\n%s\n```\nsymbol: Sub_82000000' % s
     replies, names = iter([rep('int a;'), rep('int b;'), rep('int a;'), rep('int c;')]), []
@@ -385,9 +385,9 @@ def selftest():
         assert 'exactly this listing 3 times' in msgs[7]['content'] and 'exactly this listing' not in msgs[3]['content'], msgs[7]
         # a retry starts from any saved near miss, Codex's included, each compiled as <ADDR>.cpp (match.py reads the address
         # from the file name)
-        g['TOOLS'], g['MAPLE'], names[:] = tempfile.mkdtemp(), tempfile.mkdtemp(), []
-        os.makedirs(g['TOOLS'] + '/nearmiss')
-        open(g['TOOLS'] + '/nearmiss/82000000-muse-best.cpp', 'w').write('int a;')
+        g['STATE_DIR'], g['MAPLE'], names[:] = tempfile.mkdtemp(), tempfile.mkdtemp(), []
+        os.makedirs(g['STATE_DIR'] + '/nearmiss')
+        open(g['STATE_DIR'] + '/nearmiss/82000000-muse-best.cpp', 'w').write('int a;')
         open(g['MAPLE'] + '/82000000-codex-tricks.cpp', 'w').write('int b;')
         g['compile_text'] = lambda wt, src, addr, sym, fl: names.append(addr + '.cpp') or (ins if 'int b' in src else two)
         got = seeds.seed(types.SimpleNamespace(worker='w', wt=''), '82000000')
@@ -509,9 +509,9 @@ def selftest_r11():
         runner.run_tree = kr
     # the model's reply: refused as it's read (banned), so never compiled; nor committed (git would take it for binary)
     g, calls = harnessparts.Names(), []
-    keep = {k: g[k] for k in ('ask', 'log_event', 'compile_text', 'TOOLS')}
+    keep = {k: g[k] for k in ('ask', 'log_event', 'compile_text', 'STATE_DIR')}
     g['ask'] = lambda w, m, u: '```cpp\n%s```\nsymbol: f\nflags: /O2\n' % z('__asm { nop }\nconst char *k = "C:\\\\Users\\\\me";\nint f();\n')
-    g['log_event'], g['compile_text'], g['TOOLS'] = (lambda *a, **k: None), (lambda *a: calls.append(a) or ''), wt
+    g['log_event'], g['compile_text'], g['STATE_DIR'] = (lambda *a, **k: None), (lambda *a: calls.append(a) or ''), wt
     try:
         msgs = []
         assert harness.one_round(type('A', (), {'worker': 'w', 'wt': wt}), wt, '82000000', msgs, [0, 0], (-1.0, None, None, None, ''), 1, 5)[2] == 0

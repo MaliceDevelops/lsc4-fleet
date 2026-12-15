@@ -3,7 +3,7 @@ filters for this fleet), and the batch a claim becomes."""
 import csv, glob, json, os, re, subprocess, time
 from lsc4fleet import config, harness
 from lsc4fleet import runner, tools_hold
-from lsc4fleet import overnight as night
+from lsc4fleet import overnight
 from lsc4fleet import common, holds, night_routes, rolling_claims
 
 
@@ -154,27 +154,27 @@ def claim_rows(ag):
     # One claim at a time on this PC, from the fetch until nextbatch has posted its claim: two agents that read the
     # claims together would both take the same rows (nextbatch's own check after posting only frees rows another login
     # took first, never another agent of yours). Both fleet processes share the lock file; a claim takes about a minute.
-    with common.RN_LOCK, common.flock('fleet-rn', CLAIM_STALE):
-        common.sh(['git', '-C', common.RN, *common.CRED, 'fetch', '-q', 'origin', 'main'])
+    with common.RUST_CLONE_LOCK, common.flock('fleet-rn', CLAIM_STALE):
+        common.sh(['git', '-C', common.RUST_CLONE, *common.CRED, 'fetch', '-q', 'origin', 'main'])
         if h := holds.on_hold(now=True):   # the team changed tools/ since you OK'd it: nothing of theirs runs until you OK it
             ag.wait_until = time.time() + 60
             return common.doing(ag, "waiting: %s tools/ changed since you OK'd it. OK it on this PC's settings page; until then the fleet "
                              "claims and compiles nothing" % ' and '.join(holds.HOLD[w] for w in h))
         with tools_hold.rust_stage() as (root, env, revs):   # the OK'd commit's tools/, never the clone's checkout
             row_pin = tools_hold.pin_rows(revs)
-            wish = common.T + '/%s-first.txt' % ag.name   # rows the user wants in the next claim, first; one claim, then it is removed
+            wish = common.STATE_DIR + '/%s-first.txt' % ag.name   # rows the user wants in the next claim, first; one claim, then it is removed
             first = open(wish, encoding='utf-8').read().split() if os.path.exists(wish) else []
             src, capped = picker_source(open(root + '/tools/nextbatch.py', encoding='utf-8').read(),
-                                        retry_rank(glob.glob(common.T + '/fleet-state-*.json'), full_tries(ag)),
+                                        retry_rank(glob.glob(common.STATE_DIR + '/fleet-state-*.json'), full_tries(ag)),
                                         claim_budget(ag), first, max_bytes(ag), strict=common.routed(ag))
             if common.routed(ag) and capped:
                 with common.LOCK:   # you (12-15): rows missed under the current guide are retried too (no skip), fewest tries first
                     held_here={r[1] for b in ag.batches if not b['settled'] for r in b['rows']}
-                policy=night.policy()
+                policy=overnight.policy()
                 if not policy['tiers'] or policy['mode']!='run' or not policy['muse']:
                     return
                 src=guard_picker(src,held_here)
-                src=tier_picker(src, policy, runner.compile_env()['GTA4_IMAGE'], night.database(), common.STOP)
+                src=tier_picker(src, policy, runner.compile_env()['GTA4_IMAGE'], overnight.database(), common.STOP)
             tool = 'tools/.nextbatch-fleet.py'
             open(root + '/' + tool, 'x', encoding='utf-8', newline='\n').write(src)
             if not capped:
@@ -185,7 +185,7 @@ def claim_rows(ag):
             count = min(refill_capacity(ag), 2*claim_budget(ag)[1]+1) if common.routed(ag) else claim_size(ag)
             if count<=0:
                 return
-            if common.routed(ag) and (night.policy()!=policy or os.path.exists(common.STOP)):
+            if common.routed(ag) and (overnight.policy()!=policy or os.path.exists(common.STOP)):
                 return
             p = subprocess.run([common.PY, '-I', root + '/' + tool, '--cpp', '--count', str(count), '--agent', ag.name,   # (from this app's folder)
                                 '--model=' + ag.model], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS,
@@ -201,16 +201,16 @@ def claim_rows(ag):
     # Use only the survivors of nextbatch's post-claim conflict check.
     accepted=re.search(r'^CLAIMED (\d+) rows on C\+\+ #(\d+): ([0-9A-F ]+)$',out,re.M)
     if 'CLAIMED' not in out or not m or (common.routed(ag) and not accepted):
-        if common.routed(ag) and (night.policy()!=policy or 'Fleet controls changed' in out):
+        if common.routed(ag) and (overnight.policy()!=policy or 'Fleet controls changed' in out):
             ag.empty_scans=0
             return
         if common.routed(ag) and 'nothing free for ' in out and 'in C++ right now' in out and all(b['settled'] for b in ag.batches):
             ag.empty_scans=getattr(ag,'empty_scans',0)+1
             if ag.empty_scans>=2:
-                with night.db(True) as c:
-                    if night.current_policy(c)!=policy:
+                with overnight.db(True) as c:
+                    if overnight.current_policy(c)!=policy:
                         return
-                    night.put(c,'policy',dict(policy,mode='complete',revision=policy['revision']+1))
+                    overnight.put(c,'policy',dict(policy,mode='complete',revision=policy['revision']+1))
                 return common.doing(ag,'Complete · no eligible rows after two scans')
             ag.wait_until=time.time()+60
             return common.doing(ag,'No eligible rows · checking again in one minute')
@@ -246,7 +246,8 @@ def adopt(ag, issue, first, row_pin=None):
 
 def new_batch(ag, issue, addrs, url, row_pin=None):
     # the batch's pinned function index (the claim's), else the Rust clone's
-    with tools_hold.batch_index(row_pin) if row_pin else open(common.RN + '/rust/docs/function-index/functions.csv', encoding='utf-8', newline='') as index:
+    with (tools_hold.batch_index(row_pin) if row_pin
+          else open(common.RUST_CLONE + '/rust/docs/function-index/functions.csv', encoding='utf-8', newline='')) as index:
         fn = {r['address'].upper(): int(r['size'] or 0) for r in csv.DictReader(index)}
     for a in addrs:
         if not fn.get(a):
@@ -259,7 +260,7 @@ def new_batch(ag, issue, addrs, url, row_pin=None):
         urls = common.sh(['gh', 'api', '--paginate', 'repos/%s/issues/%s/comments?per_page=100' % (common.CPP, issue), '-q',
                    '.[] | select(.user.login=="%s" and (.body|startswith("claim: %s/%s "))) | .html_url' % (me, me, ag.name)]).split()
         url = urls[-1] if urls else 'https://github.com/%s/issues/%s' % (common.CPP, issue)
-    ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.WT + '/matches.csv').read().splitlines()[1:]}
+    ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.CPP_CLONE + '/matches.csv').read().splitlines()[1:]}
     cur = ag.cur()   # only a batch that goes on (one_batch) claims while it runs
     if cur and cur['issue'] == issue:
         with common.LOCK:   # (a row it gave up on and got again starts afresh)
@@ -296,7 +297,7 @@ def past_stop(ag):
 
 def claim_next(ag):
     if common.routed(ag):
-        p=night.policy()
+        p=overnight.policy()
         if getattr(ag,'last_tiers',None)!=p['tiers']:
             ag.empty_scans=0
             ag.last_tiers=p['tiers']
@@ -314,7 +315,7 @@ def tier_picker(src, policy, image, db, stop):
     post="    run('gh', 'issue', 'comment', n, '-R', CPP, '--body', comment)"
     if src.count(fit)!=1 or src.count(post)!=1:
         raise ValueError('Upstream picker changed. Check the tier and pre-claim gates.')
-    code = inspect.getsource(night.classify)+'\n'+inspect.getsource(night.classify_words)
+    code = inspect.getsource(overnight.classify)+'\n'+inspect.getsource(overnight.classify_words)
     code += '''
 import functools as _cache
 _enabled = %r

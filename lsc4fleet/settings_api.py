@@ -288,18 +288,18 @@ def dry_run(name, say):
     if not i:
         raise RuntimeError('%s is not enabled' % name)
     from lsc4fleet import claiming, common   # the Rust clone is the fleets' too: a claim's fetch and checkout never run while this one does
-    if os.path.exists(common.T + '/fleet-rn.lock'):
+    if os.path.exists(common.STATE_DIR + '/fleet-rn.lock'):
         say("waiting for the fleet's claim to finish (it holds the Rust repo's clone)")
-    with common.RN_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE):
+    with common.RUST_CLONE_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE):
         say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (about a minute)')
-        config.git('fetch', '-q', 'origin', 'main', cwd=config.RN)
+        config.git('fetch', '-q', 'origin', 'main', cwd=config.RUST_CLONE)
         if held := tools_hold.tools_held():   # the team changed tools/: none of it runs until you OK it on this page
             say("not run: the %s tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them. "
                 "OK them at the top of this page first." % ' and '.join(
                 {'cpp': "C++ repo's", 'rust': "Rust repo's"}[w] for w in held))
             return False
-        config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)
-        r = subprocess.run([config.PY, '-I', config.RN + '/tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model=' + i['model'],
+        config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RUST_CLONE)
+        r = subprocess.run([config.PY, '-I', config.RUST_CLONE + '/tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model=' + i['model'],
                             '--dry-run'], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace',
                            timeout=1200, creationflags=page_state.NOWIN, env=pinning.tool_env())   # (gh and git by name: see claiming.claim_rows)
     for l in (r.stdout + r.stderr).strip().splitlines()[-40:]:

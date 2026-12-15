@@ -696,7 +696,7 @@ def selftest():
             acls.other = ko
         assert cfg.HERE in acls.guarded() and cfg.KEYS_FILE in acls.guarded() and cfg.HERE + '/config.py' in acls.guarded() and cfg.HERE + '/lsc4fleet/config.py' in acls.guarded() and cfg.HERE + '/lsc4fleet' in acls.guarded() and cfg.STATE + '/map_key.json' in acls.guarded()
         g = acls.guarded()   # the review's ACL case: state/, settings.json and the Python it runs on too
-        assert all(p in g for p in (cfg.SETTINGS_FILE, cfg.STATE, cfg.STATE + '/tools_seen.json', cfg.STATE + '/map_pc.json', cfg.WT + '/tools', cfg.RN + '/.git/hooks', cfg.PY))
+        assert all(p in g for p in (cfg.SETTINGS_FILE, cfg.STATE, cfg.STATE + '/tools_seen.json', cfg.STATE + '/map_pc.json', cfg.CPP_CLONE + '/tools', cfg.RUST_CLONE + '/.git/hooks', cfg.PY))
         # the review's case: the XDK's compiler and headers, the image, LiteLLM, and each program the fleet starts from PATH
         # with the PATH folders searched before it (whoever can write one can put a program of theirs there)
         x, kl, kp = tempfile.mkdtemp().replace('\\', '/'), cfg.load, cfg.FIND_PATH
@@ -771,8 +771,8 @@ def selftest():
     assert tools_hold.odd_id({'odd': [[A, '/Od\n' + B + ' /Oy']], 'never': []}) != tools_hold.odd_id({'odd': [[A, '/Od'], [B, '/Oy']], 'never': []})   # rows, not text
     # the review's smoke case: match.py gets only the file, for a row picked as match.py picks it (the last with that
     # address), and a matches.csv whose header isn't exactly address,symbol,flags isn't run at all
-    kw, wt = cfg.WT, tempfile.mkdtemp()
-    cfg.WT = wt
+    kw, wt = cfg.CPP_CLONE, tempfile.mkdtemp()
+    cfg.CPP_CLONE = wt
     try:
         os.makedirs(wt + '/tools')
         open(wt + '/tools/match.py', 'w').write('import sys, json, os\nopen(os.path.dirname(__file__) + "/../argv.json", "w").write('
@@ -798,7 +798,7 @@ def selftest():
         assert cfg.smoke(s0)[0] is False and not os.path.exists(wt + '/argv.json')
     finally:
         pinning.compiler_changed = kc
-        cfg.WT = kw
+        cfg.CPP_CLONE = kw
     # the review's mention case: what a model or the map chose goes into GitHub text inert
     assert cfg.plain('fixes #1 and closes #2, see https://evil.example/x cc @octocat') == 'fixes 1 and closes 2, see link cc octocat'
     assert cfg.paths('at C:\\Users\\Jane Doe\\AppData\\Local\\Temp\\lsc4-try-1\\82000000.cpp(3) : error C2143') == 'at [path]'

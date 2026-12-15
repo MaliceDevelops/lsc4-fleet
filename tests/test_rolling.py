@@ -103,7 +103,7 @@ class World:
 class Rolling(unittest.TestCase):
     def setUp(t):
         t.d = tempfile.mkdtemp()
-        t.keep = fleetparts.keep('sh', 'gh_body', 'build', 'claim_rows', 'base', 'git', 'save', 'log', 'doing', 'WT', 'RN', 'T',
+        t.keep = fleetparts.keep('sh', 'gh_body', 'build', 'claim_rows', 'base', 'git', 'save', 'log', 'doing', 'CPP_CLONE', 'RUST_CLONE', 'STATE_DIR',
                                  'STOP', 'MAX_PRS', 'open_prs', 'flock', 'past_stop', 'time')   # what world() swaps
         t.backends, t.me = dict(harness.BACKENDS), list(fleet.config.ME)
         fleet.config.ME[:] = ['tester']
@@ -180,7 +180,7 @@ class Rolling(unittest.TestCase):
             os.makedirs('%s/%s/harness' % (t.d, k))
             with open('%s/%s/harness/events.jsonl' % (t.d, k), 'w') as h:
                 h.write(''.join(json.dumps(dict(t=i + (9 if k == 'muse2' else 0), addr=a, what=w, builds=n)) + '\n' for i, (a, w, n) in enumerate(ev)) + '{"cut')
-        common.T = t.d
+        common.STATE_DIR = t.d
         t.assertEqual(fleet.compiled(types.SimpleNamespace(keys=['muse', 'muse2', 'none']), dict(running={'A': 'muse2'})), {'A': 7})
 
     def test_ramp_on_start(t):
@@ -204,8 +204,8 @@ class Rolling(unittest.TestCase):
         common.CHECKED['b' * 40] = (5, 5)
 
         fleetparts.swap(sh=w.sh, gh_body=w.gh_body, build=w.build, claim_rows=w.claim_rows, base=lambda: 'b' * 40,
-                        save=lambda: None, git=lambda *a, **k: '', log=lambda *a: None, doing=lambda *a: None, WT=t.d, RN=t.d,
-                        T=t.d, STOP=t.d + '/stop', MAX_PRS=3, open_prs=w.counted, flock=lambda *a: contextlib.nullcontext(),
+                        save=lambda: None, git=lambda *a, **k: '', log=lambda *a: None, doing=lambda *a: None, CPP_CLONE=t.d, RUST_CLONE=t.d,
+                        STATE_DIR=t.d, STOP=t.d + '/stop', MAX_PRS=3, open_prs=w.counted, flock=lambda *a: contextlib.nullcontext(),
                         past_stop=lambda ag: False,
                         time=types.SimpleNamespace(time=lambda: t.now[0], strftime=lambda *a: '', localtime=lambda *a: None))
         return w

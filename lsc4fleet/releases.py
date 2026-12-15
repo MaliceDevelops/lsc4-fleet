@@ -22,7 +22,7 @@ def hand_back(ag):
     """state/<agent>-hand-back, written by hand: at this start, the current batch's rows not finished (a restart has put
     the running ones back in its queue) go back on the issue, the file's text their reason; its matches stay and open
     its PR. The file goes, so the next start keeps its batch. For a batch of rows not worth running."""
-    f, b = '%s/%s-hand-back' % (common.T, ag.name), ag.cur()
+    f, b = '%s/%s-hand-back' % (common.STATE_DIR, ag.name), ag.cur()
     if not os.path.exists(f) or not b:
         return
     why = ' '.join(open(f, encoding='utf-8').read().split())
