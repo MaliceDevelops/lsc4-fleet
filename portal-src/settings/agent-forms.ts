@@ -51,7 +51,7 @@ function isConnect(value: string): value is Connect {
 /** A provider's logo, or its first letter. */
 export function logoHtml(preset: Preset | undefined): string {
   return preset?.logo
-    ? `<div class="logo"><img src="${escapeHtml(preset.logo)}" alt=""></div>`
+    ? `<div class="logo"><img src="logos/${escapeHtml(preset.logo)}" alt=""></div>`
     : `<div class="logo letter">${escapeHtml((preset?.label ?? '?').charAt(0))}</div>`;
 }
 

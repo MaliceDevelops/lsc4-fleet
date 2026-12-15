@@ -104,6 +104,8 @@ The fleet, `lsc4fleet/`, one job per file. Each names another's things in full (
 | `worker_view.py` | `/api/workers`: every row of each agent's current batch, live (the Agents page, the map board) |
 | `portal_build.py` | Builds the pages' scripts when their TypeScript changed (`start.cmd`), and tells the portal when the build is old |
 
-The portal's pages are in `portal/`; it serves nothing else. Their scripts' TypeScript is in `portal-src/`.
+The portal's pages are in `portal/`, and it serves nothing else: the two pages, `css/` (`base.css`, the look both
+pages share; `agents.css` and `settings.css`, each page's own; `tiers.css`, the tier panel on both), `logos/` (the
+providers' logos) and `js/` (built). Their scripts' TypeScript is in `portal-src/`.
 The files in the repo's top folder (`fleet.py`, `harness.py` ...) only start the module of the same name, so the
 commands in the docs keep working.

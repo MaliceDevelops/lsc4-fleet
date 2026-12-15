@@ -1,53 +1,24 @@
-:root{
-  color-scheme:dark;--bg:#101419;--card:#191e25;--line:#303842;--fg:#edf2f6;
-  --muted:#a3b0bf;--mint:#85e5bd;--blue:#93caff;--orange:#ffbf87;--red:#ff9a9a;--mono:Consolas,monospace
-}
-*{box-sizing:border-box}
-[hidden]{display:none!important}
-body{background:var(--bg);color:var(--fg);margin:0;font:14px/1.5 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
-a{color:inherit;text-decoration:none}
-button,input,select{font:inherit;color:inherit;border:1px solid #3a434f;border-radius:8px;background:#212832;padding:8px 13px}
-button{cursor:pointer;font-weight:550}
-button:hover,a:hover,button[aria-expanded=true]{color:white;border-color:var(--mint)}
-button:disabled{opacity:.5;cursor:default}
-:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
-small,.muted,.foot,footer,#shown,#tabNote{color:var(--muted);font-size:12px;font-weight:400}
+/* The Agents page's own styles: its controls, the batch, the functions table and the cards beside them.
+   base.css, loaded first, has the look both pages share. */
+.foot,#shown,#tabNote{color:var(--muted);font-size:12px;font-weight:400}
 .link{color:var(--mint)}
-nav,main{max-width:1510px;margin:auto;padding:0 clamp(18px,4vw,64px)}
-header{background:#15191e;border-bottom:1px solid var(--line)}
-nav,.brand,.hero,.actions,h2,.worker,.bar,footer,.batchTitle,.batchFoot,.queueTitle,#facets,#recap{display:flex;align-items:center}
-nav{height:62px;gap:28px;color:var(--muted)}
-nav a{display:flex;align-items:center;height:100%;font-weight:550;border-bottom:2px solid transparent}
-nav a[aria-current]{color:var(--mint);border-color:currentColor}
-.brand{font-size:19px;color:white;margin-right:22px;font-weight:750;letter-spacing:-.6px}
-.brand span{font-weight:400;color:#b6becb;margin-left:5px}
-.brand svg{width:32px;color:var(--mint);margin-right:7px}
-#signal{margin-left:auto;font:12px var(--mono)}
-.live::before{content:'●';margin-right:8px;color:var(--mint)}
-.hero{justify-content:space-between;gap:14px;flex-wrap:wrap;margin:22px 0}
+.actions,.worker,.bar,.batchTitle,.batchFoot,.queueTitle,#facets,#recap{display:flex;align-items:center}
 .eyebrow{color:var(--muted);font:600 11px var(--mono);letter-spacing:1.6px}
-h1{font-size:32px;line-height:1.3;margin:0;letter-spacing:-1.2px}
-#headline{color:var(--muted);margin-top:4px}
 #mode,.status{vertical-align:middle;color:var(--mint);background:#203c33;border-radius:5px;font-size:12px;font-weight:600;letter-spacing:0;padding:4px 8px}
 #mode{margin-left:6px}
 .actions{gap:9px;flex-wrap:wrap}
-.primary,.primary:hover{background:var(--mint);color:#0d3222;border-color:transparent}
 #freeze{border-color:transparent;background:none;color:var(--muted)}
 #configure svg{width:17px;vertical-align:middle;margin:-2px 7px 0 0;stroke:currentColor;fill:none;stroke-width:1.5}
 /* the line under the title that says what needs a look; it keeps its room when empty, so nothing below moves */
 #notice{margin:6px 0 0;min-height:20px;line-height:20px;font-size:13px;color:var(--orange)}
-.hero>div:first-child{flex:1 1 320px;min-width:0}   /* a long line wraps beside the buttons, not under them */
-#stuck{margin-bottom:16px;background:#352d22;border:1px solid #605137;color:#fdd694;padding:10px 17px;
-  border-radius:9px;overflow-wrap:anywhere}
 .workspace{display:grid;grid-template-columns:minmax(0,1fr) clamp(315px,27vw,396px);gap:20px;align-items:start}
 .primaryColumn,aside,#progress{display:grid;gap:16px;min-width:0}
-section,#controls{border:1px solid var(--line);background:var(--card);border-radius:14px;min-width:0;overflow:hidden}
-#controls{margin-bottom:18px}
+#controls{border:1px solid var(--line);background:var(--card);border-radius:14px;min-width:0;overflow:hidden;
+  margin-bottom:18px}
 #controls #tiers{border:none;border-bottom:1px solid var(--line);border-radius:0;margin:0}
 .settingsHelp{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;padding:18px 20px}
 .settingsHelp p{color:var(--muted);margin:6px 0 0;font-size:13px}
 #drain{font-size:13px;padding:4px 9px}
-h2{letter-spacing:-.4px;font-size:17px;justify-content:space-between;margin:0;padding:16px 20px;gap:10px;flex-wrap:wrap}
 .batchCard,.noBatch{padding:18px 22px 12px}
 .batchTitle{gap:12px;color:var(--muted);font-size:13px}
 .batchTitle h2,.queueTitle h2{padding:0;color:var(--fg);font-size:19px}
@@ -131,9 +102,7 @@ tbody tr:hover{background:#20262e}
 .window{margin-bottom:12px}
 .foot{border-top:1px solid var(--line);padding:12px 20px}
 #events{margin:0;padding:0 20px;list-style:none;max-height:370px;overflow:auto}
-li{border-top:1px solid var(--line);padding:11px 0;font-size:13px;overflow-wrap:anywhere}
 li small{display:block;font:12px var(--mono);margin-bottom:4px}
-footer{padding:20px 0;justify-content:space-between;flex-wrap:wrap}
 dialog{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(580px,100vw);max-width:100vw;padding:0;background:var(--card);color:inherit;border:0;border-left:1px solid var(--line)}
 dialog::backdrop{background:#06080bb0}
 .drawer{padding:28px}
@@ -152,16 +121,10 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
   .settingsHelp{grid-template-columns:1fr}
 }
 @media(max-width:700px){
-  nav{height:54px;gap:15px;font-size:13px}
-  .brand{margin:0}.brand span,#signal{display:none}
-  nav,main{padding:0 13px}
-  .hero{margin:16px 0}
-  h1{font-size:27px}
   .actions{gap:6px;width:100%}
   .actions button{font-size:12px;padding:8px}
   #configure{margin-left:auto}
   #configure svg{display:none}
-  #headline{font-size:13px}
   aside{grid-template-columns:minmax(0,1fr)}
   .batchCard{padding:13px 14px 10px}
   .batchTitle{gap:7px;font-size:12px;flex-wrap:wrap}
@@ -198,7 +161,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
   .drawer{padding:18px}
 }
 @media(max-width:365px){
-  nav{gap:10px}.brand svg{width:22px}
   .actions button{padding:7px 5px}
   .outcome span{font-size:10px}
   #shown{width:100%;order:3}
@@ -246,7 +208,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 @container standing (max-width:560px){.stTiles{grid-template-columns:1fr}.stTile+.stTile{border-left:0;border-top:1px solid var(--line)}
   .sizeRow{grid-template-columns:1fr auto;gap:0 10px;padding:5px 0}.segbar{grid-column:1/-1;grid-row:2}.sizeRow .sub{grid-column:1/-1}.sizeRow .sub:last-child{display:block}}
 
-/* ---- live worker view (agents-now.js) ---- */
+/* ---- live worker view (portal-src/agents/workers-now.ts) ---- */
 .nowWait{color:var(--orange)}
 .status.nowWait{background:#3a2f22}
 .status.nowBad{color:var(--red);background:#3d2626}
@@ -258,11 +220,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 .nowAgent strong{display:flex;align-items:center;gap:8px}
 .nowAgent small{display:block}
 .nowAgent p{margin:6px 0 0;font-size:13px;overflow-wrap:anywhere}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block}
-.dot.on{background:var(--mint)}
-.dot.off{background:var(--red)}
 
-/* ---- history cards (agents-history.js) ---- */
+/* ---- history cards (portal-src/agents/batch-history.ts) ---- */
 .hist,.nearList{margin:0;padding:0 20px 8px;list-style:none}
 .hist li{display:grid;grid-template-columns:110px 90px minmax(150px,1.4fr) minmax(130px,1.2fr) minmax(100px,1fr) 110px;align-items:baseline;gap:6px 14px}
 .hist li small,.nearList li small{display:block;font:12px var(--mono);margin:0}
@@ -275,25 +234,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
   .hist,.nearList,.nowKpis{padding-left:12px;padding-right:12px}
   .nowAgent,#nowAgents>p{padding:10px 12px}
 }
-/* the "scripts didn't load" note: shown only if the page's scripts haven't removed it 5 s after the page loads.
-   It floats over the page, so it keeps no room while hidden and nothing moves when the scripts remove it. */
-.late{position:fixed;z-index:30;top:74px;left:50%;transform:translateX(-50%);width:min(760px,calc(100% - 32px));
-  box-shadow:0 8px 24px #0009;animation:late-appear 0s linear 5s both}
-@keyframes late-appear{from{visibility:hidden}to{visibility:visible}}
-/* cards that wait for their data (shared/loading.ts): the heading and one note show, the rest keeps its room unseen */
-section[aria-busy=true]>:not(h2,.queueTitle,.tier-title,.wait){visibility:hidden}
-[aria-busy=true] .tier-all{visibility:hidden}
-.wait{display:flex;align-items:center;gap:10px;margin:0;color:var(--muted);font-size:13px;visibility:visible}
-section>.wait{padding:2px 20px 18px}
-section>.wait:first-child{padding-top:18px}   /* a card with no heading */
-.wait::before{content:'';flex:none;width:12px;height:12px;border:2px solid #3a434f;border-top-color:var(--mint);
-  border-radius:50%;animation:turn .9s linear infinite}
-.wait.failed{color:var(--orange)}
-.wait.failed::before{border-color:var(--orange);animation:none}
-.arrived>:not(h2,.queueTitle,.tier-title){animation:arrive .3s ease-out}
-@keyframes turn{to{transform:rotate(1turn)}}
-@keyframes arrive{from{opacity:0}}
-@media(prefers-reduced-motion:reduce){.wait::before,.arrived>*{animation:none}}
 /* the room each card keeps while it waits: about its usual height, so the cards below don't move when it fills */
 #progress[aria-busy=true]>section{min-height:240px}
 #standing[aria-busy=true]{min-height:330px}
@@ -305,6 +245,5 @@ section>.wait:first-child{padding-top:18px}   /* a card with no heading */
 #near[aria-busy=true]{min-height:640px}
 .quota[aria-busy=true]{min-height:245px}
 .log[aria-busy=true]{min-height:430px}
-#tiers .tier-title>.wait{font-size:12px}
 #mode:empty{display:none}
 .hist li.none,.nearList li.none{display:block;color:var(--muted)}

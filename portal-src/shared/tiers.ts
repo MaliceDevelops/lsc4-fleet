@@ -1,5 +1,6 @@
 // The "Matching tiers" switches, on the Agents page's Run settings and at the settings page's top: which of the four
-// tiers new claims may take. Its look is in portal/tiers.css. The page that shows it saves each change (onChange).
+// tiers new claims may take. Its look is in portal/css/tiers.css. The page that shows it saves each change
+// (onChange).
 
 import type { Policy } from './api-types.js';
 import { query, queryAll, eventTarget } from './dom.js';

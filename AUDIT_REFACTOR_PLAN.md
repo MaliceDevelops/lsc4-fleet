@@ -296,7 +296,8 @@ Each phase is one or a few PRs, small enough to review in one sitting. Phases 2 
 - Portal scripts are strict TypeScript in `portal-src/` (shared/, agents/, settings/, one part of a page per file),
   built to `portal/js/` (not in git) by `start.cmd`; the portal serves no script older than its source. The Settings
   page no longer loads the Agents page's script: both use `shared/tiers.ts`. Settings now wears the Agents page's
-  look (`agents.css` plus its own `settings.css`); the wallpapers and the old `style.css` are gone.
+  look; the wallpapers and the old `style.css` are gone. `portal/` holds the two pages, `css/` (`base.css`, the
+  look both share, then one file per page and `tiers.css`), `logos/` and the built `js/`.
   Both pages load card by card: each card is in place from the start with its heading and a note that says what
   it reads (or why that failed), and fills when its read answers (`shared/loading.ts`); Settings has no
   full-page loader, and the folder check (seconds the first time) is its own read, `/api/acl`.

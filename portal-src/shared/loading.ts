@@ -2,13 +2,13 @@
 //
 // Every card is in the page from the start, in its place, so nothing jumps in later. Until its data comes it is
 // marked aria-busy="true": it shows its heading and one note (a .wait element) that says what it is reading, and its
-// other parts stay unseen but keep their room (agents.css). data-source names the read it waits for. When that read
+// other parts stay unseen but keep their room (css/base.css). data-source names the read it waits for. When that read
 // answers, arrived() shows the cards' content with one short fade; while it fails, stillWaiting() puts why in each
 // note, so no card sits blank without a reason.
 
 import { queryAll } from './dom.js';
 
-const FADE_MS = 400;   // a little longer than the fade in agents.css: after it, redraws don't fade again
+const FADE_MS = 400;   // a little longer than the fade in css/base.css: after it, redraws don't fade again
 
 /** Shows a waiting card's content: its notes go, and its parts fade in once. */
 export function showCard(card: HTMLElement): void {

@@ -1,0 +1,70 @@
+/* The look both pages share: colours, the header, buttons, cards (section) and their headings (h2), the title
+   area, and how a card waits for its data. Each page then loads its own file: agents.css or settings.css. */
+:root{
+  color-scheme:dark;--bg:#101419;--card:#191e25;--line:#303842;--fg:#edf2f6;
+  --muted:#a3b0bf;--mint:#85e5bd;--blue:#93caff;--orange:#ffbf87;--red:#ff9a9a;--mono:Consolas,monospace
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--fg);margin:0;font:14px/1.5 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+a{color:inherit;text-decoration:none}
+button,input,select{font:inherit;color:inherit;border:1px solid #3a434f;border-radius:8px;background:#212832;padding:8px 13px}
+button{cursor:pointer;font-weight:550}
+button:hover,a:hover,button[aria-expanded=true]{color:white;border-color:var(--mint)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+small,.muted,footer{color:var(--muted);font-size:12px;font-weight:400}
+nav,main{max-width:1510px;margin:auto;padding:0 clamp(18px,4vw,64px)}
+header{background:#15191e;border-bottom:1px solid var(--line)}
+nav,.brand,.hero,h2,footer{display:flex;align-items:center}
+nav{height:62px;gap:28px;color:var(--muted)}
+nav a{display:flex;align-items:center;height:100%;font-weight:550;border-bottom:2px solid transparent}
+nav a[aria-current]{color:var(--mint);border-color:currentColor}
+.brand{font-size:19px;color:white;margin-right:22px;font-weight:750;letter-spacing:-.6px}
+.brand span{font-weight:400;color:#b6becb;margin-left:5px}
+.brand svg{width:32px;color:var(--mint);margin-right:7px}
+#signal{margin-left:auto;font:12px var(--mono)}
+.live::before{content:'●';margin-right:8px;color:var(--mint)}
+.hero{justify-content:space-between;gap:14px;flex-wrap:wrap;margin:22px 0}
+h1{font-size:32px;line-height:1.3;margin:0;letter-spacing:-1.2px}
+#headline{color:var(--muted);margin-top:4px}
+.primary,.primary:hover{background:var(--mint);color:#0d3222;border-color:transparent}
+.hero>div:first-child{flex:1 1 320px;min-width:0}   /* a long line wraps beside the buttons, not under them */
+#stuck{margin-bottom:16px;background:#352d22;border:1px solid #605137;color:#fdd694;padding:10px 17px;
+  border-radius:9px;overflow-wrap:anywhere}
+section{border:1px solid var(--line);background:var(--card);border-radius:14px;min-width:0;overflow:hidden}
+h2{letter-spacing:-.4px;font-size:17px;justify-content:space-between;margin:0;padding:16px 20px;gap:10px;flex-wrap:wrap}
+li{border-top:1px solid var(--line);padding:11px 0;font-size:13px;overflow-wrap:anywhere}
+footer{padding:20px 0;justify-content:space-between;flex-wrap:wrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block}
+.dot.on{background:var(--mint)}
+.dot.off{background:var(--red)}
+/* the "scripts didn't load" note: shown only if the page's scripts haven't removed it 5 s after the page loads.
+   It floats over the page, so it keeps no room while hidden and nothing moves when the scripts remove it. */
+.late{position:fixed;z-index:30;top:74px;left:50%;transform:translateX(-50%);width:min(760px,calc(100% - 32px));
+  box-shadow:0 8px 24px #0009;animation:late-appear 0s linear 5s both}
+@keyframes late-appear{from{visibility:hidden}to{visibility:visible}}
+/* cards that wait for their data (shared/loading.ts): the heading and one note show, the rest keeps its room unseen */
+section[aria-busy=true]>:not(h2,.queueTitle,.tier-title,.wait){visibility:hidden}
+.wait{display:flex;align-items:center;gap:10px;margin:0;color:var(--muted);font-size:13px;visibility:visible}
+section>.wait{padding:2px 20px 18px}
+section>.wait:first-child{padding-top:18px}   /* a card with no heading */
+.wait::before{content:'';flex:none;width:12px;height:12px;border:2px solid #3a434f;border-top-color:var(--mint);
+  border-radius:50%;animation:turn .9s linear infinite}
+.wait.failed{color:var(--orange)}
+.wait.failed::before{border-color:var(--orange);animation:none}
+.arrived>:not(h2,.queueTitle,.tier-title){animation:arrive .3s ease-out}
+@keyframes turn{to{transform:rotate(1turn)}}
+@keyframes arrive{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.wait::before,.arrived>*{animation:none}}
+@media(max-width:700px){
+  nav{height:54px;gap:15px;font-size:13px}
+  .brand{margin:0}.brand span,#signal{display:none}
+  nav,main{padding:0 13px}
+  .hero{margin:16px 0}
+  h1{font-size:27px}
+  #headline{font-size:13px}
+}
+@media(max-width:365px){
+  nav{gap:10px}.brand svg{width:22px}
+}

@@ -1,6 +1,6 @@
-/* The Settings page's own styles. The page loads agents.css first and wears the Agents page's look: its colours,
-   header, buttons, cards (section) and headings (h2). This file adds only what Settings has and Agents doesn't:
-   notice boxes, form fields, the setup check, the fleet card, the agent cards and the save bar. */
+/* The Settings page's own styles. base.css, loaded first, has the look both pages share: colours, header, buttons,
+   cards (section) and headings (h2). This file adds only what Settings has: notice boxes, form fields, the setup
+   check, the fleet card, the agent cards and the save bar. */
 
 /* ---- page layout ---- */
 .settings main{display:grid;gap:16px;padding-bottom:96px}

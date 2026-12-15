@@ -1,6 +1,6 @@
 /* The "Matching tiers" switches (portal-src/shared/tiers.ts), on the Agents page and the settings page.
    --on: the color of a tier that is on, from the page's own palette. */
-#tiers { padding: 16px 20px; margin: 0 0 16px; --on: var(--mint, var(--fg-cash)); font: 14px/1.5 "Segoe UI", system-ui, sans-serif }
+#tiers { padding: 16px 20px; margin: 0 0 16px; --on: var(--mint); font: 14px/1.5 "Segoe UI", system-ui, sans-serif }
 #tiers .tier-title { display: flex; align-items: center; gap: 12px; margin-bottom: 12px }
 #tiers strong { font-size: 16px; letter-spacing: -.3px }
 #tiers .tier-count, #tiers .tier-message { font-size: 12px; color: var(--muted) }
@@ -34,3 +34,7 @@
   #tiers button[role=switch] b { font-size: 12px }
   #tiers .tier-options { gap: 6px }
 }
+/* while the page waits for its first read (shared/loading.ts): the note sits in the title row,
+   Enable all keeps its room */
+#tiers .tier-title>.wait { font-size: 12px }
+[aria-busy=true] .tier-all { visibility: hidden }
