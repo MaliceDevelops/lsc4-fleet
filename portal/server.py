@@ -802,6 +802,10 @@ def settings_view():
         me = config.me()
     except Exception as e:
         me = None
+    try:   # where the fleet pushes batch branches (fleet.fork): '' the C++ repo, else your fork; None: gh didn't say
+        push = '' if config.can_push(s['cpp_repo']) else '%s/%s' % (me, s['cpp_repo'].split('/')[-1])
+    except Exception:
+        push = None
     try:   # git changed since you OK'd it (config.exe): the page still shows, with that OK at its top
         tools = report.tools_change(s)
     except RuntimeError:
@@ -810,7 +814,7 @@ def settings_view():
     for a in s['agents']:
         a['keys'] = [{'name': k, 'set': bool(ks.get(k))} for k in a.get('keys', [])]
     names, kn = {a['name'] for a in s['agents']}, {k['name'] for a in s['agents'] for k in a['keys']}
-    return {'settings': s, 'presets': config.PRESETS, 'me': me, 'jobs': JOBS, 'running': fleet_running(),
+    return {'settings': s, 'presets': config.PRESETS, 'me': me, 'push': push, 'jobs': JOBS, 'running': fleet_running(),
             # the map's asks: OK them here (an agent's that is gone, nothing)
             'wait': {k: report.shown(x) for k, x in report.waits().items() if k in names or k[4:] in names and k.startswith('cli_')
                      or k[3:] in names and k.startswith('lm_') or k[6:] in names and k.startswith('model_')

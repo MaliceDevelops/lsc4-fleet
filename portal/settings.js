@@ -99,7 +99,7 @@ function readForm() {
 function draw(o) {
   V = o;
   const s = o.settings;
-  $('#me').innerHTML = o.me ? `<span class="dot on"></span> ${esc(o.me)}` : '<span class="bad">not signed in: run <span class="mono">gh auth login</span></span>';
+  $('#me').innerHTML = o.me ? `<span class="dot on"></span> ${esc(o.me)}${o.push == null ? '' : ` <span class="small muted">· pushing to ${o.push ? `your fork <span class="mono">${esc(o.push)}</span>` : 'the C++ repo'}</span>`}` : '<span class="bad">not signed in: run <span class="mono">gh auth login</span></span>';
   for (const k of ['xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs']) $('#' + k).value = s[k] ?? '';
   $('#report_to_map').checked = !!s.report_to_map;
   $('#agents').innerHTML = s.agents.map(agentForm).join('') + addTile(o);

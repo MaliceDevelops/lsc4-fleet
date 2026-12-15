@@ -67,6 +67,30 @@ def git(*a, **k):
     return sh(['git', '-C', WT, *a], **k)
 
 
+FORK = ''   # login/repo: your own fork of the C++ repo when you can't push there (Triage); main sets it. '' pushes to origin
+
+
+def fork():
+    """At start: '' when your gh account can push to the C++ repo, else your fork of it (made once). Main and claims still
+    come from the C++ repo itself: a claim is an issue comment, which Triage may post."""
+    if config.can_push(CPP):
+        return ''
+    mine = '%s/%s' % (config.me(), CPP.split('/')[1])
+    if sh(['gh', 'api', 'repos/' + mine, '--jq', '.parent.full_name'], ok=(0, 1)).strip().lower() != CPP.lower():   # (404: none yet)
+        sh(['gh', 'repo', 'fork', CPP, '--clone=false', '--default-branch-only'])
+    return mine
+
+
+def remote():
+    """Where batch branches are pushed: origin, or your fork."""
+    return 'https://github.com/%s' % FORK if FORK else 'origin'
+
+
+def head(b):
+    """The batch's branch as `gh pr create --head` names it: owner:branch when it is on your fork."""
+    return '%s:%s' % (FORK.split('/')[0], b['branch']) if FORK else b['branch']
+
+
 def hist(runs):
     b = collections.Counter('1' if n <= 1 else '2-3' if n <= 3 else '4-8' if n <= 8 else '9-15' if n <= 15 else
                             '16-30' if n <= 30 else '31+' for n in runs)
@@ -804,7 +828,7 @@ def share(ag, b):
         return
     tip = git('commit-tree', git('write-tree', env=env).strip(), '-p', b['tip'], '-m',
               '%s: keep %d near misses (%s/)\n\nAgent: %s' % (b['issue'], len(kept), harness.NEAR_DIR, ag.line)).strip()
-    git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
+    git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))
     with LOCK:
         b['tip'], b['near'] = tip, len(kept)
         for r in kept:
@@ -950,7 +974,7 @@ def open_pr(ag, b, ex):
     tip, kept = build(ag, b['base'], ex)
     if not kept:
         return False
-    names = git(*CRED, 'ls-remote', '--heads', 'origin')
+    names = git(*CRED, 'ls-remote', '--heads', remote())
     while True:
         b['branch'] = 'work-%s-rolling-batch-%d-%s-%s' % (b['issue'], b['num'], config.me().lower(), ag.name)
         if '/' + b['branch'] + '\n' not in names + '\n':
@@ -959,11 +983,11 @@ def open_pr(ag, b, ex):
     with flock('fleet-pr', 300):   # both fleets: count and open as one step, so two can't make it four
         if open_prs() >= MAX_PRS:
             return 'full'
-        git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
+        git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))
         b['tip'], b['pushed'] = tip, [r['addr'] for r in kept]
         with LOCK:   # rows still running: a draft, which can't merge and leave them held in no open PR (settle marks it ready)
             b['draft'] = bool(b['running'] or b['queue'])
-        url = gh_body(['pr', 'create', '-R', CPP, '--head', b['branch'], '--base', 'main', '--title',
+        url = gh_body(['pr', 'create', '-R', CPP, '--head', head(b), '--base', 'main', '--title',
                        pr_title(ag, b),
                        *(['--draft'] if b['draft'] else [])], pr_body(ag, b))
     b['pr'] = int(url.rstrip('/').split('/')[-1])
@@ -1038,7 +1062,7 @@ def push_late(ag, b):
             r['issue'] = b['issue']
         doing(ag, 'batch %d: pushing %d late matches to #%d' % (b['num'], len(new), b['pr']))
         tip, kept = build(ag, b['tip'], new)
-        git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (tip, b['branch']))
+        git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (tip, b['branch']))
         with LOCK:
             b['tip'] = tip
             b['pushed'] += [r['addr'] for r in kept]
@@ -1100,7 +1124,7 @@ def merge_main(ag, b):
     if more := files(main, tree) - mine | {f for f in files(tip, tree) & mine if f not in LISTS and not f.startswith(near)}:
         raise RuntimeError('the merge would also change %s' % ', '.join(sorted(more)[:3]))
     new = git('commit-tree', tree, '-p', tip, '-p', main, '-m', "%s: merge main, keeping both sides' rows\n\nAgent: %s" % (b['issue'], ag.line)).strip()
-    git(*CRED, 'push', '-q', 'origin', '%s:refs/heads/%s' % (new, b['branch']))   # (refused if anyone else pushed there)
+    git(*CRED, 'push', '-q', remote(), '%s:refs/heads/%s' % (new, b['branch']))   # (refused if anyone else pushed there)
     with LOCK:
         b['tip'] = new
         save()
@@ -2172,9 +2196,12 @@ def main():
         return restart(a.restart)
     if a.stop is not None:
         return stop(a.stop or None)
-    global STATE, KEEP_PORTAL
+    global STATE, KEEP_PORTAL, FORK
     WT, KEEP_PORTAL = a.wt.replace('\\', '/'), a.keep_portal
     assert 'noreply.github.com' in git('config', 'user.email'), 'commits need your GitHub noreply address: press "Set up repos"'
+    FORK = fork()
+    if FORK:
+        log("you can't push to %s: batch branches go to your fork %s" % (CPP, FORK))
     AGENTS.extend(Agent(s) for s in a.fleet)
     STATE = '%s/fleet-state-%s.json' % (T, '-'.join(g.name for g in AGENTS))
     load()

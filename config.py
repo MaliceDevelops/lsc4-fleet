@@ -240,6 +240,19 @@ def me():
     return ME[0]
 
 
+PUSH = {}
+
+
+def can_push(repo):
+    """Whether your gh account may push branches to repo (Triage may not: the fleet then pushes to your fork). Asked once."""
+    if repo not in PUSH:
+        r = subprocess.run([exe('gh'), 'api', 'repos/' + repo, '--jq', '.permissions.push'], capture_output=True, text=True, creationflags=NOWIN)
+        if r.returncode:
+            raise RuntimeError('gh api repos/%s: %s' % (repo, (r.stderr or r.stdout).strip()[-200:]))
+        PUSH[repo] = r.stdout.strip() == 'true'
+    return PUSH[repo]
+
+
 def workers(s=None):
     """Every enabled agent's workers, one per API key (one for key-less connects), in settings order:
     {worker: dict(agent, model, connect, url, key, api_model, port, line, logo, litellm)}."""
