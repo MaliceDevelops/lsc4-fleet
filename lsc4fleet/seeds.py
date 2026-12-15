@@ -46,8 +46,9 @@ def near_text(r, who, parent_text=''):
 
 def seed(args, addr, seen=None):
     """The best earlier source for addr (any worker's, or a saved near miss: state/nearmiss/<ADDR>-*best.cpp and
-    maple-tools/nearmiss/<ADDR>-*.cpp, Codex's included; or the one the team shares, near_shared), compiled now: (ratio, src, sym, flags, out). Each is compiled as
-    <ADDR>.cpp, since match.py reads the address from the file name (a near miss under its own name never compiled)."""
+    maple-tools/nearmiss/<ADDR>-*.cpp, Codex's included; or the one the team shares, near_shared), compiled now:
+    (ratio, src, sym, flags, out). Each is compiled as <ADDR>.cpp, since match.py reads the address from the file name
+    (a near miss under its own name never compiled)."""
     seen = {} if seen is None else seen
     files = seen.setdefault('src', {})
     best = (-1.0, None, None, None, '')

@@ -93,8 +93,10 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
     open issue once instead of once per picked row (7 s each, 23 min for 200 rows). It hands out the smallest rows
     first across your systems and systems no hand-out names (other people's after them), none over `biggest` bytes;
     rows functions.csv doesn't list are kept. Rows you gave up on come back last, after every row never tried (JOIN.md:
-    the tool won't hand them back unless you claim them by hand): ones that used up their tries last, else fewest tries, then closest (`rank`,
-    retry_rank's), then smallest; ones functions.csv doesn't list after all of those (mostly other agents' cause-not-found rows). `first` (rows the user wants done now) go before every row past the table, tried or not. `strict` (an overnight agent's
+    the tool won't hand them back unless you claim them by hand): ones that used up their tries last, else fewest tries,
+    then closest (`rank`, retry_rank's), then smallest; ones functions.csv doesn't list after all of those (mostly other
+    agents' cause-not-found rows). `first` (rows the user wants done now) go before every row past the table, tried or
+    not. `strict` (an overnight agent's
     claim: its router turns the rest away): only rows the index gives a system (not SKIP_SYSTEMS) that are code and a
     multiple of 4 bytes, unlisted ones never; and after `first`, rows up to HANDOUT_BYTES in other managers' hand-outs. A claim stops
     at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
@@ -133,7 +135,8 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
             if strict else ''))
     src = src.replace(index.group(0), index.group(0) + size, 1)
     src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if int(f['size'] or 0) <= MAX_BYTES else None")
-    src = src.replace(later, later.replace('skip)', 'skip) + again(gone - others - nothing)').replace('todo + ', 'todo + _FIRST + ' + 'small_handouts(others - nothing - gone) + ' * strict))
+    src = src.replace(later, later.replace('skip)', 'skip) + again(gone - others - nothing)')
+                      .replace('todo + ', 'todo + _FIRST + ' + 'small_handouts(others - nothing - gone) + ' * strict))
     return src.replace(pick, '    return fit([a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text '
                                      'and small(a)], count)'), True
 
@@ -161,8 +164,9 @@ def claim_rows(ag):
             row_pin = tools_hold.pin_rows(revs)
             wish = common.T + '/%s-first.txt' % ag.name   # rows the user wants in the next claim, first; one claim, then it is removed
             first = open(wish, encoding='utf-8').read().split() if os.path.exists(wish) else []
-            src, capped = picker_source(open(root + '/tools/nextbatch.py', encoding='utf-8').read(), retry_rank(glob.glob(common.T + '/fleet-state-*.json'), full_tries(ag)),
-                                          claim_budget(ag), first, max_bytes(ag), strict=common.routed(ag))
+            src, capped = picker_source(open(root + '/tools/nextbatch.py', encoding='utf-8').read(),
+                                        retry_rank(glob.glob(common.T + '/fleet-state-*.json'), full_tries(ag)),
+                                        claim_budget(ag), first, max_bytes(ag), strict=common.routed(ag))
             if common.routed(ag) and capped:
                 with common.LOCK:   # you (12-15): rows missed under the current guide are retried too (no skip), fewest tries first
                     held_here={r[1] for b in ag.batches if not b['settled'] for r in b['rows']}

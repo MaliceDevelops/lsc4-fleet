@@ -51,11 +51,13 @@ def guarded():
     py += [litellm_proxies.LITELLM_VENV + d for d in ('', '/Scripts', '/Scripts/litellm.exe', '/Scripts/python.exe', '/Lib/site-packages')] + programs()
     py += [CODEX_POLICY + '/requirements.toml'] * bool(pinning.find('codex')) + [CLAUDE_POLICY] * bool(pinning.find('claude'))   # (settings they
     # obey over their own: one that isn't there counts when other accounts may make it)
-    return [config.HERE, config.HERE + '/lsc4fleet', config.HERE + '/portal', config.KEYS_FILE, config.SETTINGS_FILE, config.STATE, pinning.RUN] + [config.STATE + '/' + f for f in (
-        'map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json', 'acl_ok.json')] + [
-        d + s for d in (config.WT, config.RN) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')] + sorted(
-        p.replace('\\', '/') for g in ('*.py', 'lsc4fleet/*.py', '*.cmd', '*.sh', 'requirements.txt', 'portal/*', 'state/*/litellm.yaml') for p in glob.glob(config.HERE + '/' + g)) + [
-        p.replace('\\', '/') for p in dict.fromkeys(py)]
+    return ([config.HERE, config.HERE + '/lsc4fleet', config.HERE + '/portal', config.KEYS_FILE, config.SETTINGS_FILE, config.STATE,
+             pinning.RUN]
+            + [config.STATE + '/' + f for f in ('map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json', 'acl_ok.json')]
+            + [d + s for d in (config.WT, config.RN) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')]
+            + sorted(p.replace('\\', '/') for g in ('*.py', 'lsc4fleet/*.py', '*.cmd', '*.sh', 'requirements.txt', 'portal/*',
+                                                    'state/*/litellm.yaml') for p in glob.glob(config.HERE + '/' + g))
+            + [p.replace('\\', '/') for p in dict.fromkeys(py)])
 
 
 def other(sid, me):
@@ -79,7 +81,8 @@ def my_sid():
         adv.GetTokenInformation(h, 1, None, 0, ctypes.byref(n))   # TokenUser: first ask how big
         buf = ctypes.create_string_buffer(n.value)
         s = W.LPWSTR()
-        if not adv.GetTokenInformation(h, 1, buf, n, ctypes.byref(n)) or not adv.ConvertSidToStringSidW(ctypes.c_void_p.from_buffer(buf).value, ctypes.byref(s)):
+        if (not adv.GetTokenInformation(h, 1, buf, n, ctypes.byref(n))
+                or not adv.ConvertSidToStringSidW(ctypes.c_void_p.from_buffer(buf).value, ctypes.byref(s))):
             return ''
         out = s.value
         k32.LocalFree(s)

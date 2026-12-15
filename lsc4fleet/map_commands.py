@@ -108,11 +108,13 @@ def pick(field):
         _fields_ = [('name', W.LPCWSTR), ('spec', W.LPCWSTR)]
     folder = field == 'xdk'
     m(dlg, 9, ctypes.c_uint)(dlg, 0x40 | 0x800 | 0x8 | (0x20 if folder else 0x1000))   # SetOptions: file system, must exist, (folders)
-    m(dlg, 17, W.LPCWSTR)(dlg, 'LSC4 fleet: pick your XDK folder (the one with bin\\win32\\cl.exe)' if folder else 'LSC4 fleet: pick your game image (image.bin)')
+    m(dlg, 17, W.LPCWSTR)(dlg, 'LSC4 fleet: pick your XDK folder (the one with bin\\win32\\cl.exe)' if folder
+                          else 'LSC4 fleet: pick your game image (image.bin)')
     if not folder:
         specs = (Spec * 2)(Spec('Game image (image.bin)', '*.bin'), Spec('All files', '*.*'))
         m(dlg, 4, ctypes.c_uint, ctypes.POINTER(Spec))(dlg, 2, specs)
-    u.CreateWindowExW.restype, u.CreateWindowExW.argtypes = W.HWND, [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD] + [ctypes.c_int] * 4 + [W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID]
+    u.CreateWindowExW.restype, u.CreateWindowExW.argtypes = (
+        W.HWND, [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD] + [ctypes.c_int] * 4 + [W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID])
     owner = u.CreateWindowExW(0x8 | 0x80, 'STATIC', 'LSC4 fleet', 0x80000000, 0, 0, 0, 0, None, None, None, None)   # a topmost owner, never shown
     try:
         m(dlg, 3, W.HWND)(dlg, owner)   # Show: an error when cancelled
@@ -178,7 +180,8 @@ def run(cmd, a):
         raise ValueError('no agent named %s on this PC' % a['agent'])
     ag = next((x for x in ags if x['name'] == a.get('agent')), None)
     if cmd == 'start':
-        return 'dry run (state/map.dryrun): nothing started; it would ask this portal for Start fleet' if dry else board_payload.portal('/api/fleet', {'action': 'up'})['output']
+        return ('dry run (state/map.dryrun): nothing started; it would ask this portal for Start fleet' if dry
+                else board_payload.portal('/api/fleet', {'action': 'up'})['output'])
     if cmd == 'restart':
         return ('dry run (state/map.dryrun): nothing restarted; it would ask this portal to restart ' + a['agent']) if dry \
             else board_payload.portal('/api/fleet', {'action': 'restart', 'agent': a['agent']})['output']
@@ -202,7 +205,8 @@ def run(cmd, a):
         if a:
             s = board_payload.portal('/api/settings', a)['settings']
         return ('saved. ' + '; '.join('%s: %s' % (k, s.get(k)) for k in a) + '.' if a else '') + \
-            ''.join(' %s %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (k, x, board_payload.PORT or 8787) for k, x in held.items()) + \
+            ''.join(' %s %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.'
+                    % (k, x, board_payload.PORT or 8787) for k, x in held.items()) + \
             (' The new port takes effect when the portal restarts (start.cmd).' if 'portal_port' in held else '')
     if cmd == 'path':
         o = map_keylock.unseal(a['kid'], a['ct'])
@@ -214,7 +218,8 @@ def run(cmd, a):
         w.pop('path_' + f, None)
         if p and p != v['settings'].get(f):
             waits(dict(w, **{'path_' + f: {'value': p, 'at': int(time.time())}}))
-            return '%s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks. Browse… picks it there at once.' % (LABEL[f], board_payload.PORT or 8787)
+            return ('%s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks. Browse… picks it there at once.'
+                    % (LABEL[f], board_payload.PORT or 8787))
         waits(w)
         s = board_payload.portal('/api/settings', {f: p})['settings'] if not p else v['settings']   # emptying it needs no OK
         return '%s: %s' % (LABEL[f], SAID[board_payload.found(f, s[f])])
@@ -271,16 +276,21 @@ def run(cmd, a):
                    (k == 'litellm_model' or lm and (k == 'api_model' or ag.get('connect') != 'litellm'))} or None
         # an agent with keys: a new model spends them on another model, so it waits for an OK here too (one that would
         # send them elsewhere stays in ch: guard refuses it)
-        held_model = ch.pop('api_model') if ag.get('keys') and 'api_model' in ch and board_payload.dest(dict(ag, api_model=ch['api_model'])) == board_payload.dest(ag) else None
+        held_model = (ch.pop('api_model') if ag.get('keys') and 'api_model' in ch
+                      and board_payload.dest(dict(ag, api_model=ch['api_model'])) == board_payload.dest(ag) else None)
         b = next(x for x in new if x['name'] == ag['name'])
         b.update(ch)
         lm_to = held_lm and board_payload.route(dict(b, **held_lm))
-        out = 'saved %s: %s. It takes effect when %s restarts.' % (ag['name'], ', '.join('%s %s -> %s' % (k, ag.get(k, '') if ag.get(k, '') != '' else '(empty)',
-              x if x != '' else '(empty)') for k, x in ch.items()) or ('nothing else changed' if held or held_cli or held_lm or held_model is not None
-                                                                       else 'nothing changed'), b['name'])
+        out = 'saved %s: %s. It takes effect when %s restarts.' % (
+            ag['name'],
+            ', '.join('%s %s -> %s' % (k, ag.get(k, '') if ag.get(k, '') != '' else '(empty)', x if x != '' else '(empty)')
+                      for k, x in ch.items())
+            or ('nothing else changed' if held or held_cli or held_lm or held_model is not None else 'nothing changed'),
+            b['name'])
         for what, x in (('address', held), ('connection', held_cli), ('LiteLLM route', held_lm and (lm_to or '(none)')), ('model', held_model)):
             if x is not None:
-                out += ' Its new %s %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.' % (what, x, board_payload.PORT or 8787)
+                out += (' Its new %s %s waits for OK on your PC: its settings page (http://127.0.0.1:%s/settings.html) asks.'
+                        % (what, x, board_payload.PORT or 8787))
     guard(ags, new)
     board_payload.portal('/api/settings', {'agents': new})
     if cmd == 'set':   # a newer ask, or a new name: the older asks for this agent go

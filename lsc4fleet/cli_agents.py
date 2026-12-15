@@ -215,7 +215,8 @@ def codex_windows(rl):
     if not w:
         raise RuntimeError('codex app-server: no limits in its answer')
     used = lambda x: x.get('usedPercent') or 0
-    five, week = (max([x for x in w if not x.get('windowDurationMins') or (x['windowDurationMins'] <= 1440) == day], key=used, default={}) for day in (True, False))
+    five, week = (max([x for x in w if not x.get('windowDurationMins') or (x['windowDurationMins'] <= 1440) == day], key=used, default={})
+                  for day in (True, False))
     return dict(five=100 - (five.get('usedPercent') or 0), week=100 - (week.get('usedPercent') or 0), resets=five.get('resetsAt') or 0,
                 week_resets=week.get('resetsAt') or 0)
 

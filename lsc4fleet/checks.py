@@ -64,7 +64,8 @@ def full_check(sha):
         if tools_hold.tools_tree(common.WT, sha) != (tools_hold.tools_seen().get('cpp') or {}).get('tree'):   # its tools/ isn't OK'd here
             if sha not in HELD_SHAS:
                 HELD_SHAS.add(sha)
-                common.log("full check of main %s not run: the C++ repo's tools/, guide or matches.csv flags changed since you OK'd them; OK them on the settings page" % sha[:8])
+                common.log("full check of main %s not run: the C++ repo's tools/, guide or matches.csv flags changed since you OK'd them; "
+                           "OK them on the settings page" % sha[:8])
             return
         # shortcut: the harness compiles in this worktree too; a compile during the checkout may fail once and cost one run
         if not fresh_checkout(sha):

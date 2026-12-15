@@ -55,7 +55,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.end_headers()
         if path == '/api/hello':   # proves to start.cmd that this is the app's own portal, with no pass sent (config.ours)
             n = self.path.partition('?n=')[2]
-            return self.send_json({'proof': config.hello(TOKEN[0], n)} if TOKEN[0] and re.fullmatch(r'[0-9a-f]{32}', n) else {'error': 'no'}, 200 if TOKEN[0] else 403)
+            return self.send_json({'proof': config.hello(TOKEN[0], n)} if TOKEN[0] and re.fullmatch(r'[0-9a-f]{32}', n) else {'error': 'no'},
+                                  200 if TOKEN[0] else 403)
         if path.startswith('/api/') and not self.passed():
             return self.send_json({'error': NOPASS}, 403)
         if path == '/api/agents':
@@ -124,7 +125,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     error = 'Control database busy. Press it again in a moment.'
                 except (OSError, ValueError, subprocess.SubprocessError) as e:
                     error = ("Claude Code isn't signed in to a Claude Pro or Max account on this PC: run claude and sign in, then press this again."
-                             if type(e) is ValueError else "Couldn't ask Claude Code which account is signed in: check claude runs in a terminal, then press this again.")
+                             if type(e) is ValueError else
+                             "Couldn't ask Claude Code which account is signed in: check claude runs in a terminal, then press this again.")
                 return self.send_json({'error': error})
             if path == '/api/settings':
                 settings_api.save_settings(body)
@@ -152,7 +154,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     raise ValueError('unknown action')
                 if act == 'drain':   # state/fleet.stop: each fleet finishes the batches in hand, claims no more, then stops
                     open(settings_api.STOP, 'w').close()
-                    return self.send_json(dict(settings_api.settings_view(), output='state/fleet.stop is there: each fleet finishes the batches in hand, claims no more and stops. Start fleet takes it away.'))
+                    return self.send_json(dict(settings_api.settings_view(),
+                                               output='state/fleet.stop is there: each fleet finishes the batches in hand, '
+                                                      'claims no more and stops. Start fleet takes it away.'))
                 if act in ('up', 'restart'):   # the map can press Start too
                     settings_api.acl_held('not started')
                 if act == 'up' and os.path.exists(settings_api.STOP):   # Start means claim again
@@ -195,7 +199,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if path == '/api/test-alert':   # what the page's Test alerts plays, raised here: a toast on this PC, then every open page
                 pr_alerts.alert('merged', 'cpp', 'Test: this is how a merged PR looks', 0)
                 pr_alerts.alert('closed', 'rust', 'Test: this is how a PR closed without merging looks', 0)
-                return self.send_json({'output': 'raised a test merged and a test closed alert: a toast on this PC, the animations on its open portal page, a notification on the map board if Notifications is on there'})
+                return self.send_json({'output': 'raised a test merged and a test closed alert: a toast on this PC, the animations on its '
+                                                 'open portal page, a notification on the map board if Notifications is on there'})
             return self.send_error(404)
         except (ValueError, KeyError, StopIteration) as e:
             return self.send_json({'error': str(e) or type(e).__name__}, 400)
@@ -219,7 +224,8 @@ def main():
     TOKEN[0] = config.new_token(args.port)   # never printed: fleet.py --open reads it from there
     if args.test_alert is not None:
         threading.Timer(args.test_alert, pr_alerts.alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
-    for name, secs, fn in (('me', 300, config.me), ('agents', 5, sessions.agents), ('fleet', 3, batch_views.fleet_timeline), ('batches', 60, batch_views.batch_history), ('prs', 60, pr_alerts.prs), ('usage', 60, usage_limits.usage),
+    for name, secs, fn in (('me', 300, config.me), ('agents', 5, sessions.agents), ('fleet', 3, batch_views.fleet_timeline),
+                           ('batches', 60, batch_views.batch_history), ('prs', 60, pr_alerts.prs), ('usage', 60, usage_limits.usage),
                            ('mycpp', 300, standing.my_cpp_code), ('near', 600, batch_views.near_misses),
                            ('sizes', 300, standing.sizes), ('report', 3, report.tick)):
         page_state.every(name, secs, fn)

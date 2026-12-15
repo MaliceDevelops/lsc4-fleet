@@ -3,7 +3,8 @@ every API key it has. When the queue is empty and half of all its slots (keys x 
 batch's matches go up as one PR, its misses are released on the hand-out issue, and the next batch is claimed: one or
 two slow rows never hold the rest. Rows still running then are named in the PR; when they finish, matches are pushed to
 its branch (or carried into the next batch's PR if it has closed) and misses are released. With the agent's `rolling`
-setting one batch goes on instead: free slots get new rows while slow ones run, and every 20 matches or so are a PR (advance). `pr_rows` gives the same PRs with a whole batch per claim.
+setting one batch goes on instead: free slots get new rows while slow ones run, and every 20 matches or so are a PR
+(advance). `pr_rows` gives the same PRs with a whole batch per claim.
 
   python -I fleet.py --up              start every enabled agent's fleet that is not running (settings.json)
   python -I fleet.py --stop [agent]     stop one fleet, or all of them
@@ -263,7 +264,8 @@ def main():
         releases.hand_back(ag)
     for i in harness.BACKENDS.values():   # a helper of one of these agents waits for its first miss
         if any(i.get('helps') == g.name for g in common.AGENTS):
-            common.ACTIVITY[i['agent']] = [('waiting for a close miss of %s' if i.get('close') else 'waiting for a row %s misses') % i['helps'].capitalize(), time.time()]
+            common.ACTIVITY[i['agent']] = [('waiting for a close miss of %s' if i.get('close') else 'waiting for a row %s misses')
+                                           % i['helps'].capitalize(), time.time()]
     holds.current_guide()   # a worktree with no guide fails here, at start, not on every row
     common.HARNESS = holds.fleet_version()
     for ag in common.AGENTS:
@@ -311,12 +313,14 @@ def main():
     if common.SETTINGS['sandbox']:
         from lsc4fleet import sandbox
         sandbox.ON = True   # only this process keeps containers open (settings: sandbox_warm)
-    common.log('fleet up: ' + ', '.join('%s on %d keys x %s, %d rows a claim' % (g.name, len(g.keys), '%d (adaptive)' % common.slots(g, g.keys[0]) if provider.pace(
-        harness.BACKENDS[g.keys[0]]) else g.jobs, g.count) for g in common.AGENTS))
+    common.log('fleet up: ' + ', '.join('%s on %d keys x %s, %d rows a claim' % (
+        g.name, len(g.keys), '%d (adaptive)' % common.slots(g, g.keys[0]) if provider.pace(harness.BACKENDS[g.keys[0]]) else g.jobs,
+        g.count) for g in common.AGENTS))
     for ag in common.AGENTS:   # one supervisor per agent: a 10-minute nextbatch claim for one never holds up another
         threading.Thread(target=supervise, args=(ag,), daemon=True).start()
     while True:
-        if any(common.routed(g) for g in common.AGENTS) and night.policy()['mode']=='drain' and all(all(x['settled'] for x in g.batches) for g in common.AGENTS):
+        if (any(common.routed(g) for g in common.AGENTS) and night.policy()['mode'] == 'drain'
+                and all(all(x['settled'] for x in g.batches) for g in common.AGENTS)):
             night.event('Drain completed')
             night.flush_telemetry()
             return

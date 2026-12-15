@@ -59,7 +59,8 @@ def split(ag, b, new=()):
         gone = set(b['pushed']) | set(b['released'])
         done = dict(b, rows=[r for r in b['rows'] if r[1] in gone], results={a: r for a, r in b['results'].items() if a in gone},
                     running={}, queue=[], line={}, final=True, settled=not new)   # (without new its PR was closed or merged by hand)
-        b.update({k: nxt[k] for k in ('num', 'pushed', 'released', 'release_urls', 'pr', 'branch', 'tip', 'base', 'carried', 'told', 'draft', 'fork') if k in nxt},
+        b.update({k: nxt[k] for k in ('num', 'pushed', 'released', 'release_urls', 'pr', 'branch', 'tip', 'base', 'carried', 'told',
+                                      'draft', 'fork') if k in nxt},
                  check=nxt.get('check'), rows=[r for r in b['rows'] if r[1] not in gone],
                  results={a: r for a, r in b['results'].items() if a not in gone})
         ag.batches.insert(next(i for i, x in enumerate(ag.batches) if x is b), done)
@@ -97,7 +98,8 @@ def advance(ag, b):
             common.doing(ag, 'batch %d: opening its draft PR (%d matches, the other rows go on)' % (b['num'], len(new)))
             full = pull_requests.open_pr(ag, b, new) == 'full'
         elif common.moved(b) or len(b['pushed']) >= pr_rows(ag) and pull_requests.open_prs() < max(1, common.MAX_PRS - 1):
-            common.doing(ag, 'batch %d: #%d %s; opening the next draft PR' % (b['num'], b['pr'], "is on a branch this run can't push to" if common.moved(b) else 'is full'))
+            common.doing(ag, 'batch %d: #%d %s; opening the next draft PR'
+                         % (b['num'], b['pr'], "is on a branch this run can't push to" if common.moved(b) else 'is full'))
             full = split(ag, b, new) == 'full'
         elif pull_requests.push_late(ag, b) != 'OPEN':
             return   # closed this minute: the next look moves its rows on

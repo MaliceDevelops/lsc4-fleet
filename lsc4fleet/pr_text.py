@@ -91,7 +91,8 @@ def pr_body(ag, b):
     if other:   # the agent's loop setting changed while the batch ran
         out.insert(-3, '%d of the rows ran on the harness\'s other loop, before this batch switched: %s.' % (
             len(other), ' '.join('`%s`' % r['addr'] for r in other)))
-    by = lambda r: ' → '.join(x.title() for x in r['path']) if r.get('path') else '%s after %s' % (r['helper'].capitalize(), ag.by(r['key'])) if r.get('helper') else ag.by(r['key'])
+    by = lambda r: (' → '.join(x.title() for x in r['path']) if r.get('path')
+                    else '%s after %s' % (r['helper'].capitalize(), ag.by(r['key'])) if r.get('helper') else ag.by(r['key']))
     tables = (['| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|'] +
               ['| `%s` | %d | %s | %s | %d |' % (r['addr'], r['size'], describe(r['src']), by(r), r['runs']) for r in ex],
               ['| Address | Bytes | By | Runs |', '|---|---|---|---|'] +
@@ -102,8 +103,9 @@ def pr_body(ag, b):
         won = [r['addr'] for r in ex if r.get('helper')]
         out += ['', '**One more try:** %d rows that missed on %s got one more conversation on %s, from the best source so '
                 'far; %d matched%s, and their commits carry its Agent line. Their Runs count both. It used %.2fM input and '
-                '%.2fM output tokens.' % (len(helped), ag.model, ' or '.join(sorted({m for r in helped for m in r['helped'].split(' and ')})), len(won), ' (%s)' % ' '.join('`%s`' % x for x in won)
-                                         if won else '', sum(r['helper_tokens'][0] for r in helped) / 1e6,
+                '%.2fM output tokens.' % (len(helped), ag.model, ' or '.join(sorted({m for r in helped for m in r['helped'].split(' and ')})),
+                                         len(won), ' (%s)' % ' '.join('`%s`' % x for x in won) if won else '',
+                                         sum(r['helper_tokens'][0] for r in helped) / 1e6,
                                          sum(r['helper_tokens'][1] for r in helped) / 1e6)]
     hard = [r for r in ex if r['runs'] > 15]
     out += ['', '**Fix lines** (the rows over 15 runs):' if hard else '**Fix lines:** none; no row took over 15 runs.']

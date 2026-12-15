@@ -10,7 +10,8 @@ def check_line(r):
     return '\u2026 ' + r[0] if r[1] is None else '%s %s  %s' % ('ok' if r[1] else 'NO', r[0], r[2])
 
 
-HELP = {'close': (1, 50, 'close misses only'), 'close_pct': (0, 99, 'or at least matched'), 'group': (1, 10, 'functions per conversation'), 'turns': (1, 30, 'replies per conversation'),
+HELP = {'close': (1, 50, 'close misses only'), 'close_pct': (0, 99, 'or at least matched'), 'group': (1, 10, 'functions per conversation'),
+        'turns': (1, 30, 'replies per conversation'),
         'keep': (0, 95, 'keep of the 5-hour limit'), 'keep_week': (0, 95, 'keep of the weekly limit')}   # an agent that `helps` another: helper.py
 NAME = re.compile(r'^[a-z][a-z0-9]{0,15}$')   # agent names go into worker names, folder names and branch names
 STOP = config.STATE + '/fleet.stop'   # fleet.py's: finish the batches in hand and claim no more
@@ -178,7 +179,9 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'ramp', 'rolling', 'share_near', 'near_pct', 'overnight', 'adaptive', 'stream', 'effort', 'usd_per_hour', *HELP) if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
+                                   'ramp', 'rolling', 'share_near', 'near_pct', 'overnight', 'adaptive', 'stream', 'effort', 'usd_per_hour',
+                                   *HELP) if k in a}
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
@@ -229,7 +232,8 @@ def save_settings(new):
                 if not lo <= b.get(k, lo) <= hi:
                     raise ValueError('agent %s: %s takes a number from %d to %d, or nothing' % (name, what, lo, hi))
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
-            for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'ramp', 'near_pct', 'local_tries', *HELP):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and the ones after it: keep them
+            # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and the ones after it: keep them
+            for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'ramp', 'near_pct', 'local_tries', *HELP):
                 if k in old.get(name, {}) and not (k in ('runs', 'early_stop', 'max_bytes', 'pr_rows', 'ramp', 'near_pct', *HELP) and k in a):
                     b[k] = old[name][k]
             agents.append(b)
@@ -290,7 +294,8 @@ def dry_run(name, say):
         say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (about a minute)')
         config.git('fetch', '-q', 'origin', 'main', cwd=config.RN)
         if held := tools_hold.tools_held():   # the team changed tools/: none of it runs until you OK it on this page
-            say("not run: the %s tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them. OK them at the top of this page first." % ' and '.join(
+            say("not run: the %s tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them. "
+                "OK them at the top of this page first." % ' and '.join(
                 {'cpp': "C++ repo's", 'rust': "Rust repo's"}[w] for w in held))
             return False
         config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RN)

@@ -32,7 +32,8 @@ start it again: `python -I fleet.py --stop`, pull, `python -I fleet.py --up`.
 ## Writing code here
 
 - Comments say *why* the code is the way it is. What changed when, and who asked, goes in the commit message.
-- Lines stay under 120 characters. One statement per line.
+- Lines you write or change stay under 120 characters, one statement per line. Don't rewrap or reformat lines you
+  aren't changing: it puts everyone's open PRs in conflict. No line goes over 160 (`tests/test_line_length.py`).
 - Names say what a thing is: `state_dir`, not `T`.
 
 ## Where things are

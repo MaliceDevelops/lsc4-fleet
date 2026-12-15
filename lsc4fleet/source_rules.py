@@ -115,7 +115,8 @@ def repo_reach(wt, src, name='this file', seen=None, files=None, own=False, dirs
     there: else cl would look for it from the includers' folders next, and from src/'s top that's outside src/."""
     seen, files = set() if seen is None else seen, {} if files is None else files
     s = spliced(src)
-    if not includes_ok(src) or re.search(r'__pragma|_Pragma' + '|##' * (not own), s) or own and not pastes_ok(s):   # ##: a macro of the repo's could paste __pragma together
+    # ##: a macro of the repo's could paste __pragma together
+    if not includes_ok(src) or re.search(r'__pragma|_Pragma' + '|##' * (not own), s) or own and not pastes_ok(s):
         return name
     for line in s.split('\n'):
         m = INCLUDE.fullmatch(line)
@@ -149,7 +150,8 @@ def repo_reach(wt, src, name='this file', seen=None, files=None, own=False, dirs
     return ''
 
 
-REPO_BAD = "has an #include the fleet doesn't allow (a path outside src/structs, #import or include_alias), __pragma, _Pragma or a ## paste that could make one, or isn't plain UTF-8 text"
+REPO_BAD = ("has an #include the fleet doesn't allow (a path outside src/structs, #import or include_alias), __pragma, _Pragma "
+            "or a ## paste that could make one, or isn't plain UTF-8 text")
 
 
 def src_ok(wt, rows):

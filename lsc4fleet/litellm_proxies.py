@@ -64,7 +64,8 @@ def proxy_argv(w, info):
     d = '%s/%s' % (config.STATE, w)
     os.makedirs(d, exist_ok=True)
     config.write(d + '/litellm.yaml', dict(info['litellm'], general_settings={'master_key': 'sk-' + secrets.token_urlsafe(32)}))
-    return ([litellm_exe(), '--config', d + '/litellm.yaml', '--host', '127.0.0.1', '--port', str(info['port'])], d, dict(os.environ, LSC4_KEY=info['key'], PYTHONUTF8='1', PYTHONIOENCODING='utf-8'))
+    return ([litellm_exe(), '--config', d + '/litellm.yaml', '--host', '127.0.0.1', '--port', str(info['port'])], d,
+            dict(os.environ, LSC4_KEY=info['key'], PYTHONUTF8='1', PYTHONIOENCODING='utf-8'))
 
 
 def proxy_key(w):

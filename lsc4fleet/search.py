@@ -408,7 +408,8 @@ def work_row(args, guide, matched, row):
         elif top:
             notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, compile_compare.feedback(top.out, packet)))
         key = hf.fingerprint([l for l in top.out.splitlines() if compile_compare.ROW.match(l)]) if top else ''
-        model_calls.log_event(args, 'compile' if new else 'repeat' if tried else 'empty' if not reply.strip() else 'banned' if h.parse_reply(reply)[0] and sym else 'format',
+        model_calls.log_event(args, 'compile' if new else 'repeat' if tried else 'empty' if not reply.strip()
+                              else 'banned' if h.parse_reply(reply)[0] and sym else 'format',
                     addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
                     pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search')
         if exact:

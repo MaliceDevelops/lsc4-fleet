@@ -128,7 +128,8 @@ def merge_main(ag, b):
     changed stays as main has it. Any other conflict raises: a person decides. Nothing is checked out, no source changes."""
     holds.fetch_main()
     main, tip, near = common.git('rev-parse', 'origin/main').strip(), b['tip'], seeds.NEAR_DIR + '/'
-    tree, *clash = common.git('-c', 'merge.renames=false', 'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', main, tip, ok=(0, 1)).rstrip('\0').split('\0')
+    tree, *clash = common.git('-c', 'merge.renames=false', 'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', main, tip,
+                              ok=(0, 1)).rstrip('\0').split('\0')
     if not clash:
         return False
     if odd := [f for f in clash if f not in LISTS and not f.startswith(near)]:

@@ -132,7 +132,8 @@ def setup():
     v = portal('/api/settings')
     s = v['settings']
     return {'me': v.get('me'),
-            'agents': [dict({k: a[k] for k in FIELDS if k in a}, name=a['name'], to=dest(a), keys=[{'name': x['name'], 'set': x['set']} for x in a.get('keys', [])])
+            'agents': [dict({k: a[k] for k in FIELDS if k in a}, name=a['name'], to=dest(a),
+                            keys=[{'name': x['name'], 'set': x['set']} for x in a.get('keys', [])])
                        for a in s['agents']],
             'presets': {k: {x: p[x] for x in ('label', 'connect', 'logo', 'nokey') if x in p} for k, p in v['presets'].items()},
             'files': {k: found(k, s.get(k)) for k in ('xdk', 'image')},
@@ -151,7 +152,8 @@ TOOLS = {}   # (repo, its tools/ id, the OK'd commit) -> tools/ commits since, w
 
 
 def git_out(*a, d=None):
-    r = subprocess.run([pinning.exe('git'), '-C', d or config.WT, *a], capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=config.NOWIN)
+    r = subprocess.run([pinning.exe('git'), '-C', d or config.WT, *a], capture_output=True, text=True, encoding='utf-8', errors='replace',
+                       creationflags=config.NOWIN)
     if r.returncode:
         raise RuntimeError(r.stderr.strip()[-200:])
     return r.stdout.strip()

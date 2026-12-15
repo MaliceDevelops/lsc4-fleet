@@ -107,7 +107,8 @@ def find(name):
     as the OpenCode desktop app ships it. Git for Windows' own mingw64/bin/git.exe, first on PATH in Git Bash, gives way to
     its cmd/git.exe: only that one finds Git's shell with PATH as safe_path has it, and every sign-in through gh needs it."""
     p = shutil.which(name, path=config.FIND_PATH)
-    if name == 'git' and p and (m := re.fullmatch(r'(.+)[\\/](?:mingw64|clangarm64|usr)[\\/]bin[\\/]git\.exe', p, re.I)) and os.path.isfile(m[1] + '/cmd/git.exe'):
+    if (name == 'git' and p and (m := re.fullmatch(r'(.+)[\\/](?:mingw64|clangarm64|usr)[\\/]bin[\\/]git\.exe', p, re.I))
+            and os.path.isfile(m[1] + '/cmd/git.exe')):
         p = m[1] + '/cmd/git.exe'
     # npm's .cmd uses a relative node_modules path. Pin the signed native
     # binary instead, since the launcher cannot work in an isolated copy.
@@ -441,7 +442,8 @@ def changes(p, s=None):
     for n, w in [(n, os.path.dirname(e)) for n, e in p['exe'].items() if e and n in COPY] + ([('cl', p['cl'])] if p['cl'] else []):
         out += [(f, "(gone since you OK'd it)" if not os.path.exists(f) else "(added since you OK'd it)" if f not in p['sha']
                  else "(changed since you OK'd it)", n, None) for f in unlike(p, w, SEEN)]
-    for n in list(dict.fromkeys([*(n for n in p['exe'] if n not in COPY or n in copies(s)), *exes(s), *copies(s)])) + (['cl'] if p['cl'] and p['xdk'] == runner.xdk(s) else []):
+    for n in (list(dict.fromkeys([*(n for n in p['exe'] if n not in COPY or n in copies(s)), *exes(s), *copies(s)]))
+              + (['cl'] if p['cl'] and p['xdk'] == runner.xdk(s) else [])):
         base, fs = source(n, s)
         inst = n not in COPY and n != 'cl'   # (run where it's installed, as EXES)
         if not fs:
@@ -449,7 +451,8 @@ def changes(p, s=None):
                 out.append((p['exe'][n], "(gone since you OK'd it: the OK records it as missing)", n, ''))
             continue
         here = base if n == 'cl' else base + '/' + fs[0]
-        if (h := set_sha(base, fs, SEEN)) != p['set'].get(n) or inst and os.path.normcase(here) != os.path.normcase(p['exe'].get(n) or ''):   # (git.EXE from cmd, git.exe from Git Bash: one file)
+        if ((h := set_sha(base, fs, SEEN)) != p['set'].get(n)
+                or inst and os.path.normcase(here) != os.path.normcase(p['exe'].get(n) or '')):   # (git.EXE from cmd, git.exe from Git Bash: one file)
             new, why = n != 'cl' and not p['exe'].get(n), unsigned(n, base, fs)   # (one not signed by its publisher: h '!', never OK'd)
             out.append((here, "(%s: %s, sha256 %s%s)" % (
                 "installed, not OK'd yet" if new else "changed where it's installed since you OK'd it",

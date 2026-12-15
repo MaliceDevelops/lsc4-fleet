@@ -3,7 +3,8 @@ only the verdict and the words that differ, for up to --rounds rounds. The model
 prompt carries the game's words (gx.py, call targets named) and up to two relevant matched sources. Functions run in
 parallel (--jobs), and each conversation stays a few short turns, so it costs a few thousand tokens, not millions.
 
-  python -I harness.py --rows <tsv> --worker <worker from settings> --wt <worktree> [--issue 105] [--rounds 8] [--jobs 3] [--commit] [--seed] [--passes N] [--max-tokens N]
+  python -I harness.py --rows <tsv> --worker <worker from settings> --wt <worktree>
+                       [--issue 105] [--rounds 8] [--jobs 3] [--commit] [--seed] [--passes N] [--max-tokens N]
   python -I tests/harness_checks.py   its checks
   python -I tests/test_harness.py   (offline, stub worker configuration)
 
@@ -298,7 +299,8 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
                       'and \\u or \\U escapes, trigraphs (??=) and %:, are not allowed. Write it in plain C++ only.'), 'banned'
     elif not source_rules.includes_ok(src):
         note, what = ('Only plain #include <name.h> or #include "name.h" lines, for the XDK headers and the files under src/ '
-                      '(a shared struct by its path in src/: #include "structs/rage/phCollider.h"): no other paths, no #import, and no other line that says include. Each # line starts '
+                      '(a shared struct by its path in src/: #include "structs/rage/phCollider.h"): no other paths, no #import, '
+                      'and no other line that says include. Each # line starts '
                       'with # and its directive (#define, #undef, #if, #ifdef, #ifndef, #elif, #else, #endif, #include, #pragma, '
                       '#error) at the very start of the line: anything else is not allowed.'), 'banned'
     else:

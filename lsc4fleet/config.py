@@ -292,11 +292,13 @@ def workers(s=None):
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
                      share_near=a.get('share_near') is True, near_pct=int(a.get('near_pct') or 0),   # near_share.share; near_pct 0: near_share.NEAR (80)
                      overnight=a.get('overnight') is True,   # common.routed: a muse agent's overnight mode (overnight.py, the Agents page)
-                     close=int(a.get('close') or 0), close_pct=int(a.get('close_pct', 95)), group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),   # helper.py (PCT)
+                     close=int(a.get('close') or 0), close_pct=int(a.get('close_pct', 95)),   # helper.py (PCT)
+                     group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),
                      keep=int(a.get('keep', 20)), keep_week=int(a.get('keep_week', 10)),
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
                      # (asked with the key, so only while the calls go to the preset's own address)
-                     usage_url=p.get('usage_url') if a.get('base_url', '').rstrip('/') == p.get('base_url') else None, line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
+                     usage_url=p.get('usage_url') if a.get('base_url', '').rstrip('/') == p.get('base_url') else None,
+                     line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
             if a['connect'] == 'direct':
                 d['url'] = a.get('base_url', '').rstrip('/') + '/chat/completions'
             elif a['connect'] == 'litellm':
@@ -445,7 +447,8 @@ def check(on=None):
             add('Key for %s' % w, False, '', 'add an API key for %s' % i['agent'])
     conns = {i['connect'] for i in ws.values()}
     if 'litellm' in conns:
-        add('uv (installs LiteLLM)', os.path.isfile(litellm_proxies.UV), litellm_proxies.UV, 'run start.cmd again: it installs uv into .venv from requirements.txt')
+        add('uv (installs LiteLLM)', os.path.isfile(litellm_proxies.UV), litellm_proxies.UV,
+            'run start.cmd again: it installs uv into .venv from requirements.txt')
     if 'claude-cli' in conns:
         add('claude CLI', pinning.find('claude'), '', 'install Claude Code and sign in')
     if 'codex-cli' in conns:

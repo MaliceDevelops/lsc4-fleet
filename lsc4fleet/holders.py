@@ -57,7 +57,8 @@ def main():
     mine = set()   # rows a fleet batch runs now or a first-list queues for its next claim
     for f in glob.glob(config.STATE + '/fleet-state-*.json'):
         for k, batches in json.load(open(f, encoding='utf-8')).items():
-            mine |= {a.upper() for b in batches if not k.startswith('_') and not b.get('settled') for a in list(b.get('queue', [])) + list(b.get('running', []))}
+            mine |= {a.upper() for b in batches if not k.startswith('_') and not b.get('settled')
+                     for a in list(b.get('queue', [])) + list(b.get('running', []))}
     for f in glob.glob(config.STATE + '/*-first.txt'):
         mine |= {l.strip().upper() for l in open(f, encoding='utf-8') if l.strip()}
     rows = [(f['address'].upper(), f['system']) for f in ns['local_csv'](ns['INDEX'])

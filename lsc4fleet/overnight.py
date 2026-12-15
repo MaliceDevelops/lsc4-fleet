@@ -20,7 +20,8 @@ MODELS = ('sonnet', 'opus')
 ROLES = {
     'muse': 'Test independent source edits against the compile feedback. For a near match preserve the control flow.',
     'sonnet': 'Diagnose the first structural mismatch. Check signatures, lifetimes and frame layout. Give a complete repair and one control edit.',
-    'opus': 'Reconstruct the difficult control flow, vector operations and data layout. Explain the compiler idiom in the try line. Supply a complete solution.',
+    'opus': 'Reconstruct the difficult control flow, vector operations and data layout. Explain the compiler idiom in the try line. '
+            'Supply a complete solution.',
 }
 TIERS = (1, 2, 3, 4)
 DEFAULT = dict(mode='run', muse=True, claude=True, opus=True, revision=0, tiers=list(TIERS))

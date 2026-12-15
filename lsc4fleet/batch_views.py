@@ -71,7 +71,8 @@ def fleet_setup(s=None):
     """Per agent from settings.json: keys, jobs per key, claim size, stop time, and its harness workers (one per key)."""
     s = s or config.load()
     ws = config.workers(s)
-    return {a['name']: dict(keys=len(a.get('keys') or []), jobs=worker_view.per_key(a), adaptive=a.get('adaptive') is True, claim=a.get('batch'), stop_at=a.get('stop_at'),
+    return {a['name']: dict(keys=len(a.get('keys') or []), jobs=worker_view.per_key(a), adaptive=a.get('adaptive') is True,
+                            claim=a.get('batch'), stop_at=a.get('stop_at'),
                             workers=[w for w, i in ws.items() if i.get('agent') == a['name']]) for a in s.get('agents', [])}
 
 
@@ -107,8 +108,10 @@ def fleet_timeline(path=None, setup=None):
         su = setup.get(ag) or {}
         done = [e for w in su.get('workers', []) for e in list(sessions.EVENTS.get(w, [])) if e.get('what') == 'done' and now - e['t'] < 1800]
         out.append({'keys': su.get('keys'), 'jobs': su.get('jobs'), 'adaptive': su.get('adaptive'), 'claim': su.get('claim'), 'stop_at': su.get('stop_at'),
-                    'pace': 2 * len(done), 'pace_exact': 2 * sum(bool(e.get('exact')) for e in done),'agent': ag, 'started': min((t for t, w in ts if w == 'start'), default=None),
-                    'ended': max((t for t, w in ts if w == 'done'), default=None) if b['final'] else None, 'batch': b['num'], 'issue': b.get('issue'), 'pr': b.get('pr'), 'final': b['final'],
+                    'pace': 2 * len(done), 'pace_exact': 2 * sum(bool(e.get('exact')) for e in done), 'agent': ag,
+                    'started': min((t for t, w in ts if w == 'start'), default=None),
+                    'ended': max((t for t, w in ts if w == 'done'), default=None) if b['final'] else None,
+                    'batch': b['num'], 'issue': b.get('issue'), 'pr': b.get('pr'), 'final': b['final'],
                     'cells': cells, 'tips': tips, 'activity': act[0] if act else None, 'bytes': sum(r[2] for r in b['rows']),
                     'exact_bytes': sum(r[2] for r in b['rows'] if res.get(r[1], {}).get('exact'))})
     return out
