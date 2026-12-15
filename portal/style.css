@@ -271,6 +271,7 @@ button.x { padding: 0 5px; border: 0; background: none; color: inherit; opacity:
 button.x:hover { opacity: 1; background: rgba(0, 0, 0, .25); }
 .keyrow { display: flex; gap: 8px; margin-top: 10px; }
 .keyrow input { flex: 1; }
+.f.wide { grid-column: 1 / -1; } .f.wide .keyrow { margin-top: 0; } #find-log { margin-top: 4px; }
 .agent-form .a-foot { align-items: center; gap: 8px; }
 .agent-form .a-foot .quiet { margin-left: auto; }
 
