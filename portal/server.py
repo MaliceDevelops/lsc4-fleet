@@ -9,7 +9,7 @@ It binds 127.0.0.1, refuses other Host headers, answers /api/* only with this st
 config.token_file(): only this user can read it), takes POSTs only from its own page (X-Portal header, same Origin),
 and never returns a key.
 """
-import argparse, collections, csv, glob, hashlib, hmac, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, collections, contextlib, csv, glob, hashlib, hmac, http.server, io, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -130,19 +130,21 @@ def feed():
 
 
 def my_cpp_code():
-    """Functions in your merged C++ PRs and their code size (sizes from the Rust repo's functions.csv)."""
+    """Functions you added to C++ main that its matches.csv still lists, and their code size (sizes from the Rust repo's
+    functions.csv). From the fleet's C++ clone as last fetched: git history, since a PR's file list stops at 100 files."""
     sizes, ME = {}, config.me()
-    if not os.path.exists(config.RN + '/.git'):
-        raise RuntimeError('no Rust clone yet: press "Set up repos" on the settings page')
+    for d, name in ((config.RN, 'Rust'), (config.WT, 'C++')):
+        if not os.path.exists(d + '/.git'):
+            raise RuntimeError('no %s clone yet: press "Set up repos" on the settings page' % name)
     for l in run(['git', '-C', config.RN, 'show',
                   'origin/main:rust/docs/function-index/functions.csv']).splitlines()[1:]:
         p = l.split(',', 2)
         if len(p) > 1 and p[1].isdigit():
             sizes[p[0].upper()] = int(p[1])
-    # shortcut: gh lists at most 100 files per PR; a PR with more undercounts. Page through the API if one appears.
-    prs = json.loads(run(['gh', 'pr', 'list', '-R', REPOS['cpp'], '--author', ME, '--state', 'merged',
-                          '--limit', '400', '--json', 'number,files'], timeout=120))
-    addrs = {m.upper() for p in prs for f in p.get('files') or [] for m in re.findall(r'^src/([0-9A-Fa-f]{8})\.cpp$', f['path'])}
+    added = re.findall(r'^src/([0-9A-Fa-f]{8})\.cpp$', run(['git', '-C', config.WT, 'log', 'origin/main', '--author=[+<]%s@' % ME,
+                                                             '--diff-filter=A', '--name-only', '--format=', '--', 'src/'], timeout=120), re.M)
+    matched = {l.split(',')[0].upper() for l in run(['git', '-C', config.WT, 'show', 'origin/main:matches.csv']).splitlines()[1:]}
+    addrs = {a.upper() for a in added} & matched
     return {'fns': len(addrs), 'bytes': sum(sizes.get(a, 0) for a in addrs), 'unsized': sum(a not in sizes for a in addrs)}
 
 
@@ -616,13 +618,20 @@ def holders():
     """holders.py's answer, or None. It runs the Rust repo's nextbatch.py, so as Dry run: never while that repo's tools/ waits
     for your OK, never while a fleet claim checks the clone out, and with git and gh only where you OK'd them."""
     if time.time() - HELD['t'] >= 900:
-        HELD['t'] = time.time()
-        if 'rust' in config.tools_held():
+        if 'rust' in config.tools_held():   # no 15-minute wait: the next refresh after your OK runs it
             HELD['v'] = None
             return None
+        HELD['t'] = time.time()
         import fleet
-        with fleet.RN_LOCK, fleet.flock('fleet-rn', fleet.CLAIM_STALE):
-            HELD['v'] = json.loads(run([config.PY, '-I', os.path.dirname(HERE) + '/holders.py'], timeout=300, env=config.tool_env()))
+        try:
+            with fleet.RN_LOCK, fleet.flock('fleet-rn', fleet.CLAIM_STALE), config.rust_stage() as (root, env, _):
+                HELD['v'] = json.loads(run([config.PY, '-I', os.path.dirname(HERE) + '/holders.py', root], timeout=300, env=env))
+            with LOCK:
+                S['err'].pop('holders', None)
+        except Exception as e:   # by size goes on without it; the page says why until a read works
+            HELD['v'] = None
+            with LOCK:
+                S['err']['holders'] = '%s: %s' % (type(e).__name__, e)
     return HELD['v']
 
 
@@ -947,7 +956,7 @@ def save_settings(new):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
             b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'rolling', 'share_near', 'adaptive', 'stream', 'effort', 'usd_per_hour', *HELP) if k in a}
+                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'rolling', 'share_near', 'near_pct', 'overnight', 'adaptive', 'stream', 'effort', 'usd_per_hour', *HELP) if k in a}
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
@@ -956,6 +965,8 @@ def save_settings(new):
                 b.pop('rolling', None)   # one claim and one PR per batch
             if b.get('share_near') is not True:
                 b.pop('share_near', None)   # misses stay on this PC
+            if b.get('overnight') is not True or name != 'muse':
+                b.pop('overnight', None)   # the fleet's own loop, no Claude
             if b.get('stream') is not True:
                 b.pop('stream', None)
             if b.get('effort') not in ('low', 'medium', 'high', 'max'):
@@ -984,12 +995,18 @@ def save_settings(new):
                 raise ValueError('agent %s: biggest function takes a number of bytes up to 100000, or nothing' % name)
             if not 0 <= b.get('pr_rows', 0) <= 200:
                 raise ValueError('agent %s: matches per PR takes a number up to 200, or nothing' % name)
+            if str(b.get('near_pct', '')).strip():   # a whole percent, 1 to 100; empty: 80
+                if isinstance(b['near_pct'], bool) or not re.fullmatch(r'\d{1,3}', str(b['near_pct']).strip()) or not 1 <= int(b['near_pct']) <= 100:
+                    raise ValueError('agent %s: share near misses at or above takes a whole percent from 1 to 100, or nothing' % name)
+                b['near_pct'] = int(b['near_pct'])
+            else:
+                b.pop('near_pct', None)
             for k, (lo, hi, what) in HELP.items():
                 if not lo <= b.get(k, lo) <= hi:
                     raise ValueError('agent %s: %s takes a number from %d to %d, or nothing' % (name, what, lo, hi))
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
-            for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'local_tries', *HELP):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and the ones after it: keep them
-                if k in old.get(name, {}) and not (k in ('runs', 'early_stop', 'max_bytes', 'pr_rows', *HELP) and k in a):
+            for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'near_pct', 'local_tries', *HELP):   # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and the ones after it: keep them
+                if k in old.get(name, {}) and not (k in ('runs', 'early_stop', 'max_bytes', 'pr_rows', 'near_pct', *HELP) and k in a):
                     b[k] = old[name][k]
             agents.append(b)
         s['agents'] = agents
@@ -1111,6 +1128,27 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json({'proof': config.hello(TOKEN[0], n)} if TOKEN[0] and re.fullmatch(r'[0-9a-f]{32}', n) else {'error': 'no'}, 200 if TOKEN[0] else 403)
         if path.startswith('/api/') and not self.passed():
             return self.send_json({'error': NOPASS}, 403)
+        if path == '/api/agents':
+            import overnight
+            return self.send_json(overnight.snapshot())
+        if path.startswith('/api/agents/source/'):
+            import overnight
+            addr=path.split('/')[-1]
+            if not re.fullmatch('[8][0-9A-F]{7}',addr):
+                return self.send_json({'error':'Invalid address'},400)
+            snap=overnight.read('view',{})
+            if not any(r['addr']==addr for r in snap.get('rows',[])):
+                return self.send_json({'error':'Row no longer active'},404)
+            sources=[]
+            root=os.path.realpath(TOOLS)
+            for w in ('opus','sonnet','muse',*['muse'+str(i) for i in range(2,21)]):
+                src=os.path.join(TOOLS,w,'harness',addr+'.cpp')
+                if not os.path.isfile(src) or os.path.realpath(src)!=os.path.join(root,w,'harness',addr+'.cpp'):
+                    continue
+                with open(src,encoding='utf8',errors='replace') as f:
+                    text=config.scrub(config.paths(f.read(24000)))
+                sources.append(dict(model=w,source=text,at=os.path.getmtime(src)))
+            return self.send_json({'sources':sorted(sources,key=lambda x:-x['at'])[:4]})
         if path == '/api/state':
             with LOCK:
                 return self.send_json(dict(S, now=time.time()))
@@ -1139,6 +1177,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 1 << 20)) or b'{}')
             path = self.path.split('?')[0]
+            if path == '/api/agents/control':
+                import overnight
+                try:
+                    result=overnight.control(body)
+                except overnight.sqlite3.Error:
+                    result={'error':'Control database busy. Check the current setting and retry.'}
+                return self.send_json(result)
             if path == '/api/settings':
                 save_settings(body)
                 return self.send_json(settings_view())
@@ -1258,6 +1303,26 @@ def selftest():
     # who holds each row left (holders.py): counted per size, matched rows never
     v = by_size(idx, {'82000000'}, res, spans, {'82000000': 'open', '82000004': 'yours', '82000008': 'network', '8200000C': 'open'})
     assert v[0]['held'] == {'yours': 1} and v[1]['held'] == {} and v[2]['held'] == {'network': 1} and v[-1]['held'] == {'open': 1}
+    # your matches: every file you added to C++ main that is still matched, from git history (a PR's file list stops at 100)
+    g, kw, kr, km = tempfile.mkdtemp().replace('\\', '/'), config.WT, config.RN, config.me
+    git = lambda *a, who='Tester': run(['git', '-C', g, *a], env=dict(os.environ, GIT_AUTHOR_NAME='T', GIT_COMMITTER_NAME='T',
+                                       GIT_AUTHOR_EMAIL='1+%s@x' % who, GIT_COMMITTER_EMAIL='c@x'))
+    os.makedirs(g + '/src'); os.makedirs(g + '/rust/docs/function-index')
+    run(['git', 'init', '-q', g])
+    for name, text in (('rust/docs/function-index/functions.csv', 'address,size,status\n82000000,16,x\n82000004,8,x\n'),
+                       ('matches.csv', 'address,symbol,flags\n82000000,a,/O2\n82000008,b,/O2\n82000010,c,/O2\n'),
+                       ('src/82000000.cpp', ''), ('src/82000004.cpp', ''), ('src/82000010.cpp', '')):
+        open(g + '/' + name, 'w').write(text)
+    git('add', '.'); git('commit', '-qm', 'mine')
+    open(g + '/src/82000008.cpp', 'w').write('')
+    git('add', '.'); git('commit', '-qm', 'theirs', who='NotTester')
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+    config.WT = config.RN = g
+    config.me = lambda: 'Tester'
+    try:   # 82000004 left matches.csv; 82000008 is someone else's; 82000010 has no size yet
+        assert my_cpp_code() == {'fns': 2, 'bytes': 16, 'unsized': 1}, my_cpp_code()
+    finally:
+        config.WT, config.RN, config.me = kw, kr, km
     f = {'generated_at': 'x', 'charts': {'days': [['2026-12-11', 10, 0, 0, 10, 0, 80, 100, 0, 0, 100, 0, 800, 20, 300]],
                                          'lb': [['d', {'Tester': [5, 1], 'tester': [2, 0]}]],
                                          'cpp': [['d', {'Tester': 6, 'a': 9, 'b': 2}]]},
@@ -1494,6 +1559,15 @@ def selftest():
         for sent, want in (({'max_bytes': '20000'}, 20000), ({}, 20000), ({'max_bytes': ''}, None)):
             save_settings({'agents': [dict({'name': 'muse', 'connect': 'direct', 'jobs': 4}, **sent)]})
             assert config.load()['agents'][0].get('max_bytes') == want, sent
+        for sent, want in (({'near_pct': '50'}, 50), ({}, 50), ({'near_pct': 100}, 100), ({'near_pct': ''}, None)):   # share near misses at or above
+            save_settings({'agents': [dict({'name': 'muse', 'connect': 'direct', 'jobs': 4}, **sent)]})
+            assert config.load()['agents'][0].get('near_pct') == want, sent
+        for bad in ('0', '101', '55.5', 'x', True, 55.0, '-5'):   # a whole percent from 1 to 100, nothing else
+            try:
+                save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'near_pct': bad}]})
+                assert False, bad
+            except ValueError as e:
+                assert 'whole percent' in str(e), (bad, e)
         for sent, want in (({'pr_rows': '30'}, 30), ({}, 30), ({'pr_rows': ''}, None)):
             save_settings({'agents': [dict({'name': 'muse', 'connect': 'direct', 'jobs': 4}, **sent)]})
             assert config.load()['agents'][0].get('pr_rows') == want, sent
@@ -1644,19 +1718,27 @@ def selftest():
             config.tools_held, config.git, config.workers, subprocess.run = kw
         kr, ran = globals()['run'], []   # By size's holders.py runs nextbatch.py too: the same hold, lock and PATH
         globals()['run'] = lambda cmd, timeout=60, env=None: ran.append((cmd, env and env['PATH'])) or '{"82000000": "open"}'
+        ks, staged = config.rust_stage, []   # it runs from the verified snapshot of the OK'd commit, as a claim does
+        config.rust_stage = lambda: staged.append(1) or contextlib.nullcontext(('SNAP', config.tool_env(), None))
         try:
             config.tools_held, HELD['t'] = (lambda: ['rust']), 0
-            assert holders() is None and ran == []
-            config.tools_held, HELD['t'] = (lambda: []), 0
-            assert holders() == {'82000000': 'open'} and ran[0][0][-1].endswith('/holders.py') and ran[0][1] == config.safe_path()
+            assert holders() is None and ran == [] and staged == []
+            config.tools_held = lambda: []   # once you OK the tools, the next refresh runs it: no 15-minute wait for the hold
+            assert holders() == {'82000000': 'open'} and ran[0][0][-2].endswith('/holders.py') and ran[0][0][-1] == 'SNAP'
+            assert ran[0][1] == config.safe_path() and staged == [1]
             with fleet.flock('fleet-rn', 60):
                 HELD['t'], th = 0, threading.Thread(target=holders)
                 th.start(); time.sleep(1)
                 assert len(ran) == 1   # waits while a claim holds the clone
             th.join(30)
             assert len(ran) == 2
+            # a failed read keeps by size going without it, and says why until a read works (not only for a minute)
+            globals()['run'], HELD['t'] = (lambda *a, **k: (_ for _ in ()).throw(RuntimeError('no snapshot'))), 0
+            assert holders() is None and holders() is None and S['err']['holders'] == 'RuntimeError: no snapshot'
+            globals()['run'], HELD['t'] = (lambda *a, **k: '{}'), 0
+            assert holders() == {} and 'holders' not in S['err']
         finally:
-            config.tools_held, globals()['run'] = kw[0], kr
+            config.tools_held, globals()['run'], config.rust_stage = kw[0], kr, ks
             HELD.update(t=0, v=None)
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
                     {'agents': [{'name': 'x', 'connect': 'direct'}, {'name': 'x', 'connect': 'direct'}]}):

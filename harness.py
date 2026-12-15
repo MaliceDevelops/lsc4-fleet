@@ -338,7 +338,7 @@ def http_error(code, body):
     return '%s %s%s' % (code, body[:300], ' [reset %s]' % m.group(1) if m else '')
 
 
-def ask(worker, messages, usage, effort=None):
+def ask(worker, messages, usage, effort=None, deadline=None):   # deadline (time.time()): no call or retry past it, its row's time is up
     """The worker's reply, its tokens added to usage. effort: this call's reasoning effort, when the agent sets one."""
     b = BACKENDS[worker]
     if b['connect'].endswith('-cli'):
@@ -365,6 +365,8 @@ def ask(worker, messages, usage, effort=None):
     key = b['key'] if b['connect'] == 'direct' else config.proxy_key(worker)   # a LiteLLM proxy holds the real key itself
     pace = provider.pace(b)   # None: the agent has a fixed number of rows
     for attempt in range(4):
+        if deadline and time.time() >= deadline:
+            raise TimeoutError("the row's time is up")
         while (wait := REST.get(worker, 0) - time.time()) > 0:
             time.sleep(min(wait, 5) + random.random())   # not all at once when it ends
         provider.wait_for_budget(b, say)
@@ -375,7 +377,8 @@ def ask(worker, messages, usage, effort=None):
                 try:
                     req = urllib.request.Request(b['url'], json.dumps(body).encode(), {'Content-Type': 'application/json',
                                                                                        'Authorization': 'Bearer ' + key})
-                    resp = urllib.request.urlopen(req, timeout=900)
+                    # shortcut: a reply that keeps trickling can still run past the deadline; 12-14's sent nothing for 15 min
+                    resp = urllib.request.urlopen(req, timeout=max(5, min(900, deadline - time.time())) if deadline else 900)
                     RATE[worker] = {k.lower(): v for k, v in resp.headers.items() if 'ratelimit' in k.lower()} or None
                     r = provider.read_stream(resp) if b.get('stream') else json.load(resp)
                     u = r.get('usage') or {}
@@ -850,8 +853,9 @@ def feedback(out, packet_text='', repeated=False):
     return config.scrub(config.paths(text))
 
 
-def packet(wt, n, addr, size, hint, matched):
-    gx = subprocess.run([PY, '-I', HERE + '/gx.py', addr, '--no-ghidra'], capture_output=True, text=True,
+def packet(wt, n, addr, size, hint, matched, row_pin=None):
+    pin_args=['--row-pin',*row_pin] if row_pin else []
+    gx = subprocess.run([PY, '-I', HERE + '/gx.py', addr, '--no-ghidra',*pin_args], capture_output=True, text=True,
                         creationflags=config.NOWIN).stdout
     a0, end = int(addr, 16), int(addr, 16) + size
     words = [l for l in gx.splitlines() if re.match(r'[0-9A-F]{8} ', l) and a0 <= int(l[:8], 16) < end]
@@ -915,7 +919,7 @@ def work_row(args, guide, matched, row):
     compact = compact_trial and hf.compact_arm(addr, band)
     replies, pass_replies = 0, []
     if not score(best[4])[2]:
-        first = packet(args.wt, n, addr, size, hint, matched)
+        first = packet(args.wt, n, addr, size, hint, matched, getattr(args,'row_pin',None))
     for pass_no in range(args.passes):
         if score(best[4])[2]:
             break
@@ -1266,6 +1270,7 @@ def commit(args, results):
 
 def selftest():
     config.PINS = __import__('tempfile').mkdtemp() + '/pins.json'   # (never this PC's own)
+    config.RUN = __import__('tempfile').mkdtemp().replace('\\', '/') + '/run'   # nor its copies: pin() removes every other copy there (12-14: this took the live XDK copy)
     body = '{"error":{"message":"Rate limit exceeded: free-models-per-day","code":429,"metadata":{"headers":{' \
            '"X-RateLimit-Limit":"50","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"1797120000000"}}}}'
     assert http_error(429, ' ' * 300 + body).endswith(' [reset 1797120000000]')   # found past the 300 characters kept
