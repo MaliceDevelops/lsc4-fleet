@@ -94,9 +94,10 @@ def agy_env(home):
 def cli_cmd(b, work, home, caps=None, exe=None):
     """(argv, stdin prefix, env) for one CLI run in the empty folder `work`, with its config in the throwaway folder `home`."""
     if b['connect'] == 'agy-cli':
+        model, effort = agy_acp.selection(b['api_model'], b.get('effort'))
         return ([exe or pinning.exe('agy'), '--disable-slash-commands', '--sandbox', '--settings', AGY_SETTINGS, '--output-format', 'json',
-                 *(['--model=' + b['api_model']] if b['api_model'] else []),
-                 *(['--effort', b['effort']] if b.get('effort') else [])],
+                 *(['--model=' + model] if model else []),
+                 *(['--effort', effort] if effort else [])],
                 'Answer in text only. Do not use any tools or subagents, search the web, run commands, or read or write files.\n\n', agy_env(home))
     if b['connect'] == 'opencode-cli':
         # OpenCode serves its free models only to its stock agent, which has tools: denied, and its config is an empty folder

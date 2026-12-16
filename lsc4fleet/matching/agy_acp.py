@@ -8,7 +8,29 @@ class Unavailable(RuntimeError):
     """No compatible session was established. No prompt was sent."""
 
 
+EFFORTS = ('none', 'low', 'medium', 'high', 'xhigh', 'max')
+EFFORT_ALIASES = {'max': 'xhigh'}   # Antigravity's model effort suffixes top out at xhigh
+
+
+def split_model(model):
+    """(base, effort) for a model id that carries its effort in its name, such as gemini-4-neon-high."""
+    base, sep, suffix = (model or '').rpartition('-')
+    if sep and base and suffix in EFFORTS:
+        return base, suffix
+    return model or '', ''
+
+
+def selection(model, effort='', *, use_model_effort=False):
+    """The base model and effort to send. A suffixed model never conflicts with a different explicit effort."""
+    base, embedded = split_model(model)
+    chosen = effort or (embedded if use_model_effort else '')
+    if not chosen:
+        return model, ''
+    return base, EFFORT_ALIASES.get(chosen, chosen)
+
+
 def configure(request, session, model, effort):
+    model, effort = selection(model, effort, use_model_effort=True)
     options = session.get('configOptions', [])
     for category, value in (('model', model), ('thought_level', effort)):
         if not value:

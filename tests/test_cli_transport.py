@@ -135,7 +135,7 @@ time.sleep(10)
                     self.assertIn('--disable-slash-commands', cmd)
                     self.assertIn('stream-json', cmd)
                     self.assertIn('--effort', cmd)
-                    self.assertEqual(cmd[cmd.index('--effort')+1], 'max')
+                    self.assertEqual(cmd[cmd.index('--effort')+1], 'xhigh' if name == 'agy' else 'max')
                     self.assertEqual(json.loads(cmd[cmd.index('--json-schema')+1]), schema)
                     if name == 'claude':
                         events = [dict(type='result', structured_output={'x': 1}, usage=u)]
@@ -198,6 +198,49 @@ for method in ('initialize','session/new','session/set_config_option','session/s
             reply = agy_acp.run('agy', work, cli_agents.agy_env(self.cwd), cli_agents.AGY_SETTINGS,
                                 'ask', opts, usage, lambda: None, cli_agents.cli_failure)
             self.assertEqual((reply, usage), ('ok!', [5, 3]))
+
+    def test_agy_model_effort_selection(self):
+        with patch.object(cli_agents.pinning, 'exe', return_value='agy'):
+            cases = (
+                ('gemini-4-neon-high', 'medium', 'gemini-4-neon', 'medium'),
+                ('gemini-4-neon-high', 'high', 'gemini-4-neon', 'high'),
+                ('gemini-4-neon-high', 'max', 'gemini-4-neon', 'xhigh'),
+                ('gemini-4-neon-high', '', 'gemini-4-neon-high', ''),
+                ('claude-opus-5-5-medium', 'low', 'claude-opus-5-5', 'low'),
+                ('gemini-x', 'medium', 'gemini-x', 'medium'),
+            )
+            for model, effort, want_model, want_effort in cases:
+                argv = cli_agents.cli_cmd(dict(connect='agy-cli', api_model=model, effort=effort), 'W', 'H')[0]
+                self.assertIn('--model=' + want_model, argv, model)
+                if want_effort:
+                    self.assertEqual(argv[argv.index('--effort') + 1], want_effort, (model, effort))
+                else:
+                    self.assertNotIn('--effort', argv)
+
+        class Session:
+            def __init__(self, current='gemini-4-carbon', thought='high'):
+                self.sent = []
+                self.options = [
+                    dict(id='model', category='model', currentValue=current, options=[
+                        dict(value=v) for v in ('gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5')]),
+                    dict(id='thought_level', category='thought_level', currentValue=thought, options=[
+                        dict(value=v) for v in ('low', 'medium', 'high', 'xhigh')]),
+                ]
+
+            def __call__(self, method, **params):
+                self.sent.append((method, params.get('configId'), params.get('value')))
+                for option in self.options:
+                    if option['id'] == params.get('configId'):
+                        option['currentValue'] = params['value']
+                return dict(configOptions=self.options)
+
+        for model, effort, want in (
+                ('gemini-4-neon-high', 'medium', ['model=gemini-4-neon', 'thought_level=medium']),
+                ('claude-opus-5-5-medium', '', ['model=claude-opus-5-5', 'thought_level=medium']),
+                ('gemini-4-neon-high', 'max', ['model=gemini-4-neon', 'thought_level=xhigh'])):
+            session = Session()
+            agy_acp.configure(session, dict(configOptions=session.options), model, effort)
+            self.assertEqual(['%s=%s' % (cfg, value) for _, cfg, value in session.sent], want, (model, effort))
 
     def test_acp_rejects_actions_and_auth(self):
         class Fake:
