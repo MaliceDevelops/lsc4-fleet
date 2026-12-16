@@ -2,6 +2,10 @@
 
 Workers use a fresh directory and conversation for every call. The model receives the transcript on stdin.
 The fleet compiles and scores the answer. Workers share a per-CLI lock and the existing account and quota pauses.
+Before each model call it checks the subscription's remaining usage with `cli_agents.quota` and stops at the
+`usage_cutoffs` thresholds from the Agents page (5-hour and weekly for Claude, Codex and Antigravity; 5-hour, weekly
+and monthly for OpenCode). Antigravity's Claude and GPT budgets are ignored. A usage hold requeues the row and waits
+for the window's reset; it is logged as a hold, not a failed model call.
 Approving a new binary creates a new path, so cached capability and Codex feature checks for an old copy do not apply.
 
 ## Antigravity

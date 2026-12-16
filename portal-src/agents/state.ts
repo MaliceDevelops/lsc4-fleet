@@ -1,6 +1,6 @@
 // What the Agents page's parts share: the fleet's last view, and what this page is doing with it.
 
-import type { BatchRow, RowStatus, WorkersView } from '../shared/api-types.js';
+import type { BatchRow, RowStatus, UsageState, WorkersView } from '../shared/api-types.js';
 import { escapeHtml } from '../shared/text.js';
 
 /** The Functions table's tabs, in the order they are shown. */
@@ -29,6 +29,8 @@ export interface AgentsPageState {
   tab: Tab;
   /** rowId() of the row whose details are open ('' : none). */
   selected: string;
+  /** The latest subscription usage readings shown on this page. */
+  usage: UsageState | null;
 }
 
 export const page: AgentsPageState = {
@@ -41,6 +43,7 @@ export const page: AgentsPageState = {
   saving: false,
   tab: 'Active',
   selected: '',
+  usage: null,
 };
 
 /** A row's id on this page: its batch and address (an address can come back in a later batch). */

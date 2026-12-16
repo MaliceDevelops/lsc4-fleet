@@ -120,7 +120,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `batch_views.py` | The fleet's batches as the pages show them: timeline, the last batches, closest misses |
 | `standing.py` | What is matched so far: your functions on C++ main, every function by size |
 | `pr_alerts.py` | The fleet's PRs on both repos, and a desktop alert when one is merged, closed or held |
-| `usage_limits.py` | Codex's and Claude's limits, the AWS plan, Muse's tokens and price |
+| `usage_limits.py` | Subscription usage meters (Claude, Codex, Antigravity, OpenCode), the AWS plan, Muse's tokens and price |
 | `settings_api.py` | The settings page's API: settings and keys saved, OKs, the long jobs, starting or stopping the fleet |
 | `demo.py` | Sample data for both claim modes and work routing on `agents.html?demo` |
 | `worker_view.py` | `/api/workers`: every row of each agent's current batch, live (the Agents page, the map board) |

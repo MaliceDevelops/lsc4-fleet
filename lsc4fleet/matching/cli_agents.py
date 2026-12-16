@@ -186,10 +186,11 @@ def agy_reply(out, err, usage):
 
 
 def quota(b):
-    """What's left of a subscription, from its CLI, without a model call: {'five': % of the 5-hour limit, 'week': % of the weekly
-    one, 'resets': when the 5-hour one starts over, 'week_resets'} (a limit the plan doesn't have: 100, 0). None for a
-    connection that can't say."""
-    if b['connect'] not in ('agy-cli', 'codex-cli'):
+    """What's left of a subscription, from its CLI or local status reading: {'five': remaining % of the 5-hour limit,
+    'week': remaining % of the weekly one, 'month': remaining % of the monthly one (OpenCode), 'resets',
+    'week_resets', 'month_resets' (epoch seconds)}. A window the account doesn't have is None. None for a connection
+    that can't say. agy's Claude and GPT budgets are ignored: only its Gemini Models limits count."""
+    if b['connect'] not in ('claude-cli', 'codex-cli', 'agy-cli', 'opencode-cli'):
         return None
     with cli_limits.request(b):
         return read_quota(b)
@@ -204,22 +205,154 @@ def read_quota(b):
         if r.returncode:
             cli_failure(b['connect'], r.stdout, r.stderr)
         return agy_quota(r.stdout, b['api_model'])
+    if b['connect'] == 'claude-cli':
+        return claude_quota()
+    if b['connect'] == 'opencode-cli':
+        return opencode_quota()
     return codex_quota(codex_home())
 
 
-def agy_quota(out, model):
-    """quota() from `agy usage`: lines of group, limit, % left and reset time, by tabs; Gemini's models have limits of their own."""
-    group = 'Gemini Models' if model.startswith('gemini') or not model else 'Claude and GPT models'
-    got = {c[1].strip(): c[2:] for c in (l.split('\t') for l in out.splitlines()) if len(c) >= 3 and c[0].strip() == group}
+def agy_quota(out, model=''):
+    """quota() from `agy usage`: only the Gemini Models tabs. Its Claude and GPT budgets are ignored; a plan
+    without a five-hour window has five None."""
+    group = 'Gemini Models'
+    got = {c[1].strip(): c[2:] for c in (l.split('\t') for l in out.splitlines())
+           if len(c) >= 2 and c[0].strip() == group}
     def one(name):
-        c = got[name]
+        c = got.get(name)
+        if not c or not c[0].strip():
+            return None, 0
         at = c[1].strip() if len(c) > 1 else ''
-        return float(c[0].strip().rstrip('%')), datetime.datetime.fromisoformat(at.replace('Z', '+00:00')).timestamp() if at else 0
+        when = datetime.datetime.fromisoformat(at.replace('Z', '+00:00')).timestamp() if at else 0
+        return float(c[0].strip().rstrip('%')), when
     try:
         (five, resets), (week, wr) = one('Five Hour Limit Remaining'), one('Weekly Limit Remaining')
-    except (KeyError, ValueError, IndexError):
+    except ValueError:
         raise RuntimeError('agy usage: no limits in its answer') from None
+    if five is None and week is None:
+        raise RuntimeError('agy usage: no Gemini Models limits in its answer')
     return dict(five=five, week=week, resets=resets, week_resets=wr)
+
+
+CLAUDE_DIR = os.path.expanduser('~/.claude').replace('\\', '/')
+CLAUDE_CONFIG = os.path.expanduser('~/.claude.json').replace('\\', '/')
+
+
+def epoch_seconds(value):
+    """An epoch timestamp from seconds, milliseconds or an ISO date; 0 when missing."""
+    if value is None or value == '':
+        return 0
+    if isinstance(value, (int, float)):
+        return value / 1000 if value > 1e12 else value
+    try:
+        return datetime.datetime.fromisoformat(str(value).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        try:
+            return epoch_seconds(float(value))
+        except ValueError:
+            return 0
+
+
+def claude_account(home, cfg):
+    """Claude Code's latest 5-hour and weekly usage from its cache and status line (percent used, reset epochs)."""
+    d = json.load(open(cfg, encoding='utf-8'))
+    acct = d.get('oauthAccount')
+    if not acct:
+        raise FileNotFoundError(cfg)
+    c, ut = d.get('cachedUsageUtilization') or {}, (d.get('cachedUsageUtilization') or {}).get('utilization') or {}
+    def win(w, pct_key):
+        if not isinstance(w, dict) or w.get(pct_key) is None:
+            return None
+        try:
+            return {'used': max(0.0, min(100.0, float(w[pct_key]))), 'resets': epoch_seconds(w.get('resets_at'))}
+        except (TypeError, ValueError):
+            return None
+    out = {'plan': (acct.get('organizationType') or '').replace('claude_', '').capitalize(), 'src': 'cache',
+           'windows': {'five': win(ut.get('five_hour'), 'utilization'),
+                       'week': win(ut.get('seven_day'), 'utilization')},
+           'read': (c.get('fetchedAtMs') or 0) / 1000}
+    sl = home + '/portal-statusline.json'
+    if os.path.exists(sl) and os.path.getmtime(sl) > out['read']:
+        st = json.load(open(sl, encoding='utf-8'))
+        rl = st.get('rate_limits') or {}
+        out.update(src='status line', read=os.path.getmtime(sl),
+                   windows={'five': win(rl.get('five_hour'), 'used_percentage'),
+                            'week': win(rl.get('seven_day'), 'used_percentage')},
+                   model=(st.get('model') or {}).get('display_name'), cost=(st.get('cost') or {}).get('total_cost_usd'))
+    return out
+
+
+def claude_quota():
+    """quota() for Claude Code: the status line when newer, else Claude Code's cached utilization."""
+    a = claude_account(CLAUDE_DIR, CLAUDE_CONFIG)
+    left = lambda w: None if w is None else max(0.0, min(100.0, 100.0 - w['used']))
+    five, week = a['windows']['five'], a['windows']['week']
+    return dict(five=left(five), week=left(week), resets=five['resets'] if five else 0,
+                week_resets=week['resets'] if week else 0, plan=a['plan'], src=a['src'], at=a['read'] or time.time())
+
+
+def opencode_usage(payload):
+    """OpenCode Go's rolling, weekly and monthly usage from GET /api/experimental/usage/limits, or None when signed
+    out. Percent is used (as its API says), converted to remaining here."""
+    if isinstance(payload, dict) and 'data' in payload and (
+            'location' in payload or set(payload) <= {'location', 'data'}):
+        payload = payload.get('data')
+    if not payload:
+        return None
+    go = payload.get('go') or {}
+    windows = {}
+    for key, name in (('rolling', 'five'), ('weekly', 'week'), ('monthly', 'month')):
+        m = go.get(key)
+        if not isinstance(m, dict) or m.get('percent') is None:
+            continue
+        try:
+            used = max(0.0, min(100.0, float(m['percent'])))
+        except (TypeError, ValueError):
+            continue
+        windows[name] = {'used': used, 'resets': epoch_seconds(m.get('resetsAt')),
+                         'limited': bool(m.get('limited')) or m.get('status') == 'rate-limited'}
+    ws = payload.get('workspace') or {}
+    return {'plan': ws.get('name'), 'workspace': ws, 'src': 'OpenCode CLI', 'windows': windows, 'at': time.time()}
+
+
+def opencode_account():
+    """Read OpenCode Go usage through the installed CLI's own API, keeping the user's sign-in store but isolating
+    config from plugins and project settings."""
+    with tempfile.TemporaryDirectory(prefix='lsc4-oc-cfg-', ignore_cleanup_errors=True) as home, \
+            tempfile.TemporaryDirectory(prefix='lsc4-usage-') as work:
+        env = dict(os.environ, OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_AUTOUPDATE='1',
+                   XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode')
+        env.pop('OPENCODE_PERMISSION', None)
+        env.pop('OPENCODE_CONFIG_CONTENT', None)
+        r = subprocess.run([pinning.exe('opencode'), '--standalone', 'api', 'GET', '/api/experimental/usage/limits'],
+                           cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding='utf-8', errors='replace', timeout=90, creationflags=config.NOWIN)
+    if r.returncode:
+        cli_failure('opencode-cli', r.stdout, r.stderr)
+    text = r.stdout.strip()
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        try:
+            payload = json.loads(text[text.rindex('\n{') + 1:]) if '\n{' in text else json.loads(text[text.index('{'):])
+        except ValueError:
+            cli_failure('opencode-cli', r.stdout, r.stderr)
+    return opencode_usage(payload)
+
+
+def opencode_quota():
+    """quota() for OpenCode Go: rolling (5-hour), weekly and monthly windows."""
+    a = opencode_account()
+    if a is None:
+        return None
+    ws = a.get('windows') or {}
+    out = {}
+    for key, reset_key in (('five', 'resets'), ('week', 'week_resets'), ('month', 'month_resets')):
+        w = ws.get(key)
+        out[key] = None if w is None else max(0.0, min(100.0, 100.0 - w['used']))
+        out[reset_key] = w['resets'] if w else 0
+    limited = {k: bool(w.get('limited')) for k, w in ws.items()}
+    return dict(out, limited=limited, plan=a.get('plan'), src=a.get('src'), at=a.get('at'))
 
 
 def codex_quota(home):
@@ -255,8 +388,8 @@ def codex_windows(rl):
     used = lambda x: x.get('usedPercent') or 0
     five, week = (max([x for x in w if not x.get('windowDurationMins') or (x['windowDurationMins'] <= 1440) == day], key=used, default={})
                   for day in (True, False))
-    return dict(five=100 - (five.get('usedPercent') or 0), week=100 - (week.get('usedPercent') or 0), resets=five.get('resetsAt') or 0,
-                week_resets=week.get('resetsAt') or 0)
+    return dict(five=100 - (five.get('usedPercent') or 0), week=100 - (week.get('usedPercent') or 0),
+                resets=epoch_seconds(five.get('resetsAt') or 0), week_resets=epoch_seconds(week.get('resetsAt') or 0))
 
 
 def cli_failure(connect, *parts):

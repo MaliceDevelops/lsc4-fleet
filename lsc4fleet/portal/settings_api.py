@@ -3,7 +3,7 @@ hide, program and map OKs, the long jobs (set up, check, test an agent, dry run)
 the fleet."""
 import hashlib, json, os, re, subprocess, threading, time
 from lsc4fleet.core import acls, config, function_sizes, pinning, runner
-from lsc4fleet.matching import litellm_proxies
+from lsc4fleet.matching import cli_limits, litellm_proxies
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.portal import page_state, sessions
 from lsc4fleet.map import board_payload, map_commands, map_keylock, map_pairing
@@ -14,9 +14,10 @@ def check_line(r):
     return '\u2026 ' + r[0] if r[1] is None else '%s %s  %s' % ('ok' if r[1] else 'NO', r[0], r[2])
 
 
-HELP = {'close': (1, 50, 'close misses only'), 'close_pct': (0, 99, 'or at least matched'), 'group': (1, 10, 'functions per conversation'),
-        'turns': (1, 30, 'replies per conversation'),
-        'keep': (0, 95, 'keep of the 5-hour limit'), 'keep_week': (0, 95, 'keep of the weekly limit')}   # an agent that `helps` another: helper.py
+HELP = {'close': (1, 50, 'close misses only'), 'close_pct': (0, 99, 'or at least matched'),
+        'group': (1, 10, 'functions per conversation'), 'turns': (1, 30, 'replies per conversation'),
+        'keep': (0, 95, 'keep of the 5-hour limit'), 'keep_week': (0, 95, 'keep of the weekly limit'),
+        'keep_month': (0, 95, 'keep of the monthly limit')}   # an agent that `helps` another: helper.py
 NAME = re.compile(r'^[a-z][a-z0-9]{0,15}$')   # agent names go into worker names, folder names and branch names
 STOP = config.STATE + '/fleet.stop'   # fleet.py's: finish the batches in hand and claim no more
 JOBS = {}   # long settings-page jobs (setup, check, dry run): name -> {'running', 'log', 'result'}
@@ -189,6 +190,16 @@ def save_settings(new):
         _save_settings(new)
 
 
+def save_cutoffs(cutoffs):
+    """Save the Agents page's remaining-usage stop thresholds (settings.json usage_cutoffs)."""
+    cleaned = cli_limits.clean_cutoffs(cutoffs)
+    with SETTINGS_LOCK:
+        s = config.load()
+        s['usage_cutoffs'] = cleaned
+        config.save(s)
+    return cli_limits.cutoffs({'usage_cutoffs': cleaned})
+
+
 AGENT_FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
                 'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'harness_profile', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
                 'ramp', 'rolling', 'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',
@@ -244,6 +255,8 @@ def _save_settings(new):
         s['report_to_map'] = new['report_to_map'] is True
     if 'held_popups' in new:   # pr_alerts reads it each minute: no restart
         s['held_popups'] = new['held_popups'] is True
+    if 'usage_cutoffs' in new:
+        s['usage_cutoffs'] = cli_limits.clean_cutoffs(new['usage_cutoffs'])
     if 'agents' in new:
         agents, seen = [], set()
         for a in new['agents']:

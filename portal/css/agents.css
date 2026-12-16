@@ -259,3 +259,26 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 .log[aria-busy=true]{min-height:430px}
 #mode:empty{display:none}
 .hist li.none,.nearList li.none{display:block;color:var(--muted)}
+
+/* ---- subscription usage and stop cutoffs (portal-src/agents/usage.ts) ---- */
+.subUsage{padding:12px 20px 14px;border-top:1px solid var(--line)}
+.subUsage:first-child{border-top:0}
+.usageHead{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.usageHead small{overflow-wrap:anywhere}
+.usageWindow{margin:8px 0 11px}
+.usageTop{display:flex;align-items:baseline;gap:8px;font-size:13px}
+.usageTop b{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:650}
+.usageFlag{color:var(--orange);font-size:11px}
+.usageMeter{position:relative;height:8px;border-radius:4px;background:#2b323b;margin:6px 0 4px}
+.usageMeter i{display:block;height:100%;border-radius:4px;background:var(--mint)}
+.usageMeter.unknown{background:repeating-linear-gradient(-45deg,#333942,#333942 5px,#272d36 5px,#272d36 9px)}
+.cutoffMark{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--orange);border-radius:1px}
+.usageMeta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.usageCutoff{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted)}
+.usageCutoff input{width:52px;padding:3px 5px;font-size:12px;text-align:right}
+.usageFallbackCutoffs{display:flex;flex-wrap:wrap;gap:6px 12px;margin:6px 0 2px}
+.usageNote{margin:6px 0;padding:0 20px;font-size:12px;color:var(--muted)}
+.subUsage .usageNote{padding:0}
+.usageNote.failed{color:var(--red)}
+.usageNote.paused{color:var(--orange)}
+.usageCard .foot.failed{color:var(--orange)}

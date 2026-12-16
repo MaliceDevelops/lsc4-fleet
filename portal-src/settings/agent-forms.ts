@@ -22,8 +22,8 @@ export const CONNECT_NAMES: Record<Connect, string> = {
 /** The fields whose boxes hold text or a number, by their settings.json name (data-k). */
 const TEXT_FIELDS = [
   'name', 'base_url', 'api_model', 'litellm_model', 'model', 'helps', 'loop', 'effort', 'close', 'close_pct', 'group',
-  'turns', 'keep', 'keep_week', 'runs', 'early_stop', 'near_pct', 'near_priority', 'usd_per_hour', 'max_tokens', 'jobs',
-  'ramp', 'batch', 'pr_rows', 'harness_profile',
+  'turns', 'keep', 'keep_week', 'keep_month', 'runs', 'early_stop', 'near_pct', 'near_priority', 'usd_per_hour',
+  'max_tokens', 'jobs', 'ramp', 'batch', 'pr_rows', 'harness_profile',
 ] as const satisfies readonly (keyof AgentSettings)[];
 type TextField = typeof TEXT_FIELDS[number];
 
@@ -119,6 +119,7 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   turns: 'Maximum replies per conversation. The helper also stops after four replies without progress.',
   keep: 'Pause this helper when the remaining five-hour quota reaches this percentage.',
   keep_week: 'Pause this helper when the remaining weekly quota reaches this percentage.',
+  keep_month: 'Pause this helper when the remaining monthly quota reaches this percentage.',
 };
 
 function field(key: TextField | SwitchField | 'connect', label: string, control: string): string {
@@ -174,7 +175,7 @@ export function agentPill(agent: AgentSettings, running: string[]): string {
 /** A helper's own few settings: which misses it takes, and how long it works on them. */
 function helperFields(agent: AgentSettings): string {
   const close = Boolean(agent.close);
-  const quota = agent.connect === 'codex-cli' || agent.connect === 'agy-cli';   // the CLIs with a usage quota to keep
+  const quota = ['claude-cli', 'codex-cli', 'agy-cli', 'opencode-cli'].includes(agent.connect);   // subscription CLIs
   return [
     fieldHtml(agent, 'close', 'Max missed instructions', 'type="number" min="1" max="50"'),
     !close ? '' : fieldHtml(agent, 'close_pct', 'Or matched at least (%)', 'type="number" min="0" max="99"'),
@@ -182,6 +183,7 @@ function helperFields(agent: AgentSettings): string {
     !close ? '' : fieldHtml(agent, 'turns', 'Reply limit', 'type="number" min="1" max="30"'),
     !close || !quota ? '' : fieldHtml(agent, 'keep', '5-hour reserve (%)', 'type="number" min="0" max="95"'),
     !close || !quota ? '' : fieldHtml(agent, 'keep_week', 'Weekly reserve (%)', 'type="number" min="0" max="95"'),
+    !close || agent.connect !== 'opencode-cli' ? '' : fieldHtml(agent, 'keep_month', 'Monthly reserve (%)', 'type="number" min="0" max="95"'),
   ].join('');
 }
 

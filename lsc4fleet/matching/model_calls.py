@@ -56,13 +56,17 @@ def ask(worker, messages, usage, effort=None, deadline=None, test_cli=False, *, 
         t0 = time.monotonic()
         log_call(worker, 'line')
         try:
-            with cli_limits.request(b, test_cli):
+            with cli_limits.request(b, test_cli, gate=True):
                 cli_process.check(b)
                 now = time.monotonic()
                 metrics['queue_secs'] = round(now - t0, 3)
                 t0 = now
                 log_call(worker, 'ask')
                 reply = cli_agents.ask_cli(b, messages, usage)
+        except cli_limits.Paused as e:
+            # Paused before or during the call: a usage hold, never counted as a failed model call.
+            log_call(worker, 'hold', why=str(e), secs=round(time.monotonic() - t0, 3))
+            raise
         except Exception as e:
             log_call(worker, 'failed', why=str(e), secs=round(time.monotonic() - t0, 3),
                      tok=[usage[0] - before[0], usage[1] - before[1]], **metrics)

@@ -23,6 +23,7 @@ the program on the settings page. The page says so when that's missing.
 | Replies per conversation | `turns` | 10 |
 | Quota to keep, 5 hours (%) | `keep` | 20 |
 | Quota to keep, week (%) | `keep_week` | 10 |
+| Quota to keep, month (%) | `keep_month` | 10 (OpenCode) |
 
 ## What it does
 
@@ -33,8 +34,8 @@ the program on the settings page. The page says so when that's missing.
   and each file sent is compiled and reported back. It ends after `turns` replies, or four in a row with nothing closer.
 - A match goes in the main agent's PR, with the helper's own Agent line on its commit. The PR says how many it got.
 - With two helpers, what one misses the other tries.
-- Before each conversation it reads what's left of the subscription (this costs nothing). At `keep` or `keep_week` it rests
-  until that limit resets. Only Codex and the Antigravity CLI can say; any other connection runs until its calls fail.
+- Before each conversation it reads what's left of the subscription (this costs nothing). At `keep`, `keep_week` or
+  (for OpenCode) `keep_month` it rests until that limit resets. Claude, Codex, Antigravity and OpenCode can say.
 
 ## When something goes wrong
 

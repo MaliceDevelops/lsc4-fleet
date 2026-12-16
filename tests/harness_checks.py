@@ -580,7 +580,8 @@ def selftest_lockdown():
     out = ('Gemini Models\tWeekly Limit Remaining\t75%\t2026-12-19T22:31:34Z\r\nGemini Models\tFive Hour Limit Remaining\t15%\t2026-12-14T23:56:00Z\r\n'
            'Claude and GPT models\tWeekly Limit Remaining\t100%\t\r\nClaude and GPT models\tFive Hour Limit Remaining\t100%\r\n')
     assert cli_agents.agy_quota(out, 'gemini-4') == dict(five=15, week=75, resets=1797292560, week_resets=1797719494), cli_agents.agy_quota(out, 'gemini-4')
-    assert cli_agents.agy_quota(out, 'claude-opus-5-5-high') == dict(five=100, week=100, resets=0, week_resets=0)
+    # agy's Claude and GPT budgets are ignored: only its Gemini Models limits are read.
+    assert cli_agents.agy_quota(out, 'claude-opus-5-5-high') == cli_agents.agy_quota(out, 'gemini-4')
     for f, x in ((lambda: cli_agents.agy_quota('Sign in first', ''), 'agy usage'), (lambda: cli_agents.codex_windows({}), 'codex app-server')):
         try:
             f(); assert False

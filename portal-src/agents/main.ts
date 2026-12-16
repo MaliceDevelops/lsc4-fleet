@@ -17,6 +17,7 @@ import { page } from './state.js';
 import { tickClocks } from './work-clock.js';
 import { fleetEvents, fleetRows } from './fleet-view.js';
 import { pollWorkers } from './workers-now.js';
+import { redrawUsage, renderUsage, setUpUsage } from './usage.js';
 
 const STATE_POLL_MS = 60000;         // the collectors behind /api/state read every minute or slower
 
@@ -121,6 +122,7 @@ async function pollState(): Promise<void> {
       renderMatchedSoFar(state);
       renderHistory(state);
       renderHeld(state);
+      renderUsage(state);
       arrived('state');
     } catch (error) {
       // cards already shown keep their last reading; the ones still waiting say why
@@ -153,6 +155,7 @@ function setUp(): void {
 
   setUpHelp();
   setUpRouting();
+  setUpUsage();
   if (demo) {
     setUpDemo();
     byId('configure', HTMLButtonElement).click();
@@ -177,6 +180,7 @@ function setUp(): void {
     page.frozenAt = performance.now();
     freezeButton.textContent = page.frozen ? 'Unfreeze' : 'Freeze view';
     render();
+    redrawUsage();
     if (page.frozen) signal.textContent = 'Frozen';
   });
 

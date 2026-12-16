@@ -127,6 +127,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 with worker_view.LOCK:
                     worker_view.SEEN[0] = 0
                 return self.send_json(result)
+            if path == '/api/usage-cutoffs':
+                return self.send_json({'cutoffs': settings_api.save_cutoffs(body.get('cutoffs', body))})
             if path == '/api/settings':
                 settings_api.save_settings(body)
                 with worker_view.LOCK:

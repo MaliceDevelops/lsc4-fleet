@@ -25,7 +25,8 @@ matches.csv line inserted in address order, and the row committed alone with the
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
-from lsc4fleet.matching import compile_compare, harness_feedback, model_calls, row_commit, rust_context, seeds, tricks
+from lsc4fleet.matching import cli_limits, compile_compare, harness_feedback, model_calls
+from lsc4fleet.matching import row_commit, rust_context, seeds, tricks
 from lsc4fleet.core import source_rules
 from lsc4fleet.batches import tools_hold
 
@@ -146,6 +147,8 @@ def work(args, guide, matched, row):
             from lsc4fleet.matching import search
             return search.work_row(args, guide, matched, row)
         return work_row(args, guide, matched, row)
+    except cli_limits.Paused:
+        raise   # usage hold: the fleet requeues the row, it is not an abandoned row
     except Exception:
         model_calls.log_event(args, 'error', row[1], row[0])   # so the portal stops showing the row as running
         raise
