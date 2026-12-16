@@ -9,6 +9,9 @@ from tests import fleetparts
 import unittest.mock
 
 
+TIP = 'a' * 40   # every branch's commit here
+
+
 class World:
     """PRs, claims and releases as GitHub has them. A claim is refused as nextbatch.py does (cpp_holding, MAX_OPEN_PRS)."""
     def __init__(w, test, keys=2, jobs=16, p_exact=.4, seed=1, others=0):
@@ -37,7 +40,10 @@ class World:
         if what == 'pr view':
             return w.prs[int(cmd[3])]['state'] + '\n'
         if what == 'pr list':
-            return json.dumps([dict(number=n, isDraft=p['draft'], mergeable='MERGEABLE', headRefOid='tip') for n, p in w.prs.items() if p['state'] == 'OPEN'])
+            if '--head' in cmd:   # a publication that didn't finish looks its PR up by branch
+                return json.dumps([dict(number=n, headRefOid=TIP, author=dict(login='tester')) for n, p in w.prs.items()
+                                   if p['branch'] == cmd[cmd.index('--head') + 1]])
+            return json.dumps([dict(number=n, isDraft=p['draft'], mergeable='MERGEABLE', headRefOid=TIP) for n, p in w.prs.items() if p['state'] == 'OPEN'])
         if what == 'pr ready':
             p = w.prs[int(cmd[3])]
             w.t.assertFalse([a for a in w.running() if a in p['body']], 'a PR out for review names running rows')
@@ -52,7 +58,7 @@ class World:
             raise RuntimeError('HTTP 502')
         if what == 'pr create':
             n = 900 + len(w.prs)
-            w.prs[n] = dict(state='OPEN', draft='--draft' in args, body=text, rows=[], title=args[args.index('--title') + 1])
+            w.prs[n] = dict(state='OPEN', branch=args[args.index('--head') + 1], draft='--draft' in args, body=text, rows=[], title=args[args.index('--title') + 1])
             w.t.assertLessEqual(w.counted(), common.MAX_PRS)
             return 'https://x/pull/%d' % n
         if what == 'pr edit':
@@ -66,7 +72,7 @@ class World:
         return 'https://x/c'
 
     def build(w, ag, parent, rows):
-        return 'tip', list(rows)
+        return TIP, list(rows)
 
     def claim_rows(w, ag):
         own = w.named()

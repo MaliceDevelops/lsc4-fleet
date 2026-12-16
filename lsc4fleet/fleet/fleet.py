@@ -270,7 +270,7 @@ def tick(ag):
         ready = b and not b['queue'] and (not b['running'] or 2 * sum(max(0, common.slots(ag, k) - ag.busy[k]) for k in ag.keys)
                                            >= sum(common.slots(ag, k) for k in ag.keys))
     helper.sweep(ag)
-    if b and rolling_claims.one_batch(ag):
+    if b and (rolling_claims.one_batch(ag) or b.get('publish_intent', {}).get('split')):   # (split: the setting changed)
         rolling_claims.advance(ag, b)
     elif ready:
         pull_requests.finalize(ag, b)
