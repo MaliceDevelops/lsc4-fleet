@@ -69,6 +69,8 @@ class Limits(unittest.TestCase):
         with patch.object(cli_limits.time, 'time', return_value=1800000000):
             for err in ['429 [reset 1800000010]', '{"error":"rate_limit","resetsAt":1800000010000}']:
                 self.assertEqual(cli_limits.pause_for(err)['until'], 1800000070)
+            opencode = '{"error":{"type":"provider.free-limit","message":"Free usage limit reached.","retryAfterMs":4005000}}'
+            self.assertEqual(cli_limits.pause_for(opencode)['until'], 1800004065)
             for err in ['usage limit reached', 'not logged in', 'RESOURCE_EXHAUSTED', 'token expired', 'authentication_error', 'account disabled']:
                 self.assertEqual(cli_limits.pause_for(err)['until'], 0)
             self.assertIsNone(cli_limits.pause_for('ordinary network timeout'))

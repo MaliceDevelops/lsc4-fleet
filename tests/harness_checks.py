@@ -605,11 +605,13 @@ def selftest_lockdown():
     assert deny['read']['*'] == 'deny' and len(deny['read']) == 2 and '--archived' not in oc, deny
     home = oc_env['XDG_CONFIG_HOME']   # OpenCode's config folder: a fresh empty one, gone afterwards
     assert home != os.environ.get('XDG_CONFIG_HOME') and oc_env['OPENCODE_CONFIG_DIR'] == home + '/opencode' and not os.path.exists(home)
-    # the review's plugin case: OpenCode's home, data, cache, state and temp folders are in that throwaway one too (it reads
-    # ~/.opencode as config, and runs the plugins there), and --pure loads no plugin at all
+    # the review's plugin case: OpenCode's home, cache, state and temp folders are in that throwaway one too (it reads
+    # ~/.opencode as config, and runs the plugins there), and --pure loads no plugin at all. Its data folder is the user's
+    # own, for the sign-in
     hn = os.path.normcase(os.path.abspath(home))
     assert '--pure' in oc and all(os.path.normcase(os.path.abspath(oc_env[k])).startswith(hn + os.sep) for k in (
-        'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'TMP', 'TEMP')), oc_env
+        'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'TMP', 'TEMP')), oc_env
+    assert oc_env['XDG_DATA_HOME'] == cli_agents.opencode_data(), oc_env
     assert '--safe-mode' in cl and cl[cl.index('--setting-sources') + 1] == '' and cl[cl.index('--tools') + 1] == ''
     assert cfg[0] == list(cli_agents.CODEX_CFG) and '--strict-config' in cx and '--ignore-user-config' in cx
     assert 'project_doc_max_bytes=0' in cfg[0] and 'skills.include_instructions=false' in cfg[0]

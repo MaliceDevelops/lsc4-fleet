@@ -43,6 +43,10 @@ def codex_home():
     return os.path.abspath(os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex'))
 
 
+def opencode_data():
+    return os.path.abspath(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'))
+
+
 def own_home(home):
     """The environment that gives a CLI a home, data and temp folders of its own in `home`, so none of the user's settings,
     rules, plugins, MCP servers or conversations load, and what it writes goes with the folder."""
@@ -103,11 +107,13 @@ def cli_cmd(b, work, home, caps=None, exe=None):
         # OpenCode serves its free models only to its stock agent, which has tools: denied, and its config is an empty folder
         # (each model goes as --model=VALUE: one that starts with '-' is a value, never a switch such as --share). Its home,
         # data, cache, state and temp folders are throwaway ones too: it reads ~/.opencode as config, opencode.json merged
-        # in and plugin/*.js run as code, and other accounts may write there.
+        # in and plugin/*.js run as code, and other accounts may write there. Only its data folder is the user's own: the
+        # sign-in (an OpenCode Go subscription) is stored there, with the history, where these runs show up too.
         exe, model = exe or pinning.exe('opencode'), '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')
         env = dict(os.environ, OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_CLAUDE_CODE='1',
                    OPENCODE_DISABLE_AUTOUPDATE='1',   # (it runs from its copy: pinning.copy_in, which an update would change)
-                   XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode', **own_home(home))
+                   XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode')
+        env.update(own_home(home), XDG_DATA_HOME=opencode_data())
         prompt = 'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n'
         if caps and '--standalone' in caps:
             # OpenCode 2 dropped --pure, and run otherwise hands off to a shared background service with its own env and
@@ -198,7 +204,8 @@ def quota(b):
 
 def read_quota(b):
     if b['connect'] == 'agy-cli':
-        with cli_home('agy-cli') as home, tempfile.TemporaryDirectory(prefix='lsc4-usage-') as work:
+        with cli_home('agy-cli') as home, \
+                tempfile.TemporaryDirectory(prefix='lsc4-usage-', ignore_cleanup_errors=True) as work:   # Windows: agy can linger
             r = subprocess.run([pinning.exe('agy'), 'usage'], stdin=subprocess.DEVNULL, cwd=work,
                                capture_output=True, text=True, encoding='utf-8', errors='replace',
                                timeout=120, creationflags=config.NOWIN, env=agy_env(home))
@@ -319,7 +326,7 @@ def opencode_account():
     """Read OpenCode Go usage through the installed CLI's own API, keeping the user's sign-in store but isolating
     config from plugins and project settings."""
     with tempfile.TemporaryDirectory(prefix='lsc4-oc-cfg-', ignore_cleanup_errors=True) as home, \
-            tempfile.TemporaryDirectory(prefix='lsc4-usage-') as work:
+            tempfile.TemporaryDirectory(prefix='lsc4-usage-', ignore_cleanup_errors=True) as work:
         env = dict(os.environ, OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_AUTOUPDATE='1',
                    XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode')
         env.pop('OPENCODE_PERMISSION', None)

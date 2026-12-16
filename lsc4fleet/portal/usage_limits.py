@@ -190,7 +190,7 @@ def usage():
             try:
                 q = cli_agents.quota({'connect': 'opencode-cli', 'api_model': ''})
                 if q is None:
-                    raise RuntimeError("OpenCode isn't signed in")
+                    raise RuntimeError('OpenCode returned no Go usage data')
                 wins = _quota_windows(q, cut, now, months=True)
                 u['OpenCode'] = {'plan': q.get('plan') or 'OpenCode', 'src': q.get('src') or 'OpenCode CLI',
                                  'windows': [{'pct': 100 - w['left'] if w['left'] is not None else None,

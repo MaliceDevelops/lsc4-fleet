@@ -94,6 +94,8 @@ def pause_for(error):
             resets.append(when + 60)
     for seconds in re.findall(r'(?i)retry[-_ ]after["\s:=]+(\d{1,8})\b', text):
         resets.append(now + int(seconds) + 60)
+    for millis in re.findall(r'(?i)retry[-_]?after[-_]?ms["\s:=]+(\d{1,11})\b', text):   # OpenCode
+        resets.append(now + int(millis) / 1000 + 60)
     return dict(reason='usage limit', until=max(resets, default=0))
 
 
