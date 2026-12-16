@@ -652,7 +652,10 @@ def selftest_lock():
         for f in ('OpenAI', 'Antigravity'):   # (a temp folder may let other accounts in: CodexSandboxUsers)
             subprocess.run([cfg.WINDIR + '\\System32\\icacls.exe', pd + '\\' + f, '/inheritance:r', '/grant', '*%s:(OI)(CI)F' % me, '/Q'], capture_output=True, creationflags=cfg.NOWIN)
         r = run(pd + '\\dry.cmd')
-        assert r.returncode == 0 and r.stdout.count('left as it is') == 2, r.stdout + r.stderr
+        fine = lambda sid: sid in (me, 'S-1-5-32-544', 'S-1-5-18')   # whom dry.cmd's check lets change them
+        held = lambda: {p: acls.who_may(p, acls.CHANGE, fine) for p in [pd + '\\OpenAI'] + [
+            os.path.join(w, e) for w, ds, fs in os.walk(pd + '\\OpenAI') for e in ds + fs]}   # (who else may: why not left)
+        assert r.returncode == 0 and r.stdout.count('left as it is') == 2, (r.stdout + r.stderr, me, held())
         assert open(pd + '/OpenAI/Codex/requirements.toml').read() == 'y\n' and len([n for n in os.listdir(pd) if n.startswith('opencode.old-')]) == 1 == len([
             n for n in os.listdir(pd) if n.startswith('OpenAI.old-')]), os.listdir(pd)
     finally:
