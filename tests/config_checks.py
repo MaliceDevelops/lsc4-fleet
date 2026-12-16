@@ -654,12 +654,15 @@ def selftest_lock():
         for f in ('OpenAI', 'Antigravity'):   # (a temp folder may let other accounts in: CodexSandboxUsers)
             x = icacls(pd + '\\' + f, '/inheritance:r', '/grant', '*%s:(OI)(CI)F' % me, '/Q')
             assert x.returncode == 0, (f, x.returncode, x.stdout, x.stderr)
+            # GitHub's runner gives the folders made here OWNER RIGHTS as their own entry, not an inherited one
+            x = icacls(pd + '\\' + f, '/remove:g', '*S-1-3-4', '/T', '/Q')
+            assert x.returncode == 0, (f, x.returncode, x.stdout, x.stderr)
+        seen = icacls(pd + '\\OpenAI', '/T').stdout   # (what the check will see, for the message below)
         r = run(pd + '\\dry.cmd')
         fine = lambda sid: sid in (me, 'S-1-5-32-544', 'S-1-5-18')   # whom dry.cmd's check lets change them
         held = lambda: {p: acls.who_may(p, acls.CHANGE, fine) for p in [pd + '\\OpenAI'] + [
             os.path.join(w, e) for w, ds, fs in os.walk(pd + '\\OpenAI') for e in ds + fs]}   # (who else may: why not left)
-        assert r.returncode == 0 and r.stdout.count('left as it is') == 2, (r.stdout + r.stderr, me, held(),
-                                                                            icacls(pd + '\\OpenAI', '/T').stdout)
+        assert r.returncode == 0 and r.stdout.count('left as it is') == 2, (r.stdout + r.stderr, me, held(), seen)
         assert open(pd + '/OpenAI/Codex/requirements.toml').read() == 'y\n' and len([n for n in os.listdir(pd) if n.startswith('opencode.old-')]) == 1 == len([
             n for n in os.listdir(pd) if n.startswith('OpenAI.old-')]), os.listdir(pd)
     finally:
