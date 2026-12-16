@@ -294,6 +294,27 @@ class Rolling(unittest.TestCase):
         w.rows_of = rows_of
         return w
 
+    def test_drain_hands_back_queued_rows_when_paused(t):
+        """A usage-limit pause returns running rows to the queue; draining hands them back instead of waiting."""
+        w = t.rows(t.world(keys=1, jobs=2))
+        t.run_minutes(w, 1)
+        b = w.ag.cur()
+        t.assertTrue(b and b['running'])
+        for a, k in list(b['running'].items()):   # what cli_limits.Paused does in fleet.worker
+            del b['running'][a]
+            w.ag.busy[k] -= 1
+            b['queue'].append(a)
+        with open(common.STOP, 'w'):
+            pass
+        with unittest.mock.patch.object(fleet.cli_limits, 'paused', return_value='opencode-cli paused'):
+            t.run_minutes(w, 1)
+        addrs = {r[1] for r in b['rows']}
+        t.assertEqual(b['queue'], [])
+        t.assertEqual(set(b['released']), addrs)
+        t.assertTrue(b['final'] and b['settled'])
+        t.assertIsNone(w.ag.cur())
+        t.assertTrue(any('model CLI' in c and 'paused' in c for c in w.comments))
+
     def test_pause_stops_claims_but_drain_releases_workers(t):
         w = t.world()
         with open(t.d + '/regular.pause', 'w'):

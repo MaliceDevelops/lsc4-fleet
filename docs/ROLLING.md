@@ -19,8 +19,9 @@ Finished rows also leave after 10 of them, or 15 minutes, when there is nothing 
   `nextbatch.py` claims nothing at the limit. It is split once a PR merges.
 - **Closed or merged by hand:** the rows still running move to the next draft, opened by the next match. Until then
   nothing is claimed.
-- **Finish** (`state/fleet.stop`) and `stop_at` work as before: nothing new is claimed, and the last PR goes out for review
-  when its rows are done.
+- **Finish** (`state/fleet.stop`) and `stop_at` work as before: nothing new is claimed, and the last PR goes out for
+  review when its rows are done. If every model CLI for an agent is paused (for example after a usage limit),
+  draining hands its untouched queued rows back immediately so the fleet can stop instead of waiting for the pause.
 - `batch` isn't used while it is on.
 
 Ask the repo manager before you turn it on: the hand-out issue gets a claim comment for every 20 rows or so, and a draft
