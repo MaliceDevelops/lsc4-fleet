@@ -104,8 +104,9 @@ function sizeRowHtml(size: SizeRow, all = false): string {
     '</span></div>';
 }
 
-/** Every size's numbers as a table, every column (the old Overview page's By size): name, then each row's cell. */
-const TABLE: [name: string, cell: (size: SizeRow) => string][] = [
+/** Every size's numbers as a table, every column (the old Overview page's By size): name, each row's cell, and
+ *  whether it is Overnight mode's (class ovn: the page can hide those while that mode has never run). */
+const TABLE: [name: string, cell: (size: SizeRow) => string, ovn?: true][] = [
   ['Matched', size => percentOf(size.matched, size.total)],
   ['Done', size => formatCount(size.matched)],
   ['SDK or linker', size => formatCount(size.sdk)],
@@ -118,17 +119,18 @@ const TABLE: [name: string, cell: (size: SizeRow) => string][] = [
   ['Other', size => size.held ? formatCount((size.held.pr ?? 0) + (size.held.not_out ?? 0)) : '…'],
   ['Total', size => formatCount(size.total)],
   ['Code matched', size => `${bytesText(size.matched_bytes)} of ${bytesText(size.bytes)}`],
-  ['Muse tried', size => size.muse ? formatCount(size.muse.tried) : '–'],
-  ['Muse matched', size => size.muse ? percentOf(size.muse.exact, size.muse.tried) : '–'],
-  ['Typical compiles', size => size.muse?.compiles ? formatCount(size.muse.compiles) : '–'],   // (none for every size)
-  ['Typical time a row', size => size.muse?.minutes != null ? `${size.muse.minutes} min` : '–'],
+  ['Muse tried', size => size.muse ? formatCount(size.muse.tried) : '–', true],
+  ['Muse matched', size => size.muse ? percentOf(size.muse.exact, size.muse.tried) : '–', true],
+  ['Typical compiles', size => size.muse?.compiles ? formatCount(size.muse.compiles) : '–', true],   // (All sizes: 0)
+  ['Typical time a row', size => size.muse?.minutes != null ? `${size.muse.minutes} min` : '–', true],
 ];
 
 function sizeTableHtml(sizes: SizeRow[]): string {
-  return '<table><thead><tr><th>Size</th>' + TABLE.map(([name]) => `<th>${escapeHtml(name)}</th>`).join('') +
-    '</tr></thead>' +
-    '<tbody>' + sizes.map(size => `<tr><th>${escapeHtml(size.label)}</th>` +
-      TABLE.map(([, cell]) => `<td>${cell(size)}</td>`).join('') + '</tr>').join('') + '</tbody></table>';
+  const at = (ovn?: true) => ovn ? ' class="ovn"' : '';
+  const head = TABLE.map(([name, , ovn]) => `<th${at(ovn)}>${escapeHtml(name)}</th>`).join('');
+  const rows = sizes.map(size => `<tr><th>${escapeHtml(size.label)}</th>` +
+    TABLE.map(([, cell, ovn]) => `<td${at(ovn)}>${cell(size)}</td>`).join('') + '</tr>');
+  return `<table><thead><tr><th>Size</th>${head}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
 
 /** Redraws the card; until the sizes or your matches have been counted once, it says it is counting, or why it
