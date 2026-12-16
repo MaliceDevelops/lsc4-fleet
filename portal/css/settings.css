@@ -151,6 +151,7 @@ details.more>.fields{margin-top:12px}
 .chip.lo{color:var(--orange);background:#3a2f22}
 .keyrow{display:flex;gap:8px;margin-top:10px}
 .keyrow input{flex:1}
+.f.wide{grid-column:1/-1}.f.wide .keyrow{margin-top:0}#find-log{margin-top:4px}
 .lockfp.mono{font-size:22px;font-weight:700;letter-spacing:.14em;word-spacing:.35em;margin:4px 0;user-select:all}
 /* add an agent: a dashed free slot */
 .add-agent{border:1px dashed #46515e;border-radius:14px;padding:16px 20px}

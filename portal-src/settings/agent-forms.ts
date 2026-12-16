@@ -34,7 +34,7 @@ type SwitchField = typeof SWITCH_FIELDS[number];
 export const LAYOUT_FIELDS: readonly string[] = ['connect', 'adaptive', 'helps', 'close', 'rolling', 'pr_rows'];
 
 /** The top-level settings the "You and your files" card edits, by their box's id. */
-const TOP_FIELDS = ['xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs'] as const;
+const TOP_FIELDS = ['files', 'xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs'] as const;
 
 function isTextField(key: string | undefined): key is TextField {
   return TEXT_FIELDS.some(field => field === key);

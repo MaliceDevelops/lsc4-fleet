@@ -79,12 +79,23 @@ function drawAgentLogs(jobs: Record<string, Job>): void {
   }
 }
 
+/** Under the Downloads folder: Find files' lines, as it goes. */
+function drawFindLog(jobs: Record<string, Job>): void {
+  const job = jobs.find;
+  if (!job) return;
+  byId('find-log', HTMLElement).innerHTML = job.log.map(line => {
+    const tone = /^error|^no /.test(line) ? 'bad' : /^XDK:|^game image:/.test(line) ? 'ok' : '';
+    return `<div class="${tone}">${escapeHtml(line)}</div>`;
+  }).join('') + (job.running ? '<div class="doing">working…</div>' : '');
+}
+
 /** Redraws everything that follows the fleet and the jobs, from a settings answer. */
 export function drawFleetStatus(view: SettingsView): void {
   drawFleetCard(view);
   drawAgentCards(view);
   drawSetupCheck(view.jobs);
   drawAgentLogs(view.jobs);
+  drawFindLog(view.jobs);
 }
 
 /** Whether a job (check, setup, test or dry-run) still runs. */

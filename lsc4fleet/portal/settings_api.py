@@ -165,7 +165,7 @@ def fleet_running():
 def save_settings(new):
     """Paths and agents from the page; each agent keeps the key names stored for it (keys change only through /api/key)."""
     s, old = config.load(), {a['name']: a for a in config.load()['agents']}
-    for k in ('cpp_repo', 'rust_repo', 'xdk', 'image'):
+    for k in ('cpp_repo', 'rust_repo', 'xdk', 'image', 'files'):
         if k in new:
             s[k] = str(new[k]).strip().strip('"').replace('\\', '/')
     for k in ('portal_port', 'max_prs'):

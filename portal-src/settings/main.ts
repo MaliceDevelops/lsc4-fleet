@@ -93,7 +93,11 @@ async function pollJobs(): Promise<void> {
       await new Promise(resolve => setTimeout(resolve, JOB_POLL_MS));
       const view = await call<SettingsView>('/api/settings');
       drawLive(view);
-      if (!anyJobRunning(view)) break;
+      if (anyJobRunning(view)) continue;
+      // done: a job that changed the settings (Find files fills in XDK folder and Game image) shows them, unless
+      // this page holds unsaved edits
+      if (!page.dirty && JSON.stringify(view.settings) !== JSON.stringify(page.view?.settings)) draw(view);
+      break;
     }
   } catch {
     // the error shows at the page's top; the 10 s refresh carries on
@@ -102,8 +106,8 @@ async function pollJobs(): Promise<void> {
   }
 }
 
-/** Starts a job: check, setup, or an agent's test or dryrun. */
-async function startJob(kind: 'check' | 'setup' | 'test' | 'dryrun', agent?: string): Promise<void> {
+/** Starts a job: check, setup, find (Find files), or an agent's test or dryrun. */
+async function startJob(kind: 'check' | 'setup' | 'find' | 'test' | 'dryrun', agent?: string): Promise<void> {
   await saveIfDirty();
   drawLive(await call<SettingsView>('/api/job', agent === undefined ? { kind } : { kind, agent }));
   void pollJobs();
@@ -289,6 +293,7 @@ function setUp(): void {
   byId('b-save', HTMLButtonElement).addEventListener('click', () => void save().catch(() => undefined));
   byId('b-check', HTMLButtonElement).addEventListener('click', () => void startJob('check').catch(() => undefined));
   byId('b-setup', HTMLButtonElement).addEventListener('click', () => void startJob('setup').catch(() => undefined));
+  byId('b-find', HTMLButtonElement).addEventListener('click', () => void startJob('find').catch(() => undefined));
   byId('b-up', HTMLButtonElement).addEventListener('click', () => void fleetAction('up'));
   byId('b-stop', HTMLButtonElement).addEventListener('click', () => void fleetAction('stop'));
   // any typing marks the form unsaved, except a new key (which Add key saves by itself)

@@ -45,6 +45,7 @@ LITELLM_PORT = 4100   # the first LiteLLM proxy; one port per proxied worker aft
 
 DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team/large-steal-car-4',
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
+            'files': '',   # the one downloads folder Find files looks in for the XDK and the game image (game_files)
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'agents': [], 'report_to_map': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
@@ -459,10 +460,12 @@ def check(on=None):
     else:
         cl = runner.xdk(s) + '/bin/win32/cl.exe'
         ok = os.path.exists(cl) and '14.00.6251' in open(cl, 'rb').read().decode('utf-16le', 'ignore')
-        add('XDK compiler (cl 14.00.6251)', ok, cl, 'set XDK folder: the one holding bin/win32/cl.exe (C++ repo SETUP.md)')
+        add('XDK compiler (cl 14.00.6251)', ok, cl, 'set Downloads folder and press Find files, or set XDK folder: the one holding bin/win32/cl.exe '
+            '(C++ repo SETUP.md)')
     img = s['image']
     ok = bool(img) and is_image(img)
-    add('Game image (TU8 image.bin)', ok, img, 'set the image.bin you built (Rust repo JOIN.md, "Build the TU8 image")')
+    add('Game image (TU8 image.bin)', ok, img, 'set Downloads folder and press Find files, or set the image.bin you '
+        'built (Rust repo JOIN.md, "Build the TU8 image")')
     now('Test compile')
     if tc := test_compile(s, out[3][1] and out[4][1] and out[5][1]):
         add('Test compile', *tc)
