@@ -149,73 +149,78 @@ def selftest():
             st.shutdown()
         finally:
             board_payload.PORT = kp
-        # the review's folder case: others can change this app's folder, so Start (the page's or the map's) is refused
-        # until it's fixed or this page OKs it once; the check itself only reads the permissions
-        g, ran = vars(settings_api), []
-        ka = acls.acl_open, acls.ACL_OK, g['fleet_cmd'], g['settings_view'], tools_hold.tools_record
-        acls.acl_open, acls.ACL_OK = (lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users'])]), td + '/acl_ok.json'
-        kh, g['HIDDEN'] = settings_api.HIDDEN, td + '/hidden.json'
-        g['fleet_cmd'], g['settings_view'], tools_hold.tools_record = (lambda *a: ran.append(a) or 'started'), (lambda: {}), (lambda trees=None: None)
+        # Folder warnings are advisory. Only program changes hold Windows starts and jobs.
+        g = vars(settings_api)
+        ran, jobs, approvals = [], [], []
+        folders = [('C:/x/lsc4-fleet', ['Authenticated Users'])]
+        programs, policies = [], []
+        saved_acl, saved_pending, saved_ok = acls.acl_open, pinning.pending, pinning.pin_ok
+        saved_tools = tools_hold.tools_record
+        saved_api = {k: g[k] for k in ('HIDDEN', 'STOP', 'fleet_cmd', 'settings_view', 'run_job')}
+        acls.acl_open = lambda: folders
+        pinning.pending = lambda: (programs, policies)
+        pinning.pin_ok = approvals.append
+        tools_hold.tools_record = lambda trees=None: None
+        g.update(HIDDEN=td + '/hidden.json', STOP=td + '/fleet.stop', fleet_cmd=lambda *a: ran.append(a) or 'started',
+                 settings_view=lambda: {}, run_job=lambda name, fn: jobs.append(name))
         try:
             ok = dict(post, **{'X-Portal-Token': server.TOKEN[0]})
-            for act in ('up', 'restart'):
-                assert call('/api/fleet', ok, json.dumps({'action': act}).encode()) == 400 and not ran
-            jobs = []   # the review's ACL case: Check setup, Set up, Test and Dry-run are held the same way
-            g['run_job'], kj = (lambda name, fn: jobs.append(name)), g['run_job']
-            assert [settings_api.check_line(r) for r in (('git', None, ''), ('git', True, ''), ('git', False, '100% gone'))] == ['\u2026 git', 'ok git  ', 'NO git  100% gone']
-            for kind in ('check', 'setup', 'test', 'dryrun'):
-                assert call('/api/job', ok, json.dumps({'kind': kind, 'agent': 'muse'}).encode()) == 400 and not jobs, kind
-            assert call('/api/fleet', ok, b'{"action": "stop"}') == 200 and ran == [('--stop',)]   # stopping is never held
-            assert call('/api/acl-ok', post, b'{}') == 403 and not acls.acl_ok()   # the pass, as every /api/*
-            # the check has its own read, so the rest of the settings page never waits for it (it takes seconds cold)
             assert call('/api/acl', {}) == 403
-            said = answer('/api/acl', {'X-Portal-Token': server.TOKEN[0]})
-            assert said['open'] == [['C:/x/lsc4-fleet', ['Authenticated Users']]]
-            pins, kp = [], pinning.pin_ok
-            pinning.pin_ok = lambda seen: (_ for _ in ()).throw(ValueError('uv changed since this page showed it: look at it again'))
-            try:   # a program changed after the page showed it: nothing OK'd
-                assert call('/api/acl-ok', ok, json.dumps({'seen': [['C:/x/lsc4-fleet', ['Authenticated Users']]]}).encode()) == 400 and not acls.acl_ok()
-            finally:
-                pinning.pin_ok = kp
-            pinning.pin_ok = lambda seen: pins.append(seen)
-            try:   # the OK also takes each program and compiler file as it is now (their hashes are checked before each run)
-                assert call('/api/acl-ok', ok, b'{}') == 400 and not acls.acl_ok() and not pins   # the review's case: an OK is
-                shown = [['C:/x/lsc4-fleet', ['Authenticated Users']], ['C:/x/lsc4-fleet/state', ['INTERACTIVE']]]   # for what the page
-                assert call('/api/acl-ok', ok, json.dumps({'seen': shown}).encode()) == 400 and not acls.acl_ok() and not pins   # showed
-                said = answer('/api/acl-ok', ok, json.dumps({'seen': shown[:1]}).encode())   # the box's own data
-                assert said['ok'] and acls.acl_ok() and pins == [shown[:1]]
-                assert json.load(open(acls.ACL_OK))['open'] == shown[:1]   # (the OK takes the programs the page listed: pinning.pin_ok)
-                v = settings_api.acl_view(config.load())   # billy's ask: OK'd, the box folds to one line, kept on this PC (state/), not the browser
-                assert v['hidden'] == ['acl'] and json.load(open(settings_api.HIDDEN)) == {'acl': v['keys']['acl']}
-                assert call('/api/hide', ok, json.dumps({'box': 'acl', 'key': v['keys']['acl']}).encode()) == 200 and settings_api.acl_view(config.load())['hidden'] == []
-                assert call('/api/hide', ok, json.dumps({'box': 'acl', 'key': 'f' * 16, 'hide': True}).encode()) == 400   # not as it is now
-                assert call('/api/hide', ok, json.dumps({'box': 'codex', 'key': v['keys']['acl'], 'hide': True}).encode()) == 400
-                assert call('/api/hide', post, json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()) == 403   # (the pass)
-                hide = json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()
-                said = answer('/api/hide', ok, hide)
-                assert said['hidden'] == ['acl']
-                assert settings_api.acl_view(config.load())['hidden'] == ['acl']
-                os.rename(acls.ACL_OK, acls.ACL_OK + '.x')   # not OK'd any more, the same list: in full again
-                assert settings_api.acl_view(config.load())['hidden'] == []
-                os.rename(acls.ACL_OK + '.x', acls.ACL_OK)
-                acls.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state/map_wait.json', ['Authenticated Users'])]
-                assert acls.acl_ok() and settings_api.acl_view(config.load())['hidden'] == ['acl']   # alice's case: a file the app made in
-                acls.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users'])]   # the folder OK'd: still OK'd, folded
-            finally:
-                pinning.pin_ok = kp
-            assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and ran[-1] == ('--up',)
-            assert call('/api/job', ok, b'{"kind": "check"}') == 200 and jobs == ['check']
-            acls.acl_open = lambda paths=None: [('C:/x/lsc4-fleet', ['Authenticated Users']), ('C:/x/lsc4-fleet/state', ['INTERACTIVE'])]
-            assert call('/api/job', ok, b'{"kind": "check"}') == 400 and jobs == ['check']   # newly open since the OK: held again
-            v = settings_api.acl_view(config.load())   # and the box shows again, in full; it can't be hidden until it's OK'd again
-            assert v['hidden'] == [] and not v['ok'] and call('/api/hide', ok, json.dumps({'box': 'acl', 'key': v['keys']['acl'], 'hide': True}).encode()) == 400
-            os.remove(acls.ACL_OK); acls.acl_open = lambda paths=None: []   # fixed: no OK needed
-            assert call('/api/fleet', ok, b'{"action": "up"}') == 200 and len(ran) == 3
-            assert call('/api/job', ok, b'{"kind": "check"}') == 200 and jobs == ['check', 'check']
-            g['run_job'] = kj
+            view = answer('/api/acl', ok)
+            assert view['open'] == [['C:/x/lsc4-fleet', ['Authenticated Users']]]
+            assert not view['programs'] and not view['policy_changes']
+            hide = json.dumps({'box': 'acl', 'key': view['keys']['acl'], 'hide': True}).encode()
+            assert answer('/api/hide', ok, hide)['hidden'] == ['acl'] and not approvals
+            folders.append(('C:/x/lsc4-fleet/state', ['INTERACTIVE']))
+            assert answer('/api/acl', ok)['hidden'] == []
+            assert call('/api/hide', ok, hide) == 400
+            assert call('/api/acl-fix', ok, b'{}') == 404 and call('/api/acl-ok', ok, b'{}') == 404
+            rows = [('git', None, ''), ('git', True, ''), ('git', False, '100% gone')]
+            assert [settings_api.check_line(r) for r in rows] == ['\u2026 git', 'ok git  ', 'NO git  100% gone']
+            actions = [('up', '--up'), ('restart', '--restart')]
+            kinds = ('check', 'setup', 'test', 'dryrun')
+            for act, _ in actions:
+                assert call('/api/fleet', ok, json.dumps({'action': act}).encode()) == 200
+            for kind in kinds:
+                assert call('/api/job', ok, json.dumps({'kind': kind}).encode()) == 200
+            assert ran == [(arg,) for _, arg in actions] and jobs == list(kinds)
+            for route in ('/api/programs-ok', '/api/cli-settings-ok'):
+                assert call(route, post, b'{}') == 403
+                assert call(route, ok, b'{"seen": []}') == 400
+            programs.append(('C:/x/git.exe', ['(changed: sha256 abc)']))
+            policies.append(('C:/ProgramData/OpenAI/Codex', ['(machine-wide settings changed)']))
+            view = answer('/api/acl', ok)
+            program_ok = json.dumps({'seen': view['programs']}).encode()
+            policy_ok = json.dumps({'seen': view['policy_changes']}).encode()
+            assert call('/api/programs-ok', ok, policy_ok) == 400
+            assert call('/api/cli-settings-ok', ok, program_ok) == 400
+            programs[0] = ('C:/x/git.exe', ['(changed: sha256 def)'])
+            assert call('/api/programs-ok', ok, program_ok) == 400 and not approvals
+            if os.name == 'nt':
+                for act, _ in actions:
+                    assert call('/api/fleet', ok, json.dumps({'action': act}).encode()) == 400
+                for kind in kinds:
+                    assert call('/api/job', ok, json.dumps({'kind': kind}).encode()) == 400
+                assert len(ran) == len(actions) and jobs == list(kinds)
+            assert call('/api/fleet', ok, b'{"action": "stop"}') == 200 and ran[-1] == ('--stop',)
+            view = answer('/api/acl', ok)
+            program_ok = json.dumps({'seen': view['programs']}).encode()
+
+            def cannot_write(seen):
+                raise PermissionError('pins.json.lock')
+
+            pinning.pin_ok = cannot_write
+            assert call('/api/programs-ok', ok, program_ok) == 500
+            pinning.pin_ok = approvals.append
+            assert call('/api/programs-ok', ok, program_ok) == 200
+            assert call('/api/cli-settings-ok', ok, policy_ok) == 200
+            assert approvals == [view['programs'], view['policy_changes']]
+            programs.clear()
+            assert call('/api/job', ok, b'{"kind": "check"}') == 200
         finally:
-            acls.acl_open, acls.ACL_OK, g['fleet_cmd'], g['settings_view'], tools_hold.tools_record = ka
-            g['HIDDEN'] = kh
+            acls.acl_open, pinning.pending, pinning.pin_ok = saved_acl, saved_pending, saved_ok
+            tools_hold.tools_record = saved_tools
+            g.update(saved_api)
         srv.shutdown()
     finally:
         config.token_file, server.TOKEN[0] = kt, ''

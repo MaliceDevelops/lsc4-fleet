@@ -41,10 +41,8 @@ the fleet once you say OK. Your part:
    The settings page says so if they can (this folder, `state/`, `settings.json`, `keys.json`, the clones' tools,
    Python itself and the `uv` installed beside it, LiteLLM, your XDK's compiler and headers, the game image, and each
    program it starts from PATH: `git`, `gh`, `claude`, `codex`, `opencode`, with every PATH folder Windows searches
-   before it), listing each with who
-   can change it, and Start, Test, Dry-run and Check setup wait until you fix it or OK it once there. The OK is for the
-   list the page showed (if it changed since, the OK is refused and the page shows it again): a new folder or account
-   that can write there asks again. Each folder above those counts too
+   before it), listing each path and the accounts that may change it in an advisory. You can hide the advisory, and
+   it reappears when the list changes. Each folder above those counts too
    (whoever may rename one can put a folder of their own in its place), and so does an owner that isn't you, SYSTEM,
    Administrators or TrustedInstaller.
    `git`, `gh`, `powershell` and `taskkill` run by the full path found the first time (never from the working folder).
@@ -53,7 +51,8 @@ the fleet once you say OK. Your part:
    (`cl.exe`, `c1xx.dll`, `c2.dll` and the DLLs they load) and its `include\xbox` headers are copied there too, and every
    compile runs that copy. All of it is checked against its hash before every run and every compile, each copy whole
    (a file added to one counts): one that changed stops with a message, and the settings page lists it until you OK
-   it. The page also lists each of these programs, and the XDK, whose installed files aren't what you OK'd (with
+   it under **Review program changes**. On Windows, Start, Check setup, Set up, Test and Dry-run wait for program
+   approval. The page also lists each of these programs, and the XDK, whose installed files aren't what you OK'd (with
    their new sha256), and each that's installed but not OK'd yet. The OK takes only what the page listed, as it showed
    it: one that changed again since is refused and shown again, and a program that wasn't there at your OK isn't looked
    for until an OK lists it. So an update of Git, Claude Code or the XDK is used only after you OK it. `claude`,
@@ -75,8 +74,8 @@ the fleet once you say OK. Your part:
    its owner, then gives Administrators and SYSTEM full control and Users read only. Machine-wide Codex or OpenCode
    settings and MCP servers that were there stop applying until moved back. Undo: delete the new folder and rename the
    `.old-<number>` one back. The settings page shows that box only while an enabled agent uses Codex or OpenCode. If a file is there anyway (one put there before the folder became an admin's,
-   say), that program isn't run until you OK the files on the settings page, which shows each one's sha256, and again
-   whenever one changes; if you didn't write them, don't.
+   say), that program waits for approval under **Review machine-wide CLI settings**. The prompt shows each file's
+   sha256 and reappears when a file changes. Approve the files only if you or your administrator wrote them.
    The fleet runs with a PATH of only those programs' folders
    and Windows' own (`start.cmd` sets it before it runs anything by name), so a program of the same name in a folder
    earlier on your PATH isn't run; your own PATH is only where the OK looks for them. If `state\pins.json`, where all

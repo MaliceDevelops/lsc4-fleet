@@ -1,8 +1,8 @@
 """config.py: settings saved before a preset was removed still run. Tests: python -I tests/test_config.py"""
-import os, shutil, subprocess, sys, tempfile, unittest
+import os, sys, unittest
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet.core import acls, config
+from lsc4fleet.core import config
 
 
 class RemovedPreset(unittest.TestCase):
@@ -36,42 +36,6 @@ class SetUpRepos(unittest.TestCase):
             self.assertEqual(bool(said), moved)
             if fail:
                 self.assertIn('Not possible to fast-forward', said[-1])
-
-
-
-class FixItForMe(unittest.TestCase):
-    def test_plan_names_owner_and_accounts_by_sid_and_skips_what_needs_an_ok(self):
-        """Fix it for me's plan: the owner and the accounts by SID, and nothing for a changed program or a folder that
-        isn't there (those want your OK, not a fix)."""
-        with mock.patch.object(acls, 'my_sid', return_value='S-1-5-21-9-9-9-1001'):
-            plan = acls.acl_plan([['C:/a', ['Authenticated Users', 'PC\\Sandbox', 'S-1-5-21-1-2-3-500 (owner)']],
-                                  ['C:/b', ['(changed)']], ['C:/c', ["Users (may make it: it isn't there)"]]])
-        self.assertEqual(plan, [('C:/a', 'S-1-5-21-9-9-9-1001', ['S-1-5-11', 'PC\\Sandbox'],
-                                 'make you the owner instead of S-1-5-21-1-2-3-500 and take write access away from '
-                                 'Authenticated Users, PC\\Sandbox')])
-
-    def test_a_list_that_changed_since_the_page_showed_it_is_refused(self):
-        with mock.patch.object(acls, 'acl_open', return_value=[('C:/a', ['Users'])]):
-            with self.assertRaises(ValueError):
-                acls.acl_fix([['C:/b', ['Users']]])
-            self.assertEqual(acls.acl_fix([['C:/a', ['Users']]]), ['C:\\a: take write access away from Users'])
-
-    @unittest.skipUnless(os.name == 'nt', 'Windows permissions')
-    def test_the_fix_takes_write_access_away_on_a_real_folder(self):
-        d = tempfile.mkdtemp().replace('\\', '/')
-        try:
-            subprocess.run([config.WINDIR + '\\System32\\icacls.exe', d, '/grant', '*S-1-5-32-545:(OI)(CI)M', '/Q'],
-                           capture_output=True, check=True)
-            mine = lambda: [x for x in acls.acl_open([d]) if x[0].rstrip('/') == d]
-            self.assertIn('Users', mine()[0][1])   # (a runner may list more accounts: the fix takes each away)
-            for p, owner, who, _ in acls.acl_plan(mine()):
-                r = subprocess.run([config.WINDIR + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-NoProfile',
-                                    '-NonInteractive', '-Command', acls.FIX_PS], capture_output=True, text=True,
-                                   env=dict(os.environ, LSC4_PATH=p, LSC4_OWNER=owner, LSC4_WHO='|'.join(who)))
-                self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertNotIn('Users', sum((who for _, who in mine()), []))
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == '__main__':

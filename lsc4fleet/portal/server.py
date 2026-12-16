@@ -12,7 +12,7 @@ config.token_file(): only this user can read it), takes POSTs only from its own 
 and never returns a key.
 """
 import argparse, hmac, http.server, json, os, re, subprocess, threading, time
-from lsc4fleet.core import acls, config, game_files, pinning
+from lsc4fleet.core import config, game_files, pinning
 from lsc4fleet.portal import batch_views, page_state, portal_build, pr_alerts
 from lsc4fleet.map import board_payload, map_pairing, report
 from lsc4fleet.portal import sessions, settings_api
@@ -154,7 +154,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                       'dryrun': lambda say: settings_api.dry_run(agent, say)}.get(kind)
                 if not fn:
                     raise ValueError('unknown job %r' % kind)
-                settings_api.acl_held('not run')
+                settings_api.programs_held('not run')
                 settings_api.run_job('%s:%s' % (kind, agent) if agent else kind, fn)
                 return self.send_json(settings_api.settings_view())
             if path == '/api/quit':   # never held, as stopping isn't
@@ -170,7 +170,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                                                output='state/fleet.stop is there: each fleet finishes the batches in hand, '
                                                       'claims no more and stops. Start fleet takes it away.'))
                 if act in ('up', 'restart'):   # the map can press Start too
-                    settings_api.acl_held('not started')
+                    settings_api.programs_held('not started')
                 if act == 'up' and os.path.exists(settings_api.STOP):   # Start means claim again
                     os.remove(settings_api.STOP)
                     out = 'took away state/fleet.stop\n'
@@ -181,23 +181,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if path == '/api/map-wait':   # this page's OK (or No) for what the map asked for; the map can't send this
                 settings_api.map_wait(str(body.get('agent')), body.get('ok') is True, body.get('seen'))
                 return self.send_json(settings_api.settings_view())
-            if path == '/api/acl-ok':   # this page's OK, once, to start from a folder others can change; the map can't send this
-                seen = body.get('seen')   # the list as the page showed it: one that changed since is refused, not OK'd
-                if json.loads(json.dumps(acls.acl_open())) != seen:
+            if path in ('/api/programs-ok', '/api/cli-settings-ok'):
+                seen = body.get('seen')
+                programs, settings = pinning.pending()
+                pending = programs if path == '/api/programs-ok' else settings
+                if not pending or json.loads(json.dumps(pending)) != seen:
                     raise ValueError('the list changed since this page showed it: look at it again')
-                pinning.pin_ok(seen)   # (each program it listed as the page showed it, hashes and all: pinning.pin_ok)
-                config.write(acls.ACL_OK, {'at': int(time.time()), 'open': seen})
-                settings_api.hide('acl', settings_api.box_key(seen), True)   # (OK'd: the box folds to one line, until the list changes)
+                try:
+                    pinning.pin_ok(seen)
+                except OSError as e:
+                    return self.send_json({'error': 'Could not save the approval. %s' % e}, 500)
                 return self.send_json(settings_api.acl_view(config.load()))
-            if path == '/api/acl-fix':   # Fix it for me, on the list as the page showed it: its plan, or the fix
-                fix = acls.acl_fix(body.get('seen'), body.get('apply') is True)
-                return self.send_json(dict(settings_api.acl_view(config.load()), fix=fix))
             if path == '/api/hide':   # hide a warning box (or show it again), as the page showed it; blocks nothing less
                 v, box = settings_api.acl_view(config.load()), str(body.get('box'))
                 if v['keys'].get(box) != body.get('key'):
                     raise ValueError('that warning changed since this page showed it: look at it again')
-                if box == 'acl' and body.get('hide') and not v['ok']:
-                    raise ValueError("OK it first (OK, start anyway): until then the fleet won't start")
                 settings_api.hide(box, body['key'], body.get('hide') is True)
                 return self.send_json(settings_api.acl_view(config.load()))
             if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this

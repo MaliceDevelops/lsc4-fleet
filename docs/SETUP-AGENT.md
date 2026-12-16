@@ -119,20 +119,21 @@ You can't download these. Both come from things they own, and neither may be sha
 ## Step 3: start the portal and fill in the paths
 
 0. If the app's folder isn't under their own profile (`C:\Users\<them>\...`), tell them other accounts on the PC may be
-   able to change it, and offer to move it there first (with their OK). The settings page says so too, and Start waits
-   until it's fixed or they OK it there once. It also lists their XDK, game image and the programs the fleet starts from
+   able to change it, and offer to move it there first (with their OK). The settings page shows this as an advisory.
+   It also lists their XDK, game image and the programs the fleet starts from
    PATH (git, gh, claude, codex, opencode) when other accounts can change those, each folder above them that other
-   accounts may rename, and any of git, gh, powershell, taskkill, the fleet's copies of claude, codex and opencode,
+   accounts may rename. **Review program changes** lists any of git, gh, powershell, taskkill, the fleet's copies of
+   claude, codex and opencode,
    or the copy of the XDK compiler and headers, that changed since they OK'd it (until then the fleet won't run that
    one), and each of those whose installed files aren't what they OK'd, or that's installed but not OK'd yet. Their OK
    takes only what the page listed, as it showed it (one that changed again since is shown again first), so after they
-   update or install Git, Claude Code, Codex, OpenCode or the XDK, tell them to press OK at the top of the settings
-   page. Claude Code, Codex and OpenCode must be signed by their publishers: one the page says isn't signed so, its OK
-   won't take; tell them to reinstall it from its publisher. If the page says Codex or OpenCode won't run until an
+   update or install Git, Claude Code, Codex, OpenCode or the XDK, tell them to use **Approve program changes** on the
+   settings page. Claude Code, Codex and OpenCode must be signed by their publishers. If verification fails, tell
+   them to reinstall the program from its publisher. If the page says Codex or OpenCode won't run until an
    admin does a step, tell them about `lock-ai-settings.cmd` in `scripts/`: they read it, then right-click it > Run as
    administrator; never run it yourself, it's theirs to decide. If it says files in Codex's or OpenCode's
-   settings folder aren't OK'd, ask them whether they or their admin wrote them; only then may they OK them on the page. Never change any
-   permissions yourself: that's theirs to decide.
+   settings folder aren't OK'd, ask whether they or their administrator wrote them. If they did, they can use
+   **Approve CLI settings** on the settings page. Never change permissions yourself: that's theirs to decide.
 1. Run `start.cmd` in the app's folder. It makes `.venv`, installs `requirements.txt` (uv among it, which LiteLLM's
    install uses), starts the portal with no window,
    and opens http://127.0.0.1:8787/settings.html in their browser.

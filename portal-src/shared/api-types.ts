@@ -370,16 +370,15 @@ export interface ToolsChange {
 
 /**
  * The warning boxes about what other accounts on this PC could change (settings_api.acl_view): /api/acl, read on its
- * own because it takes seconds the first time, and the answer of /api/acl-ok and /api/hide.
+ * own because it takes seconds the first time, and returned by the approval and Hide endpoints.
  */
 export interface AclView {
   open: [path: string, who: string[]][];   // what others may change, and who
-  ok: boolean;                              // you OK'd running anyway
-  home: string;                             // your profile folder, where the fix moves the app
+  programs: [path: string, reasons: string[]][];       // pending program and compiler approvals
+  policy_changes: [path: string, reasons: string[]][]; // pending machine-wide CLI settings approvals
   policy: Record<string, string>;           // a CLI's machine-wide settings that block it: why, then the fix
   keys: Record<string, string>;             // each box's key: what Hide hides is the box as it says now
   hidden: string[];                         // the boxes you hid
-  fix?: string[];                           // Fix it for me (/api/acl-fix): its plan in words, or what it did
 }
 
 /** This PC's sign-in to the LSC4 map (map_pairing.map_state): never its token. */

@@ -466,13 +466,22 @@ def changes(p, s=None):
     return out
 
 
-def changed():
-    """[(path, why)] for the settings page: changes(), and the record itself when it can't be read."""
+def pending():
+    """The settings page's (program changes, managed settings changes), each as [(path, [why])]."""
     try:
         p = pins()
     except RuntimeError:
-        return [(PINS, ["(can't be read: OK records the programs again)"])]
-    return [(f, [why]) for f, why, _, _ in changes(p)]
+        return [(PINS, ["(can't be read: OK records the programs again)"])], []
+    programs, settings = [], []
+    for f, why, name, _ in changes(p):
+        (settings if name in SETTING_OF else programs).append((f, [why]))
+    return programs, settings
+
+
+def changed():
+    """All pending approvals."""
+    programs, settings = pending()
+    return programs + settings
 
 
 def pin_ok(seen, s=None):

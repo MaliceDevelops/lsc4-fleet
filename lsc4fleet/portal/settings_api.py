@@ -1,5 +1,5 @@
 """The settings page's API: settings.json and keys.json read and saved (keys never sent back), warnings you
-hide, folder-permission and map OKs, the long jobs (set up, check, test an agent, dry run), and starting or stopping
+hide, program and map OKs, the long jobs (set up, check, test an agent, dry run), and starting or stopping
 the fleet."""
 import hashlib, json, os, re, subprocess, threading, time
 from lsc4fleet.core import acls, config, pinning, runner
@@ -46,16 +46,16 @@ def hide(box, key, on):
 
 
 def acl_view(s):
-    """The warning boxes at the settings page's top: this app's folder, code or keys that other accounts on this PC can
-    change (said plainly, with the fix), and what Codex and OpenCode each wait for (an admin's step or your OK), each
-    only while an enabled agent uses it. keys: each box's box_key; hidden: the ones you hid, as they say now (the folders
-    box: while your OK covers what it lists, so a file this app makes in a folder you OK'd doesn't open it again)."""
+    """The folder advisory, pending approvals, and policy blocks for CLIs used by enabled agents."""
     used = {a.get('connect', '')[:-4] for a in s['agents'] if a.get('enabled', True) and a.get('connect', '').endswith('-cli')}
-    v = {'open': (o := acls.acl_open()), 'ok': acls.acl_ok(o), 'home': os.path.expanduser('~'),
+    programs, settings = pinning.pending()
+    v = {'open': (o := acls.acl_open()), 'programs': programs, 'policy_changes': settings,
          'policy': {n: w for n in pinning.SETTINGS if n in used and pinning.find(n) and (w := acls.policy(n))}}
-    v['keys'] = dict({n: box_key(w) for n, w in v['policy'].items()}, **({'acl': box_key(o)} if o else {}))
+    v['keys'] = {n: box_key(w) for n, w in v['policy'].items()}
+    if o:
+        v['keys']['acl'] = box_key(o)
     h = hidden_now()
-    v['hidden'] = sorted(b for b, k in v['keys'].items() if (h.get(b) == k if b != 'acl' else b in h and v['ok']))
+    v['hidden'] = sorted(b for b, k in v['keys'].items() if h.get(b) == k)
     return v
 
 
@@ -315,12 +315,10 @@ def dry_run(name, say):
     return r.returncode == 0
 
 
-def acl_held(what):
-    """Raises when others on this PC can change this app's folder, code, keys or state and this page hasn't OK'd that:
-    every job (Check setup's test compile runs the clone's tools/match.py), Start and restart, from here or the map."""
-    if (o := acls.acl_open()) and not acls.acl_ok(o):
-        raise ValueError("%s: other accounts on this PC can change this app's folder, code, keys or state. "
-                         "Fix that (the top of this PC's settings page says how), or press OK there once." % what)
+def programs_held(what):
+    """Windows start and setup jobs wait for program approval."""
+    if os.name == 'nt' and pinning.pending()[0]:
+        raise ValueError("%s: review the program changes on this PC's settings page." % what)
 
 
 def fleet_cmd(*args):
