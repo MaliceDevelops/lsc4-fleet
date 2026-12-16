@@ -1,5 +1,5 @@
 """The portal's Agents page data and its page routes.   python -I tests/test_portal.py"""
-import http.client, http.server, json, os, sys, tempfile, threading, unittest
+import http.client, http.server, json, os, shutil, sys, tempfile, threading, unittest
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet.portal import batch_views, page_state, portal_build, server, worker_view
@@ -155,6 +155,23 @@ class PortalBuild(unittest.TestCase):
             f.write('x')
         os.utime(path, (mtime, mtime))
         return path
+
+    def test_node_alone_builds_without_npm(self):
+        node = shutil.which('node', path=portal_build.config.FIND_PATH)
+        if not node:
+            self.skipTest('no Node.js here')
+        self.write(portal_build.SOURCES + '/node_modules/typescript/lib/x.ts', 100)   # npm's installs are not built
+        os.makedirs(portal_build.SOURCES + '/agents/x')
+        with open(portal_build.SOURCES + '/agents/x/a.ts', 'w') as f:
+            f.write("import type { T } from './t.js';\nexport const a: number = 1 as number;\nexport function f(t: T): void {}\n")
+        self.assertEqual(portal_build.strip(node), '')
+        with open(portal_build.OUTPUT + '/agents/x/a.js') as f:
+            js = f.read()
+        self.assertIn('export const a', js)
+        self.assertNotIn(': number', js)
+        self.assertNotIn('import type', js)
+        self.assertFalse(os.path.exists(portal_build.OUTPUT + '/node_modules'))
+        self.assertFalse(portal_build.stale())
 
     def test_no_build_yet_is_stale(self):
         self.assertTrue(portal_build.stale())
