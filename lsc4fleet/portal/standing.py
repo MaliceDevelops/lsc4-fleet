@@ -83,7 +83,7 @@ def sizes():
     matched = {l.split(',')[0].upper() for l in page_state.run(['gh', 'api', 'repos/%s/contents/matches.csv' % page_state.REPOS['cpp'], '-H',
                                                       'Accept: application/vnd.github.raw']).splitlines()[1:]}
     st = '%s/fleet-state-muse.json' % page_state.STATE_DIR
-    results = [b['results'] for b in json.load(open(st, encoding='utf-8')).get('muse', [])] if os.path.exists(st) else []
+    results = [b['results'] for b in page_state.read_json(st).get('muse', [])] if os.path.exists(st) else []
     span = {}   # address -> (first, last) event time of its latest run on any Muse key
     for f in glob.glob('%s/muse*/harness/events.jsonl' % page_state.STATE_DIR):
         seen = {}

@@ -1,7 +1,8 @@
 """The portal's Agents page data and its page routes.   python -I tests/test_portal.py"""
 import http.client, http.server, json, os, sys, tempfile, threading, unittest
+from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet.portal import batch_views, portal_build, server
+from lsc4fleet.portal import batch_views, page_state, portal_build, server, worker_view
 
 
 def result(addr, score, exact=False):
@@ -99,6 +100,38 @@ class Pages(unittest.TestCase):
                      '/../lsc4fleet/portal/server.py'):
             self.assertEqual(self.get(path)[0], 404, path)
 
+
+
+class StateFileReads(unittest.TestCase):
+    """The fleet's state file grows past 100 MB and the views read it every few seconds: parsing it each time kept the
+    portal's CPU core full, so the pages' own files came too slowly. Each file is parsed again only when it changed."""
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = self.dir.name + '/fleet-state-muse.json'
+        self.write({'muse': [batch(1, [('82000010', 40)], [], settled=False)]})
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, data):
+        with open(self.path, 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+
+    def test_the_views_parse_an_unchanged_file_once(self):
+        with mock.patch('json.load', wraps=json.load) as load:
+            batch_views.fleet_state(self.path)
+            batch_views.batch_history(self.path)
+            batch_views.fleet_timeline(self.path, setup={})
+            worker_view.view({}, state=self.dir.name, settings={'agents': []}, now=1.0)
+        self.assertEqual(load.call_count, 1)
+
+    def test_a_changed_file_is_read_again_even_at_the_same_size(self):
+        self.write({'muse': [1]})
+        self.assertEqual(page_state.read_json(self.path), {'muse': [1]})
+        self.write({'muse': [2]})
+        later = os.stat(self.path).st_mtime_ns + 10 ** 9   # (two writes can share a clock tick)
+        os.utime(self.path, ns=(later, later))
+        self.assertEqual(page_state.read_json(self.path), {'muse': [2]})
 
 
 class PortalBuild(unittest.TestCase):

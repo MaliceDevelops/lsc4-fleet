@@ -31,7 +31,7 @@ def fleet_state(path=None):
     """fleet.py's state: one file per fleet process (Muse and Ergo run as two), merged. path: a file or a pattern, for tests."""
     whole = {'_activity': {}}
     for f in glob.glob(path or page_state.STATE_DIR + '/fleet-state-*.json'):
-        one = json.load(open(f, encoding='utf-8'))   # OSError / ValueError: the caller's to handle
+        one = page_state.read_json(f)   # OSError / ValueError: the caller's to handle
         whole.update((k, v) for k, v in one.items() if not k.startswith('_'))
         whole['_activity'].update(one.get('_activity') or {})
     return whole

@@ -9,6 +9,7 @@ Tests: python -I tests/worker_view_checks.py"""
 import collections, ctypes, glob, json, os, re, statistics, sys, threading, time
 
 from lsc4fleet.core import config
+from lsc4fleet.portal import page_state
 
 SPAN = 300      # seconds the provider line looks back
 QUIET = 1200    # a running row whose worker logged nothing for this long
@@ -201,8 +202,7 @@ def view(running, state=None, settings=None, now=None):
         whole = {}
         for f in glob.glob(state + '/fleet-state-*.json'):
             try:
-                with open(f, encoding='utf-8') as fh:
-                    one = json.load(fh)
+                one = page_state.read_json(f)
             except (OSError, ValueError):   # being replaced: the next look has it
                 continue
             for k, v in one.items():
