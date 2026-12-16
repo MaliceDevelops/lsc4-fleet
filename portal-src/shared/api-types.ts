@@ -366,6 +366,7 @@ export interface AclView {
   policy: Record<string, string>;           // a CLI's machine-wide settings that block it: why, then the fix
   keys: Record<string, string>;             // each box's key: what Hide hides is the box as it says now
   hidden: string[];                         // the boxes you hid
+  fix?: string[];                           // Fix it for me (/api/acl-fix): its plan in words, or what it did
 }
 
 /** This PC's sign-in to the LSC4 map (map_pairing.map_state): never its token. */

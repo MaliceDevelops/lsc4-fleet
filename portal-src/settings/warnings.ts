@@ -21,6 +21,7 @@ const mapBox = byId('mapwait', HTMLElement);
 const toolsBox = byId('toolswait', HTMLElement);
 const accessBox = byId('aclwarn', HTMLElement);
 const accessLine = byId('accessCheck', HTMLElement);
+const fixLog = byId('aclfix-log', HTMLElement);
 
 // The line's "see the note below": the access box sits below the first cards (it comes seconds after them, so it
 // doesn't push them down). The link scrolls there without changing the page's address, whose # is the portal's pass.
@@ -214,16 +215,21 @@ function openPathsHtml(access: AclView, hidden: Set<string>): string {
       : others.length ? ": the fleet won't start or run checks until that's fixed or you OK it"
       : ": the fleet won't run it, or compile, until you OK it");
   const fix = others.length
-    ? `<b>Fix:</b> move this app's folder under your own profile, for example ${mono(access.home + '\\lsc4-fleet')}, and ` +
-      "run start.cmd from there; for the rest, in each folder's Properties &gt; Security, take Modify and Write away " +
-      `from ${escapeHtml(others.join(' and '))}, and make yourself the owner where an owner is listed.`
+    ? '<b>Fix:</b> press <b>Fix it for me</b>. It shows what it will change and asks first, then takes write ' +
+      `access to these away from ${escapeHtml(others.join(' and '))} and makes you the owner where another account ` +
+      'is. The permissions as they were are saved first, so they can be put back.\n' +
+      '<details class="fix"><summary>Or by hand</summary><p>Move this app\'s folder under your own profile, for ' +
+      `example ${mono(access.home + '\\lsc4-fleet')}, and run start.cmd from there; for the rest, in each ` +
+      "folder's Properties &gt; Security, take Modify and Write away from those accounts, and make yourself the " +
+      'owner where an owner is listed.</p></details>'
     : '';
   const changedNote = changed
     ? 'A program or compiler file marked changed: if you updated it yourself, OK it, and the fleet runs it as it is now.'
     : '';
   const buttons = access.ok
     ? '<span class="muted">You OK\'d starting anyway.</span> <span class="btns"><button data-hide="acl">Hide</button></span>'
-    : '<span class="btns"><button data-acl>OK, start anyway (asks once)</button></span>';
+    : `<span class="btns">${others.length ? '<button data-aclfix class="primary">Fix it for me</button>' : ''}` +
+      '<button data-acl>OK, start anyway (asks once)</button></span>';
   return `<div class="warn mapwait"><b>${title}.</b>\n` +
     'Anyone who signs in to this PC could then change what the fleet runs, read your keys, or change what it goes by ' +
     "(settings, state/, the Python it runs on, the XDK's compiler and headers, the game image, the programs it starts " +
@@ -293,9 +299,22 @@ export function setUpWarnings(redraw: Redraw): void {
         .then(drawAccess).catch(() => undefined);   // refused: its error shows at the page's top
       return;
     }
-    if (!eventTarget(event, 'button[data-acl]', HTMLButtonElement)) return;
+    const fixing = Boolean(eventTarget(event, 'button[data-aclfix]', HTMLButtonElement));
+    if (!fixing && !eventTarget(event, 'button[data-acl]', HTMLButtonElement)) return;
     void (async () => {
       try {
+        if (fixing) {   // the plan first, in words; the fix only on your OK to it
+          const plan = (await call<AclView>('/api/acl-fix', { seen: accessListShown })).fix ?? [];
+          if (!plan.length) {
+            throw new Error('Nothing here that Fix it for me can change: what is left needs OK, start anyway.');
+          }
+          if (!confirm('Fix it for me will change these (the permissions as they are now are saved first):\n\n' +
+            plan.join('\n'))) return;
+          const access = await call<AclView>('/api/acl-fix', { seen: accessListShown, apply: true });
+          fixLog.textContent = (access.fix ?? []).join('\n');
+          drawAccess(access);
+          return;
+        }
         drawAccess(await call<AclView>('/api/acl-ok', { seen: accessListShown }));
       } catch (error) {
         // refused: the list changed since it was shown. Show the list as it is now, with why, to look at again
