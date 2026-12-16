@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { fleetRows, fleetEvents } from '../portal/js/agents/fleet-view.js';
 import { partsOf } from '../portal/js/agents/matched-so-far.js';
 import { demoRequest } from '../portal/js/shared/demo.js';
-import { automaticProfile, defaultLabel, fieldDefaults, matchesDefault } from '../portal/js/settings/defaults.js';
-import { CONNECT_NAMES, newAgent } from '../portal/js/settings/agent-forms.js';
+import { defaultLabel, fieldDefaults, matchesDefault } from '../portal/js/settings/defaults.js';
+import { ALPHA_WARNING, chooseProfile, CONNECT_NAMES, newAgent } from '../portal/js/settings/agent-forms.js';
 import { completed, MATCHED_TITLE, routeLabel, routeOrder, routingHtml, suggestedSizes } from '../portal/js/shared/routing.js';
 import { columns, rowHtml, sortRows } from '../portal/js/agents/worker-display.js';
 import { inTab, page, rowId } from '../portal/js/agents/state.js';
@@ -129,10 +129,9 @@ test('the model, connection and provider preset supply the displayed defaults', 
   const claude = { connect: 'claude-cli', api_model: 'claude-opus-5-5' };
   const opus = newAgent('claude-cli', claude, new Set());
   const fable = { ...opus, api_model: 'claude-fable-5-2', rolling: true };
-  assert.equal(defaultLabel(opus, 'harness_profile', 'auto'), 'Auto (Standard)');
-  assert.equal(defaultLabel(fable, 'harness_profile', 'auto'), 'Auto (Frontier)');
-  assert.equal(automaticProfile({ ...opus, model: 'Fable' }), 'Standard');
-  assert.equal(automaticProfile({ ...opus, connect: 'litellm', litellm_model: 'openai/gpt-6.3-astra' }), 'Frontier');
+  assert.equal(fieldDefaults(opus, claude).harness_profile, 'standard');
+  assert.equal(fieldDefaults(fable, claude).harness_profile, 'standard');
+  assert.equal(fable.harness_profile, undefined);
   assert.equal(fieldDefaults(fable, claude).pr_rows, 20);
   assert.equal(fieldDefaults(opus, claude).pr_rows, 0);
   assert.equal(fieldDefaults(opus, claude).jobs, opus.jobs);
@@ -143,6 +142,26 @@ test('the model, connection and provider preset supply the displayed defaults', 
   assert.equal(defaults.batch, api.batch);
   assert.equal(defaultLabel(api, 'max_tokens', defaults.max_tokens), '48,000');
   assert.equal(defaultLabel(api, 'adaptive', defaults.adaptive), 'On');
+});
+
+test('an alpha profile is chosen only after a yes, and a no leaves the page unchanged', () => {
+  function choose(before, value, answer) {
+    const box = { value, dataset: { chosen: before } };
+    const seen = { asked: [], stopped: false };
+    chooseProfile({ stopPropagation: () => { seen.stopped = true; } }, box,
+      question => { seen.asked.push(question); return answer; });
+    assert.equal(box.dataset.chosen, box.value);
+    return { ...seen, value: box.value };
+  }
+  for (const alpha of ['frontier', 'frontier-rust']) {
+    assert.deepEqual(choose('standard-rust', alpha, false), { asked: [ALPHA_WARNING], stopped: true, value: 'standard-rust' });
+    assert.deepEqual(choose('standard', alpha, true), { asked: [ALPHA_WARNING], stopped: false, value: alpha });
+  }
+  assert.deepEqual(choose('frontier', 'frontier-rust', false), { asked: [], stopped: false, value: 'frontier-rust' });
+  assert.deepEqual(choose('frontier', 'standard', false), { asked: [], stopped: false, value: 'standard' });
+  for (const part of ['increase your usage', 'not been intensively tested', '#contributors Discord channel']) {
+    assert.ok(ALPHA_WARNING.includes(part), part);
+  }
 });
 
 test('all connections start with near-miss sharing on and an 80% threshold', () => {

@@ -375,7 +375,7 @@ class Tests(unittest.TestCase):
         addr = '82000004'
         shared = ('int backup;', 'backup', '/O2', ['shared idea', 'shared idea'])
         prior = dict(addr=addr, src='int handoff;', sym='Special::f', flags='/O1', tried=['earlier idea'])
-        for loop, profile in product(('', 'search'), ('auto', 'standard', 'standard-rust', 'frontier-rust')):
+        for loop, profile in product(('', 'search'), ('auto', 'standard', 'standard-rust', 'frontier', 'frontier-rust')):
             with self.subTest(loop=loop, profile=profile), tempfile.TemporaryDirectory() as d:
                 Path(d, 'w/harness').mkdir(parents=True)
                 Path(d, 'w/harness', addr+'.cpp').write_text(prior['src'])
@@ -397,7 +397,7 @@ class Tests(unittest.TestCase):
                     r = harness.work(args, '', {}, ['-', addr, 64, ''])
                 read.assert_called_once()
                 self.assertEqual(probes[0], ('Special::f', '/O1'))
-                expected = 'frontier' if profile == 'auto' else profile
+                expected = 'standard' if profile == 'auto' else profile
                 self.assertEqual((r['seed_probes'], r['runs'], r['harness_profile']), (4, 1, expected))
                 self.assertEqual('Rust hint' in prompts[0], profile.endswith('-rust'))
                 self.assertEqual(rust.call_count, int(profile.endswith('-rust')))

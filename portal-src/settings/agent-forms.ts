@@ -51,6 +51,32 @@ function isConnect(value: string): value is Connect {
   return Object.keys(CONNECT_NAMES).includes(value);
 }
 
+/** The profiles that ask before they are chosen. Their ids stay as settings and logs have always had them. */
+const ALPHA_PROFILES: readonly string[] = ['frontier', 'frontier-rust'];
+
+export const ALPHA_WARNING = 'Extended context (alpha) sends the model more on every request, so it will increase ' +
+  'your usage. It has not been intensively tested. If you try it, please share feedback in the #contributors ' +
+  'Discord channel. Use it anyway?';
+
+/** The choice the profile box shows: none saved, and the older `auto`, both run as Standard. */
+function shownProfile(agent: AgentSettings): string {
+  return !agent.harness_profile || agent.harness_profile === 'auto' ? 'standard' : agent.harness_profile;
+}
+
+/**
+ * The profile box's `input` event: moving onto an alpha profile asks first. A "no" puts the earlier choice back and
+ * keeps the event from the page, which would otherwise count it as an unsaved change.
+ */
+export function chooseProfile(event: Pick<Event, 'stopPropagation'>, box: Pick<HTMLSelectElement, 'value' | 'dataset'>,
+  ask: (question: string) => boolean): void {
+  const before = box.dataset.chosen ?? '';
+  if (ALPHA_PROFILES.includes(box.value) && !ALPHA_PROFILES.includes(before) && !ask(ALPHA_WARNING)) {
+    box.value = before;
+    event.stopPropagation();
+  }
+  box.dataset.chosen = box.value;
+}
+
 /** A provider's logo, or its first letter. */
 export function logoHtml(preset: Preset | undefined): string {
   return preset?.logo
@@ -64,12 +90,13 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   enabled: 'Include this agent when the fleet starts. Disabled agents are skipped when routing work.',
   api_model: 'The model that receives requests. Use an ID available to your account. Saved size choices stay in place when you switch.',
   base_url: 'The provider’s API endpoint before /chat/completions. Only enter an address you trust with this agent’s key.',
-  litellm_model: 'The provider/model route LiteLLM uses to send requests. This determines the automatic harness profile.',
+  litellm_model: 'The provider/model route LiteLLM uses to send requests. It does not change the harness profile.',
   model: 'Overrides the name shown on claims and PRs. It does not change which model runs.',
   helps: 'Claim functions and accept routed work, or work only on another agent’s misses. The original agent owns the PR.',
   effort: 'Controls how much reasoning the model uses. Higher effort can take more time and use more of your plan.',
-  harness_profile: 'Auto picks Frontier for Astra and Fable. Frontier adds examples and related fixes. ' +
-    'All profiles reuse near misses. Rust retrieval adds a Rust function when available and uses more input tokens.',
+  harness_profile: 'Standard is the default. Extended context (alpha) adds examples and related fixes and uses more ' +
+    'input tokens. All profiles reuse near misses. Rust retrieval adds a Rust function when available and also uses ' +
+    'more input tokens.',
   jobs: 'How many functions can run at once per API key or CLI login. More sessions share the same provider limits.',
   adaptive: 'Increase parallel jobs while throughput improves and reduce them when the provider limits requests.',
   rolling: 'Refill individual slots as they open. When off, claim a new batch once the queue is empty and half the slots are free.',
@@ -254,9 +281,9 @@ function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView):
     modelHtml(agent, cliPreset ?? preset), effort,
     agent.connect === 'litellm' ? fieldHtml(agent, 'litellm_model', 'LiteLLM model') : '',
     agent.model ? fieldHtml(agent, 'model', 'Display name') : '',
-    choiceHtml({ harness_profile: 'auto', ...agent }, 'harness_profile', 'Harness profile',
-      [['auto', 'Auto by model'], ['standard', 'Standard'], ['standard-rust', 'Standard (rust retrieval)'],
-        ['frontier', 'Frontier'], ['frontier-rust', 'Frontier (rust retrieval)']]),
+    choiceHtml({ ...agent, harness_profile: shownProfile(agent) }, 'harness_profile', 'Harness profile',
+      [['standard', 'Standard'], ['standard-rust', 'Standard (rust retrieval)'],
+        ['frontier', 'Extended context (alpha)'], ['frontier-rust', 'Extended context + rust retrieval (alpha)']]),
     claimers.length ? choiceHtml(agent, 'helps', 'Role', [['', 'Claim or receive work'], ...helpsChoices]) : '',
   ].join('\n');
   const min = Number(agent.min_bytes || 1);
@@ -340,6 +367,9 @@ export function drawAgentForms(view: SettingsView): void {
   }
   for (const form of queryAll('.agent-form', HTMLElement, root)) {
     describeFields(form, view.settings.agents[Number(form.dataset.i)]!, view);
+    const profile = query('select[data-k="harness_profile"]', HTMLSelectElement, form);
+    profile.dataset.chosen = profile.value;
+    profile.addEventListener('input', event => chooseProfile(event, profile, question => confirm(question)));
   }
   setUpEditors(root);
 }
