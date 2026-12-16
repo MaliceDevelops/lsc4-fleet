@@ -17,8 +17,9 @@ class EndWorker(BaseException):
 
 class WorkerStopTests(unittest.TestCase):
     def test_deadline_checked_before_dequeue(self):
-        for stopped in (True, False):
-            with self.subTest(stopped=stopped):
+        # (an error: settings.json can't be read just now, which must not end the worker)
+        for stopped, answer in ((True, [True]), (False, [False]), (True, ValueError), (True, PermissionError)):
+            with self.subTest(stopped=stopped, answer=answer):
                 batch = dict(queue=['82000010'], running={}, rows=[['-', '82000010', 4, '']], issue='1')
                 agent = types.SimpleNamespace(name='test', batches=[batch], busy={'test': 0}, matched={})
                 lock = threading.Condition()
@@ -29,7 +30,7 @@ class WorkerStopTests(unittest.TestCase):
                      patch.object(fleet.holds, 'current_guide', return_value='guide'), \
                      patch.object(fleet.cli_limits, 'paused', return_value=''), \
                      patch.object(fleet.lifecycle, 'proxy_up', return_value=True), \
-                     patch.object(fleet.claiming, 'past_stop', return_value=stopped), \
+                     patch.object(fleet.claiming, 'past_stop', side_effect=answer), \
                      patch.object(fleet, 'ramp_slots', return_value=1), \
                      patch.object(common, 'slots', return_value=1), \
                      patch.object(lock, 'wait', side_effect=EndWorker) as wait, \
