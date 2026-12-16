@@ -65,19 +65,19 @@ class TestRouting(unittest.TestCase):
         settings_api.save_settings(dict(agents=self.agents))
         self.assertFalse(config.workers()['first']['share_near'])
 
-    def test_near_misses_first_defaults_on_and_preserves_opt_out(self):
+    def test_near_priority_choices_and_preserves_non_default(self):
         self.replace(config, 'keys', lambda: {})
         settings_api.save_settings(dict(agents=self.agents))
-        self.assertTrue(sizes.near_first(sizes.for_agent('first')))
-        settings_api.save_settings(dict(agent_updates=dict(first=dict(near_first=False))))
-        self.assertFalse(sizes.near_first(sizes.for_agent('first')))
+        self.assertEqual(sizes.near_priority(sizes.for_agent('first')), 'near')
+        settings_api.save_settings(dict(agent_updates=dict(first=dict(near_priority='no_near'))))
+        self.assertEqual(sizes.near_priority(sizes.for_agent('first')), 'no_near')
         settings_api.save_settings(dict(agents=self.agents))
-        self.assertFalse(sizes.near_first(sizes.for_agent('first')))   # older client omits the switch
-        self.agents[1]['near_first'] = True
+        self.assertEqual(sizes.near_priority(sizes.for_agent('first')), 'no_near')   # older client omits the select
+        self.agents[1]['near_priority'] = 'normal'
         settings_api.save_settings(dict(agents=self.agents))
-        self.assertTrue(sizes.near_first(sizes.for_agent('first')))
+        self.assertEqual(sizes.near_priority(sizes.for_agent('first')), 'normal')
         with self.assertRaises(ValueError):
-            settings_api.save_settings(dict(agent_updates=dict(first=dict(near_first='no'))))
+            settings_api.save_settings(dict(agent_updates=dict(first=dict(near_priority='invalid'))))
 
     def test_profile_resolution_and_settings(self):
         self.agents[0].update(api_model='openai/GPT-6.3-Astra', model='label', loop='search')

@@ -3,7 +3,7 @@ import type { AgentSettings, Connect, Preset } from '../shared/api-types.js';
 /** The same initial values drive new cards and their default hints. */
 export function initialFields(connect: Connect, preset?: Preset) {
   const cli = connect.endsWith('-cli');
-  return { jobs: cli ? 1 : 3, batch: cli ? 20 : 60, enabled: true, share_near: true, near_first: true,
+  return { jobs: cli ? 1 : 3, batch: cli ? 20 : 60, enabled: true, share_near: true, near_priority: 'near',
            ...preset?.defaults };
 }
 

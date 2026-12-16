@@ -22,14 +22,14 @@ export const CONNECT_NAMES: Record<Connect, string> = {
 /** The fields whose boxes hold text or a number, by their settings.json name (data-k). */
 const TEXT_FIELDS = [
   'name', 'base_url', 'api_model', 'litellm_model', 'model', 'helps', 'loop', 'effort', 'close', 'close_pct', 'group',
-  'turns', 'keep', 'keep_week', 'runs', 'early_stop', 'near_pct', 'usd_per_hour', 'max_tokens', 'jobs', 'ramp', 'batch',
-  'pr_rows', 'harness_profile',
+  'turns', 'keep', 'keep_week', 'runs', 'early_stop', 'near_pct', 'near_priority', 'usd_per_hour', 'max_tokens', 'jobs',
+  'ramp', 'batch', 'pr_rows', 'harness_profile',
 ] as const satisfies readonly (keyof AgentSettings)[];
 type TextField = typeof TEXT_FIELDS[number];
 
 /** The fields shown as on/off switches. */
 const SWITCH_FIELDS = [
-  'enabled', 'share_near', 'near_first', 'stream', 'adaptive', 'rolling',
+  'enabled', 'share_near', 'stream', 'adaptive', 'rolling',
 ] as const satisfies readonly (keyof AgentSettings)[];
 type SwitchField = typeof SWITCH_FIELDS[number];
 
@@ -107,7 +107,8 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   runs: 'Maximum code variants compiled per function. Leave blank to use a budget based on the function size.',
   early_stop: 'Release a function below 80% matched after this many tries without improvement. Leave blank to disable.',
   share_near: 'Include the best code from qualifying misses in the PR so others can build on it.',
-  near_first: 'Claim functions that already have a shared near miss before other rows, when they fit the selected sizes.',
+  near_priority: 'Order new claims by shared near misses: put functions with a near miss first, leave them in the ' +
+    'normal order, or put functions without a near miss first.',
   near_pct: 'Minimum percentage of matching instructions needed to share a near miss.',
   stream: 'Receive replies in chunks to avoid timeouts on long requests.',
   usd_per_hour: 'Pause work when the provider reports this spend over the past hour for the entire account. Set 0 for no limit.',
@@ -191,7 +192,9 @@ function claimerFields(agent: AgentSettings, cli: boolean): string {
     cli ? '' : switchHtml(agent, 'adaptive', 'Auto-adjust jobs'),
     switchHtml(agent, 'rolling', 'Rolling claims'),
     agent.rolling ? '' : fieldHtml(agent, 'batch', 'Functions per claim', 'type="number" min="1" max="200"'),
-    switchHtml(agent, 'near_first', 'Prioritize near misses'),
+    choiceHtml(agent, 'near_priority', 'Near-miss priority', [
+      ['near', 'Near misses first'], ['normal', 'No preference'], ['no_near', 'Functions without a near miss first'],
+    ]),
     fieldHtml(agent, 'pr_rows', 'Matches per PR', 'type="number" min="1" max="200"'),
     fieldHtml(agent, 'ramp', 'Ramp-up (minutes)', 'type="number" min="0" max="60"'),
   ].join('');
@@ -310,7 +313,7 @@ function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView):
     `<div class="fields">\n${fields}\n</div>\n` +
     moreModels(agent, cliPreset) + routing +
     runSettings({ share_near: initialFields(agent.connect, preset).share_near,
-                  near_first: initialFields(agent.connect, preset).near_first, ...agent }, preset, cli) +
+                  near_priority: initialFields(agent.connect, preset).near_priority, ...agent }, preset, cli) +
     `<div class="row">${signIn}</div>\n` +
     `<div class="a-foot">${buttons}</div>\n` +
     `<div class="joblog" data-log="${escapeHtml(agent.name)}"></div></div>`;

@@ -113,7 +113,7 @@ def fast_picker(src):
 
 
 def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYTES, strict=False, ranges=None,
-                  near_first=True):
+                  near_priority='near'):
     """The fleet's copy of nextbatch.py: (source, whether the small-first patch applied). Its last check reads every
     open issue once instead of once per picked row (7 s each, 23 min for 200 rows). It hands out the smallest rows
     first across your systems and systems no hand-out names (other people's after them), only within the requested size ranges.
@@ -123,8 +123,9 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
     agents' cause-not-found rows). `first` (rows the user wants done now) go before every row past the table, tried or
     not. `strict` also limits picks to rows the index gives a system (not SKIP_SYSTEMS) that are code and a
     multiple of 4 bytes, unlisted ones never; and after `first`, rows up to HANDOUT_BYTES in other managers' hand-outs. A claim stops
-    at `budget`'s bytes once it has its fewest rows. `near_first` (the default) keeps nextbatch's near-miss rows first;
-    off leaves them in the normal order. Every patch is an exact-text swap, so a changed picker just isn't patched."""
+    at `budget`'s bytes once it has its fewest rows. `near_priority` puts shared near-miss rows first ('near', the
+    default), leaves them in the normal order ('normal'), or puts functions without one first ('no_near'). Every patch
+    is an exact-text swap, so a changed picker just isn't patched."""
     slow = '    if clash := [x for x in got if x in everyone(listing())]:'
     src = src.replace(slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:')
     more = "rows.append((z, int(f['size'] or 0), a))"
@@ -139,10 +140,17 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
         back = 'cpp_code(index) & (%s)' % back
     if not (index and 'NOT_YET =' in src and more in src and pick in src and later in src):
         return src, False
-    if not near_first:   # rows with a shared near miss stay in the normal order instead of going first
+    if near_priority not in function_sizes.NEAR_PRIORITY:
+        return src, False
+    if near_priority == 'normal':
         if 'todo = near + first' not in src:
             return src, False
         src = src.replace('todo = near + first', 'todo = first', 1)
+    elif near_priority == 'no_near':
+        first_pick = '    got = cpp_pick(todo, taken, matched, prs, a.count)'
+        if 'todo = near + first' not in src or first_pick not in src:
+            return src, False
+        src = src.replace(first_pick, '    got = cpp_pick(without_near(todo, near), taken, matched, prs, a.count)', 1)
     size = ('\nMAX_BYTES = %d   # lsc4-fleet: no row over this many bytes\n_SIZES = {}\n_RANK = %r\n_FIRST = %r\nBYTES, LEAST = %r\n\n\ndef size(a):\n'
             '    if not _SIZES:\n' % (biggest, rank or {}, list(first), tuple(budget)) + (
             '        for f in local_csv(INDEX):\n'
@@ -174,8 +182,13 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
                 % (ranges,) + size.replace('0 < size(a) <= MAX_BYTES', 'allowed(size(a))').replace('size(a) <= MAX_BYTES', 'allowed(size(a))'))
     src = src.replace(index.group(0), index.group(0) + size, 1)
     src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if small(a) else None")
-    src = src.replace(later, later.replace('skip)', 'skip) + again(%s)' % back)
-                      .replace('todo + ', 'todo + _FIRST + ' + 'small_handouts(others - nothing - gone) + ' * strict))
+    patched_later = (later.replace('skip)', 'skip) + again(%s)' % back)
+                          .replace('todo + ', 'todo + _FIRST + ' + 'small_handouts(others - nothing - gone) + ' * strict))
+    if near_priority == 'no_near':
+        patched_later = patched_later.replace('cpp_pick(todo + ', 'cpp_pick(by_near(todo + ', 1)
+        patched_later = patched_later.replace(', taken, matched, prs, a.count)',
+                                              ', near), taken, matched, prs, a.count)', 1)
+    src = src.replace(later, patched_later)
     src = src.replace(pick, '    return fit([a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text '
                              'and small(a)], count)')
     return fast_picker(src), True
@@ -212,7 +225,7 @@ def claim_rows(ag):
             src, capped = picker_source(open(root + '/tools/nextbatch.py', encoding='utf-8').read(),
                                         retry_rank(glob.glob(common.STATE_DIR + '/fleet-state-*.json'), full_tries(ag)),
                                         claim_budget(ag), first, ranges=ranges,
-                                        near_first=function_sizes.near_first(agent))
+                                        near_priority=function_sizes.near_priority(agent))
             src = guard_claim(src, stamp) if capped else None
             if not src:
                 ag.wait_until = time.time() + 600

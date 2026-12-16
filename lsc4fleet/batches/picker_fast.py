@@ -8,6 +8,18 @@ post-claim checks fetching the live-claim window instead of every comment again.
 from concurrent.futures import ThreadPoolExecutor
 
 
+def without_near(rows, near):
+    """Rows without a shared near miss, keeping their order."""
+    marked = set(near)
+    return [a for a in rows if a not in marked]
+
+
+def by_near(rows, near):
+    """Rows without a shared near miss first, then those with one, keeping each group's order."""
+    marked = set(near)
+    return without_near(rows, near) + [a for a in rows if a in marked]
+
+
 def _comment_counts(repo, numbers):
     """GitHub's total comment count for each issue, in one GraphQL request."""
     owner, name = repo.split('/', 1)

@@ -46,9 +46,17 @@ def band(size):
     return next((k for k, (lo, hi, _) in BANDS.items() if lo <= size and (hi is None or size <= hi)), None)
 
 
-def near_first(agent):
-    """Whether this agent takes rows with a shared near miss first (the picker default, unless turned off)."""
-    return agent.get('near_first', True) is True
+NEAR_PRIORITY = ('near', 'normal', 'no_near')   # near: shared near misses first; no_near: functions without one first
+
+
+def near_priority(agent):
+    """How this agent orders rows with and without a shared near miss when claiming a new batch."""
+    choice = agent.get('near_priority')
+    if choice in NEAR_PRIORITY:
+        return choice
+    if 'near_first' in agent:   # older saved boolean
+        return 'near' if agent.get('near_first') is True else 'normal'
+    return 'near'
 
 
 def targets(agents):

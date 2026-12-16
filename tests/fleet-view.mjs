@@ -171,8 +171,8 @@ test('all connections start with near-miss sharing on and an 80% threshold', () 
     assert.equal(agent.share_near, true);
     const defaults = fieldDefaults({ ...agent, share_near: false }, preset);
     assert.equal(defaults.share_near, true);
-    assert.equal(agent.near_first, true);
-    assert.equal(defaults.near_first, true);
+    assert.equal(agent.near_priority, 'near');
+    assert.equal(defaults.near_priority, 'near');
     assert.equal(defaults.near_pct, 80);
     assert.equal(matchesDefault('share_near', false, String(defaults.share_near)), false);
   }
