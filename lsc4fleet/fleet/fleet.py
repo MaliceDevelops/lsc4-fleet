@@ -8,9 +8,12 @@ setting one batch goes on instead: free slots get new rows while slow ones run, 
 
   python -I fleet.py --up              start every enabled agent's fleet that is not running (settings.json)
   python -I fleet.py --stop [agent]     stop one fleet, or all of them
+  python -I fleet.py --quit             stop the whole fleet program: every fleet, then the portal (stop.bat)
   python -I fleet.py --restart <agent>  stop it and start it again (after changing its settings)
-  python -I fleet.py --portal [--open]  start only the portal, http://127.0.0.1:8787 (start.cmd does this, and opens the
-                                        map's Fleet tab; with "Show my board on the LSC4 map" off, the settings page)
+  python -I fleet.py --portal [--open]  start only the portal, http://127.0.0.1:8787 (start.cmd does this, and prints
+                                        the links to this PC's pages and the map's Fleet tab: nothing opens a browser;
+                                        with --open it then stays, the program's window: a feed of what it does,
+                                        and Ctrl+C or closing it stops the whole program)
   python -I fleet.py --status           one look: processes, proxies, batches, what it is doing
   python -I tests/fleet_checks.py      its checks (python -m unittest discover -s tests runs them with the rest)
 
@@ -263,14 +266,17 @@ def main():
     ap.add_argument('--up', action='store_true')
     ap.add_argument('--status', action='store_true'); ap.add_argument('--portal', action='store_true'); ap.add_argument('--open', action='store_true')
     ap.add_argument('--keep-portal', action='store_true'); ap.add_argument('--restart')
-    ap.add_argument('--stop', nargs='?', const='', default=None)
+    ap.add_argument('--stop', nargs='?', const='', default=None); ap.add_argument('--quit', action='store_true')
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     os.makedirs(common.STATE_DIR, exist_ok=True)
     if a.up:
         return lifecycle.up()
     if a.portal:
-        return lifecycle.portal(a.open)
+        links = lifecycle.portal(a.open)
+        return a.open and lifecycle.watch(links)
+    if a.quit:
+        return lifecycle.quit_app()
     if a.status:
         return lifecycle.status()
     if a.restart:

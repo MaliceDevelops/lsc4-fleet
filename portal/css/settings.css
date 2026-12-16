@@ -32,6 +32,8 @@ details.fix>summary{cursor:pointer;width:fit-content;text-decoration:underline}
 
 /* ---- buttons ---- */
 .btns{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.kill,.kill:hover{background:#b3261e;border-color:#e0483e;color:#fff;font-weight:700}
+.kill:hover{background:#d6372c}
 button.quiet{border-color:transparent;background:none;color:var(--muted)}
 button.quiet:hover{color:var(--red);border-color:transparent}
 button.x{

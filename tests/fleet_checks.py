@@ -64,23 +64,42 @@ def main():
 
 
 def selftest_r8():
-    """The review's round-8 port case: start.cmd opens the settings page, with its pass, only on a portal that proves it is
-    this app's own; on anything else holding the port it stops and opens nothing."""
+    """The review's round-8 port case: start.cmd prints the page links, with their pass, only for a portal that proves it is
+    this app's own; on anything else holding the port it stops and prints none. No browser opens by itself."""
     import webbrowser
-    keep, opened = (lifecycle.port_up, config.ours, webbrowser.open, lifecycle.start_portal), []
+    keep, out, opened = (lifecycle.port_up, config.ours, webbrowser.open, lifecycle.start_portal), io.StringIO(), []
     lifecycle.port_up, webbrowser.open = (lambda p: True), (lambda u: opened.append(u))
     lifecycle.start_portal = lambda: (_ for _ in ()).throw(AssertionError('started over a held port'))
     try:
         config.ours = lambda p: False
         try:
-            lifecycle.portal(True); assert False
+            with contextlib.redirect_stdout(out):
+                lifecycle.portal(True)
+            assert False
         except SystemExit as e:
-            assert "doesn't answer as this app's own" in str(e) and not opened
+            assert "doesn't answer as this app's own" in str(e) and '.html#' not in out.getvalue()
         config.ours = lambda p: True
-        lifecycle.portal(True)
-        assert len(opened) >= 1 and '/settings.html#' in opened[0]
+        with contextlib.redirect_stdout(out):
+            links = lifecycle.portal(True)
+        assert '/agents.html#' in out.getvalue() and '/settings.html#' in out.getvalue(), out.getvalue()
+        assert links[0].endswith('/agents.html#' + config.portal_token(lifecycle.PORTAL[1])) and not opened
     finally:
         lifecycle.port_up, config.ours, webbrowser.open, lifecycle.start_portal = keep
+    keep = common.STATE_DIR   # the start window's feed: whole new lines only, each log by its name, a log started over from its top
+    common.STATE_DIR = T = tempfile.mkdtemp()
+    try:
+        open(T + '/fleet-ed.log', 'wb').write(b'old\n')
+        seen = {f: 4 for f in glob.glob(T + '/*.log')}
+        open(T + '/fleet-ed.log', 'ab').write(b'one\ntw')
+        open(T + '/portal.log', 'wb').write(b'up\n\n')
+        assert lifecycle.feed(seen) == [('ed', 'one'), ('page', 'up')], seen
+        assert lifecycle.feed(seen) == []
+        open(T + '/fleet-ed.log', 'ab').write(b'o\n')
+        assert lifecycle.feed(seen) == [('ed', 'two')]
+        open(T + '/fleet-ed.log', 'wb').write(b'new\n')
+        assert lifecycle.feed(seen) == [('ed', 'new')]
+    finally:
+        common.STATE_DIR = keep
 
 
 def selftest_r7():

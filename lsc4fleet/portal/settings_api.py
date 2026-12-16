@@ -327,3 +327,12 @@ def fleet_cmd(*args):
     r = subprocess.run([config.PY, '-I', config.HERE + '/fleet.py', *args], capture_output=True, text=True, encoding='utf-8',
                        errors='replace', timeout=120, creationflags=page_state.NOWIN)
     return (r.stdout + r.stderr).strip()
+
+
+def quit_all():
+    """KILL FLEET PROGRAM (also Ctrl+C or closing start.cmd's window, and stop.bat): every fleet, then this page. A fleet
+    would start the page again, so the fleets go first; the page goes whatever --stop did."""
+    try:
+        fleet_cmd('--stop')
+    finally:
+        os._exit(0)

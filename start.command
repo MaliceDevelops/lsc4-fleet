@@ -1,6 +1,6 @@
 #!/bin/bash
-# macOS's start.cmd: double-click it in Finder (it opens in Terminal). Makes .venv (once), installs what it needs, signs gh
-# in (once), starts the portal and opens the map's Fleet tab.
+# macOS's start.cmd: double-click it in Finder (it opens in Terminal); on Linux start.sh runs it. Makes .venv (once),
+# installs what it needs, signs gh in (once), starts the portal and prints the links to its pages and the map's Fleet tab.
 cd "$(dirname "$0")" || exit 1
 fail() { echo "$1"; read -n 1 -s -r -p "Press any key to close."; echo; exit 1; }
 
@@ -15,8 +15,8 @@ if [ ! -x .venv/bin/python ]; then
     p="$(PATH="$LSC4_FIND_PATH" command -v "$c")" || continue
     "$p" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null && { PY="$p"; break; }
   done
-  [ -n "$PY" ] || fail "Install Python 3.12 or newer (python.org, or: brew install python), then run this again."
-  "$PY" -m venv .venv || fail "Could not make .venv"
+  [ -n "$PY" ] || fail "Install Python 3.12 or newer (python.org, brew install python, or Linux's python3 and python3-venv packages), then run this again."
+  "$PY" -m venv .venv || fail "Could not make .venv (on Debian or Ubuntu: sudo apt install python3-venv)"
 fi
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -35,6 +35,7 @@ if [ $rc -eq 1 ]; then fail ""; elif [ $rc -eq 2 ]; then read -n 1 -s -r -p "Pre
 # the portal's pages are TypeScript, built to portal/js with Node.js when they changed (a stale build isn't served)
 .venv/bin/python -I scripts/config.py --build-portal || fail ""
 
-# the portal makes a new pass each start; this opens this Mac's settings page with it (after #), then the map's Fleet tab
-echo "Opening this Mac's settings page and the LSC4 map's Fleet tab."
+# no browser opens by itself. This prints the links to this Mac's pages (with the portal's pass after #) and the map's
+# Fleet tab, then stays: a feed of what the program does. Ctrl+C or closing this window stops every agent and the
+# portal, as the Settings page's KILL FLEET PROGRAM button and stop.command do.
 .venv/bin/python -I fleet.py --portal --open || fail ""

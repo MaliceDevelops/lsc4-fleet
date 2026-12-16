@@ -156,6 +156,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 settings_api.acl_held('not run')
                 settings_api.run_job('%s:%s' % (kind, agent) if agent else kind, fn)
                 return self.send_json(settings_api.settings_view())
+            if path == '/api/quit':   # never held, as stopping isn't
+                threading.Thread(target=settings_api.quit_all).start()
+                return self.send_json({'output': 'stopping every agent, then this page: start.cmd starts the fleet program again'})
             if path == '/api/fleet':
                 act, agent, out = body.get('action'), body.get('agent'), ''
                 if act not in ('up', 'stop', 'restart', 'drain') or (agent and not settings_api.NAME.match(agent)):

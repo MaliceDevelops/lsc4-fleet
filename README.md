@@ -81,15 +81,19 @@ the fleet once you say OK. Your part:
    and Windows' own (`start.cmd` sets it before it runs anything by name), so a program of the same name in a folder
    earlier on your PATH isn't run; your own PATH is only where the OK looks for them. If `state\pins.json`, where all
    this is recorded, can't be read, the fleet runs none of them until you OK again.
-1. Double-click `start.cmd`. It installs what Python needs (wheels only, from PyPI, each checked against
-   `requirements.txt`'s hashes, with no pip config file or `PIP_` variable read), builds the portal's pages with
-   Node.js when they changed (`npm ci` installs only what `portal-src/package-lock.json` pins), and opens the settings
-   page, http://127.0.0.1:8787/settings.html, with this start's pass after `#`: the portal makes a new one each start
+1. Double-click `start.cmd` (or `start.bat`: the same). It installs what Python needs (wheels only, from PyPI, each
+   checked against `requirements.txt`'s hashes, with no pip config file or `PIP_` variable read), builds the portal's
+   pages with Node.js when they changed (`npm ci` installs only what `portal-src/package-lock.json` pins), starts the
+   portal and stays open as the fleet program's window: the LSC4 FLEET banner, links to this PC's pages (settings is
+   http://127.0.0.1:8787/settings.html) with this start's pass after `#`, then a live feed of what the program does.
+   No browser opens by itself: press a page's number, or Ctrl+click its link. The portal makes a new pass each start
    and answers only calls that carry it, so other programs and other users of this PC can't drive it. If something else
-   holds the port and can't prove it's this app's page, start.cmd stops and opens nothing.
+   holds the port and can't prove it's this app's page, start.cmd stops and shows no links.
+   **To stop the program** (every agent, then the pages): Ctrl+C in that window, close it, press **KILL FLEET PROGRAM**
+   on the Settings page, or double-click `stop.bat`. Only start.cmd starts it again.
    With **Show my board on the LSC4 map** on, pair this PC once: sign in on the map's Fleet tab, press **Pair a PC**,
-   and type the code it shows on this page. After that start.cmd opens the map's Fleet tab, and every step below works
-   the same from the map. The local page stays as the fallback.
+   and type the code it shows on this page. After that the window's map link opens the map's Fleet tab, and every step
+   below works the same from the map. The local page stays as the fallback.
 2. Under **You and your files**, fill in your XDK folder and game image, then press **Save settings**.
 3. Under **Setup check**, press **Set up repos**, then **Check setup** until every line has a green tick.
 4. Under **Agents**, pick your provider in **Add an agent**, then press **Save settings**. Paste a key and press
@@ -100,7 +104,11 @@ the fleet once you say OK. Your part:
 
 ## Optional
 
-- **On a Mac:** double-click `start.command` instead of `start.cmd` (it opens in Terminal and does the same steps). The
+- **On Linux:** double-click `start.sh` (choose Run if your file manager asks; it opens in a terminal) or run
+  `./start.sh`, and `stop.sh` to stop: the same window and steps as on Windows. Compiles run the XDK's `cl.exe` under
+  `wine` from your PATH (or set `LSC4_WINE`), as on a Mac below.
+- **On a Mac:** double-click `start.command` instead of `start.cmd` (it opens in Terminal and does the same steps;
+  `stop.command` stops it). The
   XDK's `cl.exe` is a Windows program, so every compile runs it under Wine: `scripts/xbox-cl.sh` uses CrossOver's Wine
   if it's in `/Applications`, in a bottle of its own (`lsc4-xdk`, made at the first compile), else a `wine` on your
   PATH, else set `LSC4_WINE`. The settings page's Browse button is Windows-only: type the paths. A full check of main

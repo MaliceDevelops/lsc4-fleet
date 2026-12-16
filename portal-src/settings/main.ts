@@ -11,7 +11,7 @@ import type { AclView, AgentsView, FleetAnswer, SettingsView } from '../shared/a
 import { byId, eventTarget, query, queryAll } from '../shared/dom.js';
 import { loadAgents, sendControl } from '../shared/fleet-controls.js';
 import { arrived, stillWaiting } from '../shared/loading.js';
-import { messageOf } from '../shared/portal-api.js';
+import { callPortal, messageOf } from '../shared/portal-api.js';
 import { escapeHtml } from '../shared/text.js';
 import { TierPanel } from '../shared/tiers.js';
 import { drawAgentForms, fillTopFields, LAYOUT_FIELDS, newAgent, readForm } from './agent-forms.js';
@@ -110,6 +110,20 @@ async function startJob(kind: 'check' | 'setup' | 'test' | 'dryrun', agent?: str
 }
 
 /** Start fleet, Stop fleet: saves first, and shows what the command printed. */
+/** KILL FLEET PROGRAM: every agent on this PC, then the portal itself, off until start.cmd starts it again. */
+async function killFleetProgram(): Promise<void> {
+  if (!confirm('KILL FLEET PROGRAM?\n\nThis stops every agent on this PC and shuts down this page too. It stays off until ' +
+    'you start it again from start.cmd (start.command on a Mac, start.sh on Linux).')) return;
+  try {
+    await callPortal('/api/quit', {});
+  } catch (error) {
+    alert('The fleet program did not stop: ' + messageOf(error));
+    return;
+  }
+  document.body.innerHTML = '<main><h1>Fleet program stopped</h1><p>Every agent on this PC and these pages are off. ' +
+    'Start it again from start.cmd (start.command on a Mac, start.sh on Linux).</p></main>';
+}
+
 async function fleetAction(action: 'up' | 'stop'): Promise<void> {
   try {
     await saveIfDirty();
@@ -291,6 +305,7 @@ function setUp(): void {
   byId('b-setup', HTMLButtonElement).addEventListener('click', () => void startJob('setup').catch(() => undefined));
   byId('b-up', HTMLButtonElement).addEventListener('click', () => void fleetAction('up'));
   byId('b-stop', HTMLButtonElement).addEventListener('click', () => void fleetAction('stop'));
+  byId('b-kill', HTMLButtonElement).addEventListener('click', () => void killFleetProgram());
   // any typing marks the form unsaved, except a new key (which Add key saves by itself)
   query('main', HTMLElement).addEventListener('input', event => {
     if (!(event.target instanceof Element && event.target.classList.contains('newkey'))) setDirty(true);
