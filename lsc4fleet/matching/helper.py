@@ -180,11 +180,21 @@ def too_little(w):
             time.sleep(10)
     if q is None:
         return None
-    for k, name, at in (('week', 'weekly', 'week_resets'), ('five', '5-hour', 'resets')):
-        keep = i['keep_week' if k == 'week' else 'keep']
-        if q[k] <= keep:
-            return max(q[at] + 60 if q[at] else time.time() + 3600, time.time() + 300), '%d%% of its %s limit is left, and %d%% is kept' % (q[k], name, keep)
-    common.log('%s: %d%% of its 5-hour limit and %d%% of its weekly one left' % (w, q['five'], q['week']))
+    windows = (('month', 'monthly', 'month_resets', 'keep_month', 10),
+               ('week', 'weekly', 'week_resets', 'keep_week', 10),
+               ('five', '5-hour', 'resets', 'keep', 20))
+    now = time.time()
+    for k, name, at, setting, default in windows:
+        left = q.get(k)
+        if left is None:
+            continue   # a plan without this window (or an older quota mock)
+        reset = q.get(at) or 0
+        if reset and reset <= now:
+            continue   # a reading from before its reset says nothing about the quota now
+        keep = i.get(setting, default)
+        if left <= keep:
+            return max(reset + 60 if reset else now + 3600, now + 300), \
+                '%d%% of its %s limit is left, and %d%% is kept' % (left, name, keep)
     return None
 
 

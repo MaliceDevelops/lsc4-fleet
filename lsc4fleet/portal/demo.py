@@ -67,8 +67,29 @@ def snapshot():
                            sdk=sdk, sdk_bytes=sdk * width, held=held, muse=None))
     workers = dict(now=now, repo='', agents=agents, rows=rows, targets=[a['name'] for a in agents], bands=BANDS,
                    paused=False, draining=False, span=300, machine=dict(cpu=43, free=18, total=64))
+    cutoffs = {'claude-cli': {'five': 15, 'week': 0}, 'codex-cli': {'five': 0, 'week': 0},
+               'agy-cli': {'five': 0, 'week': 0}, 'opencode-cli': {'five': 0, 'week': 0, 'month': 5}}
+    def win(key, label, left, resets, cutoff):
+        return {'id': key, 'label': label, 'left': left, 'resets': resets, 'limited': False,
+                'cutoff': cutoff, 'stale': False}
+    subs = [
+        {'id': 'claude-cli', 'name': 'Claude', 'plan': 'Pro', 'src': 'status line', 'at': now - 20,
+         'cutoffs': cutoffs['claude-cli'], 'paused': '', 'error': '',
+         'windows': [win('five', '5-hour session', 62, now + 10800, 15), win('week', 'Weekly', 71, now + 320000, 0)]},
+        {'id': 'codex-cli', 'name': 'Codex', 'plan': 'Plus', 'src': 'Codex CLI', 'at': now - 40,
+         'cutoffs': cutoffs['codex-cli'], 'paused': '', 'error': '',
+         'windows': [win('week', 'Weekly', 44, now + 280000, 0)]},
+        {'id': 'agy-cli', 'name': 'Antigravity', 'plan': 'Google AI', 'src': 'agy usage', 'at': now - 55,
+         'cutoffs': cutoffs['agy-cli'], 'paused': '', 'error': '',
+         'windows': [win('five', '5-hour session', 83, now + 9000, 0), win('week', 'Weekly', 58, now + 300000, 0)]},
+        {'id': 'opencode-cli', 'name': 'OpenCode', 'plan': 'Go', 'src': 'OpenCode CLI', 'at': now - 30,
+         'cutoffs': cutoffs['opencode-cli'], 'paused': '', 'error': '',
+         'windows': [win('five', '5-hour session', 91, now + 7200, 0), win('week', 'Weekly', 66, now + 260000, 0),
+                     win('month', 'Monthly', 38, now + 1800000, 5)]},
+    ]
     state = dict(now=now, at=dict(sizes=now - 32, mycpp=now - 41), err={}, sizes=groups, batches=batches,
-                 mycpp=dict(fns=1843, bytes=217528, unsized=0))
+                 mycpp=dict(fns=1843, bytes=217528, unsized=0),
+                 usage=dict(subscriptions=subs, cutoffs=cutoffs, agents=[]))
     cards = []
     for a in agents:
         direct = a['connect'] == 'direct'
@@ -79,7 +100,8 @@ def snapshot():
                           base_url='https://api.example.test/v1' if direct else '', pr_rows=a['prRows'],
                           keys=[dict(name='sample', set=True)] if direct else [], **a['rules']))
     settings = dict(agents=cards, files='D:/Demo/files', xdk='D:/Demo/XDK', image='D:/Demo/image.bin',
-                    cpp_repo='example/cpp', rust_repo='example/rust', portal_port=8787, max_prs=3, report_to_map=False, held_popups=True)
+                    cpp_repo='example/cpp', rust_repo='example/rust', portal_port=8787, max_prs=3, report_to_map=False,
+                    held_popups=True, usage_cutoffs={'claude-cli': {'five': 15}, 'opencode-cli': {'month': 5}})
     check = dict(started=now - 300, running=False, log=[
         'ok GitHub  demo-user', 'ok Repositories  Both clones ready', 'ok Compiler  XDK 6274',
         'ok Game image  TU8', 'ok Agents  Three models configured'])

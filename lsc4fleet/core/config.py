@@ -48,6 +48,7 @@ DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team
             'files': '',   # the one downloads folder Find files looks in for the XDK and the game image (game_files)
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'agents': [], 'report_to_map': False, 'held_popups': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
+            'usage_cutoffs': {},   # remaining % at which subscription CLIs stop (cli_limits.WINDOWS)
             'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
 # (on for a new install, see load(); an older settings.json without it keeps it off)
 # The project's repos before they moved to LSC4Team. GitHub forwards most calls, but not its search, so with the old name
@@ -352,6 +353,7 @@ def workers(s=None):
                      close=int(a.get('close') or 0), close_pct=int(a.get('close_pct', 95)),   # helper.py (PCT)
                      group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),
                      keep=int(a.get('keep', 20)), keep_week=int(a.get('keep_week', 10)),
+                     keep_month=int(a.get('keep_month', 10)),
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
                      usage_url=usage_url(a),
                      line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))

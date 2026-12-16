@@ -20,6 +20,8 @@ class Limits(unittest.TestCase):
             'other': dict(connect='claude-cli', api_model='claude-fable-5-2'),
         }))
         self.enterContext(patch.object(model_calls, 'log_call'))
+        self.real_quota = cli_agents.quota
+        self.enterContext(patch.object(cli_agents, 'quota', return_value=None))
         self.enterContext(patch.object(cli_agents.cli_capabilities, 'probe', return_value=('1.0.0', set())))
 
     def ask(self, name, test=False):
@@ -75,7 +77,7 @@ class Limits(unittest.TestCase):
         with patch.object(cli_agents, 'read_quota', side_effect=RuntimeError('401 Not authenticated')) as read:
             for worker in ('one', 'two'):
                 with self.assertRaises(cli_limits.Paused):
-                    cli_agents.quota(harness.BACKENDS[worker])
+                    self.real_quota(harness.BACKENDS[worker])
             self.assertEqual(read.call_count, 1)
         with patch.object(cli_agents, 'ask_cli') as ask, self.assertRaises(cli_limits.Paused):
             self.ask('two')

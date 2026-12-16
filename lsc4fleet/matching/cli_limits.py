@@ -1,7 +1,62 @@
-"""One active model request per installed CLI in this fleet, across workers and processes."""
-import contextlib, json, os, re, time
+"""One active model request per installed CLI in this fleet, across workers and processes.
+
+Also stops a subscription CLI before a model call when its remaining usage is exhausted or at a configured cutoff
+(settings.json `usage_cutoffs`). The worker requeues the row without counting a failed call until the window resets."""
+import contextlib, json, os, re, threading, time
 from lsc4fleet.core import config, pinning
 from lsc4fleet.matching import cli_process
+
+
+# Remaining-percent cutoff windows each subscription CLI has (settings.json usage_cutoffs[connect][window]).
+WINDOWS = {'claude-cli': ('five', 'week'), 'codex-cli': ('five', 'week'),
+           'agy-cli': ('five', 'week'), 'opencode-cli': ('five', 'week', 'month')}
+WINDOW_NAMES = {'five': '5-hour', 'week': 'weekly', 'month': 'monthly'}
+HELD = threading.local()
+
+
+def clean_cutoffs(raw):
+    """Validated {connect: {window: remaining %}}; 0 or empty entries are omitted. Raises ValueError on bad input."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError('usage_cutoffs must map a subscription CLI to its cutoff percentages')
+    out = {}
+    for connect, vals in raw.items():
+        if connect not in WINDOWS:
+            raise ValueError('unknown subscription CLI %r' % (connect,))
+        if vals is None:
+            continue
+        if not isinstance(vals, dict):
+            raise ValueError('%s cutoffs must map a window to a percentage' % connect)
+        got = {}
+        for window, value in vals.items():
+            if window not in WINDOWS[connect]:
+                raise ValueError('%s has no %s usage window' % (connect, window))
+            if value in (None, ''):
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+                raise ValueError('%s %s cutoff must be a whole percent' % (connect, window))
+            try:
+                number = int(str(value).strip()) if isinstance(value, str) else value
+            except ValueError:
+                raise ValueError('%s %s cutoff must be a whole percent' % (connect, window)) from None
+            if isinstance(number, bool) or number != int(number) or not 0 <= number <= 99:
+                raise ValueError('%s %s cutoff must be a whole percent from 0 to 99' % (connect, window))
+            if number:
+                got[window] = int(number)
+        if got:
+            out[connect] = got
+    return out
+
+
+def cutoffs(settings=None):
+    """Saved cutoffs for every subscription CLI, with 0 for windows the user left at the default."""
+    s = settings if settings is not None else config.load()
+    try:
+        raw = clean_cutoffs(s.get('usage_cutoffs'))
+    except ValueError:
+        raw = {}
+    return {connect: {w: raw.get(connect, {}).get(w, 0) for w in wins} for connect, wins in WINDOWS.items()}
 
 
 class Refused(RuntimeError):
@@ -58,28 +113,130 @@ def paused(info, test=False):
     except FileNotFoundError:
         return ''
     until = state['until']
-    if until and until <= time.time() or not until and test:
+    now = time.time()
+    if until and until <= now or not until and test:
         return ''
+    if triggers := state.get('cutoff_hold'):
+        try:
+            now_cut = cutoffs()[connect]
+        except Exception:
+            now_cut = None
+        if now_cut is not None:
+            active = []
+            for t in triggers:
+                if t.get('until') and t['until'] <= now:
+                    continue   # this window has reset since the hold was recorded
+                left, threshold = t.get('left'), now_cut.get(t.get('window'), 0)
+                low = isinstance(left, (int, float)) and (left <= 0 or threshold and left <= threshold)
+                if t.get('limited') or low:
+                    active.append(t)
+            if not active:
+                return ''   # expired, or the cutoff was lowered or disabled: the gate re-reads quota now
+            until = max((t.get('until') or 0 for t in active), default=until) or until
     action = ('until ' + time.strftime('%Y-%m-%d %H:%M', time.localtime(until)) + ' [reset %d]' % until
               if until else 'until you resolve it in the CLI and press Test in Settings')
     return '%s paused for all models after a %s, %s' % (connect, state['reason'], action)
 
 
-@contextlib.contextmanager
-def request(info, test=False):
-    """Check inside the lock so queued calls see a refusal before starting a new process."""
-    file = path(info['connect'])
-    with pinning.locked(file, secs=2000, check=lambda: cli_process.check(info)):
-        if reason := paused(info, test):
-            raise Paused(reason)
+def usage_hold(info, now=None):
+    """State to hold the CLI before a model call when a window is exhausted or at/below its cutoff, else None.
+    Reads the CLI's quota (cli_agents.quota); an unreadable quota never blocks work."""
+    connect = info.get('connect') or ''
+    if connect not in WINDOWS:
+        return None
+    from lsc4fleet.matching import cli_agents
+    try:
+        q = cli_agents.quota(info)
+    except Paused:
+        raise
+    except Exception:
+        return None
+    if not q:
+        return None
+    now = time.time() if now is None else now
+    cut = cutoffs()[connect]
+    limited = q.get('limited') if isinstance(q.get('limited'), dict) else {}
+    hits = []
+    for window in WINDOWS[connect]:
+        left = q.get(window)
+        if left is None:
+            continue
+        reset = q.get('resets' if window == 'five' else window + '_resets') or 0
+        if reset and reset <= now:
+            continue   # reading was from before its reset: it says nothing about now
+        limit_reached = bool(limited.get(window))
         try:
-            yield
-        except RuntimeError as error:
-            state = error.state if isinstance(error, Refused) else pause_for(error)
-            if state is None:
-                raise
-            config.write(file, state)
-            raise Paused(paused(info)) from None
+            left = float(left)
+        except (TypeError, ValueError):
+            continue
+        threshold = cut.get(window, 0)
+        if not limit_reached and left > 0 and not (threshold and left <= threshold):
+            continue
+        if limit_reached:
+            why = '%s limit reached' % WINDOW_NAMES[window]
         else:
-            if os.path.exists(file):
-                os.remove(file)
+            why = '%s usage %g%% left' % (WINDOW_NAMES[window], left)
+            if threshold:
+                why += ' (cutoff %d%%)' % threshold
+        until = reset + 60 if reset and reset > now else now + 300
+        hits.append((why, until, {'window': window, 'left': left, 'limited': limit_reached,
+                                  'cutoff': threshold, 'until': until}))
+    if not hits:
+        return None
+    return dict(reason='usage limit: ' + '; '.join(why for why, _, _ in hits),
+                until=max(u for _, u, _ in hits), cutoff_hold=[t for _, _, t in hits])
+
+
+def _quota_gate(info, file):
+    try:
+        state = usage_hold(info)
+    except Paused:
+        raise
+    if state:
+        config.write(file, state)
+        raise Paused(paused(info))
+
+
+def _quota_needed(info):
+    # A test can skip only the manual-recovery pause (until 0), never a known reset or cutoff.
+    return bool((info.get('connect') or '') in WINDOWS)
+
+
+@contextlib.contextmanager
+def request(info, test=False, gate=False):
+    """Check inside the lock so queued calls see a refusal before starting a new process.
+    gate=True checks subscription usage cutoffs before any model call."""
+    connect = info.get('connect') or ''
+    file = path(connect)
+    if getattr(HELD, 'connect', None) == connect:
+        yield   # already holding this CLI's lock in this thread (usage probe inside a gate)
+        return
+    with pinning.locked(file, secs=2000, check=lambda: cli_process.check(info)):
+        HELD.connect = connect
+        try:
+            if reason := paused(info, test):
+                raise Paused(reason)
+            if gate and _quota_needed(info):
+                try:
+                    _quota_gate(info, file)
+                except Paused:
+                    raise
+                except RuntimeError as error:
+                    state = error.state if isinstance(error, Refused) else pause_for(error)
+                    if state is None:
+                        raise
+                    config.write(file, state)
+                    raise Paused(paused(info)) from None
+            try:
+                yield
+            except RuntimeError as error:
+                state = error.state if isinstance(error, Refused) else pause_for(error)
+                if state is None:
+                    raise
+                config.write(file, state)
+                raise Paused(paused(info)) from None
+            else:
+                if os.path.exists(file):
+                    os.remove(file)
+        finally:
+            HELD.connect = None

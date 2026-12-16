@@ -197,6 +197,41 @@ export interface PrRow {
   held?: { text: string; url: string } | null;
 }
 
+/** The subscription CLIs with usage limits (cli_limits.WINDOWS). */
+export type SubscriptionId = 'claude-cli' | 'codex-cli' | 'agy-cli' | 'opencode-cli';
+export type UsageWindowId = 'five' | 'week' | 'month';
+export type UsageCutoffs = Partial<Record<SubscriptionId, Partial<Record<UsageWindowId, number>>>>;
+
+/** One usage window of a subscription: what is left (percent), when it resets, and the stop cutoff. */
+export interface UsageWindow {
+  id: UsageWindowId;
+  label: string;
+  left: number | null;      // remaining percent; null when a reading is unavailable
+  resets: number;           // Unix seconds; 0 when unknown
+  limited: boolean;         // the provider reported this window as rate-limited
+  cutoff: number;           // stop when remaining is at or below this percent (0: only when exhausted)
+  stale: boolean;           // the reading predates its reset and says nothing now
+}
+
+/** One subscription account as the Agents page shows it (usage_limits.usage). */
+export interface SubscriptionUsage {
+  id: SubscriptionId;
+  name: string;
+  plan: string | null;
+  src: string;
+  at: number;               // Unix seconds of the reading
+  windows: UsageWindow[];
+  cutoffs: Partial<Record<UsageWindowId, number>>;
+  paused: string;           // the CLI's pause message, or ''
+  error: string;            // why its usage could not be read, or ''
+}
+
+/** /api/state usage: subscription meters and every CLI's saved stop cutoffs. */
+export interface UsageState {
+  subscriptions: SubscriptionUsage[];
+  cutoffs: UsageCutoffs;
+}
+
 /** /api/state. Each collector's part is missing until it has read once. */
 export interface PortalState {
   now: number;
@@ -206,6 +241,7 @@ export interface PortalState {
   mycpp?: { fns: number; bytes: number };          // your functions on C++ main (standing.my_cpp_code)
   batches?: Record<string, { repo: string; done: DoneBatch[]; near: NearMiss[] }>;   // by agent
   prs?: Record<string, { repo: string; prs: PrRow[] }>;   // by repo: 'cpp', 'rust'
+  usage?: UsageState;
 }
 
 // ---- /api/settings: the settings page (settings_api.settings_view) ----
@@ -248,6 +284,7 @@ export interface AgentSettings {
   turns?: number | string;
   keep?: number | string;
   keep_week?: number | string;
+  keep_month?: number | string;
   runs?: number | string;
   early_stop?: number | string;
   near_pct?: number | string;
@@ -272,6 +309,7 @@ export interface Settings {
   max_prs: number | string;
   report_to_map: boolean;
   held_popups: boolean;
+  usage_cutoffs?: UsageCutoffs;
   agents: AgentSettings[];
 }
 
