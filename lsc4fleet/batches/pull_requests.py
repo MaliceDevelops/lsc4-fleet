@@ -7,73 +7,131 @@ from lsc4fleet.batches import checks, commits, holds, near_share, pr_text, relea
 from lsc4fleet.matching import harness, row_commit
 
 
-def open_pr(ag, b, ex):
-    if b.get('publish_intent'):
-        return publish_intent(ag,b)
+def open_pr(ag, b, ex, owner=None):
+    """Open b's PR with a commit for each of ex: True, False when none verified, 'full' at the PR limit. What goes up is
+    recorded in owner['publish_intent'] before the push, so a lost reply or a stopped run carries on with that commit and
+    branch (publish_intent) instead of opening a second PR. owner: the batch in ag.batches that keeps the record; b,
+    unless b is split's new batch, which isn't there yet."""
+    owner = b if owner is None else owner
+    if owner.get('publish_intent') and (got := publish_intent(ag, b, owner)) != 'rebuild':
+        return got
+    again = owner.get('publish_intent')   # it waited at the PR limit with its branch up: that branch takes a new commit
     b['base'] = checks.base()
     b['check'] = common.CHECKED[b['base']]
     tip, kept = commits.build(ag, b['base'], ex)
     if not kept:
+        if again:
+            with common.LOCK:
+                del owner['publish_intent']
+                common.save()
         return False
-    names = common.git(*common.CRED, 'ls-remote', '--heads', common.remote())
-    while True:
-        b['branch'] = 'work-%s-rolling-batch-%d-%s-%s' % (b['issue'], b['num'], config.me().lower(), ag.name)
-        if '/' + b['branch'] + '\n' not in names + '\n':
-            break
-        b['num'] += 1
+    if again:
+        b['num'], b['branch'] = again['num'], again['branch']
+    else:
+        names = common.git(*common.CRED, 'ls-remote', '--heads', common.remote())
+        while True:
+            b['branch'] = 'work-%s-rolling-batch-%d-%s-%s' % (b['issue'], b['num'], config.me().lower(), ag.name)
+            if '/' + b['branch'] + '\n' not in names + '\n':
+                break
+            b['num'] += 1
     with common.flock('fleet-pr', 300):   # both fleets: count and open as one step, so two can't make it four
         if open_prs() >= common.MAX_PRS:
             return 'full'
-        common.git(*common.CRED, 'push', '-q', common.remote(), '%s:refs/heads/%s' % (tip, b['branch']))
-        b['tip'], b['pushed'], b['fork'] = tip, [r['addr'] for r in kept], common.FORK
         with common.LOCK:   # rows still running: a draft, which can't merge and leave them held in no open PR (settle marks it ready)
-            b['draft'] = bool(b['running'] or b['queue'])
-        url = common.gh_body(['pr', 'create', '-R', common.CPP, '--head', common.head(b), '--base', 'main', '--title',
-                       pr_text.pr_title(ag, b),
-                       *(['--draft'] if b['draft'] else [])], pr_text.pr_body(ag, b))
-    b['pr'] = int(url.rstrip('/').split('/')[-1])
-    with common.LOCK:
-        common.save()
-    common.log('%s batch %d: PR #%d with %d rows' % (ag.name, b['num'], b['pr'], len(kept)))
+            work = dict(num=b['num'], branch=b['branch'], tip=tip, addresses=[r['addr'] for r in kept], base=b['base'],
+                        check=b['check'], fork=common.FORK, split=owner is not b,
+                        draft=bool(b['running'] or b['queue'] or again and again['draft']))
+            if again:
+                work['was'] = again['was']
+            owner['publish_intent'] = work
+            common.save()
+        push_branch(work, work.get('was'))
+        number = create_pr(ag, b, work)
+        take_pr(b, owner, work, number)
+    common.log('%s batch %d: PR #%d with %d rows' % (ag.name, b['num'], number, len(kept)))
     return True
 
 
-def publish_intent(ag,b):
-    """Reuse the saved commit on ambiguous push or PR responses, even after restart."""
-    work=b['publish_intent']
-    branch,tip=b['branch'],work['tip']
-    if not re.fullmatch(r'work-[\w.-]+',branch) or not re.fullmatch('[0-9a-f]{40}',tip):
+def publish_intent(ag, b, owner=None):
+    """Carry on a publication that didn't finish, even after a restart: take its PR if it was opened, else push the saved
+    commit and open one. At the PR limit it isn't published later as it is, being out of date by then: with nothing
+    pushed the record goes, and with its branch up, 'rebuild' tells open_pr, once there is room, to build again for it."""
+    owner = b if owner is None else owner
+    work = owner['publish_intent']
+    branch, tip = work.get('branch') or b['branch'], work['tip']
+    if not re.fullmatch(r'work-[\w.-]+', branch) or not re.fullmatch('[0-9a-f]{40}', tip):
         raise ValueError('Unexpected publication target')
-    with common.flock('fleet-pr',300):
-        prs=json.loads(common.sh(['gh','pr','list','-R',common.CPP,'--head',branch,'--state','all','--json','number,headRefOid,author']))
-        seen=next((p for p in prs if p['author']['login'].lower()==config.me().lower() and p['headRefOid']==tip),None)
-        if not seen:
-            if prs:
-                raise RuntimeError('Publication branch changed. Review '+branch)
-            if open_prs()>=common.MAX_PRS:
-                return 'full'
-            if work.get('fork','')!=common.FORK:   # push rights changed since it was saved: its branch goes where this run pushes
-                with common.LOCK:
-                    work['fork']=common.FORK
-                    common.save()
-            there=common.git(*common.CRED,'ls-remote','--heads',common.remote(),'refs/heads/'+branch).split()   # (your fork, when it pushes there)
-            if there and there[0]!=tip:
-                raise RuntimeError('Unexpected remote tip for '+branch)
-            if not there:
-                common.git(*common.CRED,'push','-q',common.remote(),tip+':refs/heads/'+branch)
-            copy=dict(b,tip=tip,pushed=work['addresses'],draft=work['draft'])
-            title='%s: %s batch %d matches %d of %d rows'%(b['issue'],ag.name.capitalize(),b['num'],len(copy['pushed']),len(b['rows']))
-            url=common.gh_body(['pr','create','-R',common.CPP,'--head',common.head(b),'--base','main','--title',title,
-                         *(['--draft'] if copy['draft'] else [])],pr_text.pr_body(ag,copy))
-            number=int(url.rstrip('/').split('/')[-1])
+    with common.LOCK:
+        work['branch'] = branch
+    ours = (tip, work.get('was'))   # (was: what the branch held before a newer commit was to replace it)
+    with common.flock('fleet-pr', 300):
+        prs = json.loads(common.sh(['gh', 'pr', 'list', '-R', common.CPP, '--head', branch, '--state', 'all', '--json',
+                                    'number,headRefOid,author']))
+        mine = [p for p in prs if p['author']['login'].lower() == config.me().lower()]
+        seen = next((p for p in mine if p['headRefOid'] == tip), None)
+        if seen:
+            number = seen['number']
         else:
-            number=seen['number']
-        with common.LOCK:
-            b.update(pr=number,tip=tip,pushed=work['addresses'],draft=work['draft'],fork=work.get('fork',''))   # (where its branch is: moved)
-            del b['publish_intent']
-            common.save()
+            if any(p not in mine or p['headRefOid'] not in ours for p in prs):
+                raise RuntimeError('Publication branch changed. Review ' + branch)
+            there = common.git(*common.CRED, 'ls-remote', '--heads', common.remote(), 'refs/heads/' + branch).split()
+            there = there[0] if there else None   # (on your fork, when it pushes there)
+            if there and there not in ours:
+                raise RuntimeError('Unexpected remote tip for ' + branch)
+            full = not prs and open_prs() >= common.MAX_PRS
+            if full or work.get('rebuild'):
+                with common.LOCK:
+                    if there:
+                        work.update(rebuild=True, was=there)
+                    else:
+                        del owner['publish_intent']
+                    common.save()
+                return 'full' if full else 'rebuild'
+            with common.LOCK:   # push rights may have changed since it was saved: its branch goes where this run pushes
+                work.update(fork=common.FORK, draft=bool(work['draft'] or b['running'] or b['queue']))
+                common.save()
+            if there != tip:
+                push_branch(work, there)
+            number = create_pr(ag, b, work)
+        take_pr(b, owner, work, number)
     common.log('Recovered PR #%d with %d verified matches' % (number, len(work['addresses'])))
     return True
+
+
+def push_branch(work, was):
+    """Push the recorded commit to its branch; was: what the branch holds now, if it is there."""
+    lease = ['--force-with-lease=refs/heads/%s:%s' % (work['branch'], was)] if was else []
+    common.git(*common.CRED, 'push', '-q', *lease, common.remote(), '%s:refs/heads/%s' % (work['tip'], work['branch']))
+
+
+def published(b, work):
+    """What b holds once the recorded commit is its PR."""
+    return dict({k: work[k] for k in ('num', 'base', 'check') if k in work}, branch=work['branch'], tip=work['tip'],
+                pushed=list(work['addresses']), draft=work['draft'], fork=work.get('fork', ''))
+
+
+def create_pr(ag, b, work):
+    """Open the PR for the recorded commit, which is on its branch; its number. b itself is left as it was."""
+    view = dict(b, **published(b, work))
+    title, body = pr_text.pr_title(ag, view), pr_text.pr_body(ag, view)
+    try:
+        url = common.gh_body(['pr', 'create', '-R', common.CPP, '--head', common.head(view), '--base', 'main', '--title',
+                              title, *(['--draft'] if view['draft'] else [])], body)
+    except RuntimeError as e:   # opened already, and `gh pr list` didn't show it yet: gh names it
+        if not (had := re.search(r'already exists:\s*\S+/pull/(\d+)', str(e))):
+            raise
+        common.gh_body(['pr', 'edit', had[1], '-R', common.CPP, '--title', title], body)
+        return int(had[1])
+    return int(url.rstrip('/').split('/')[-1])
+
+
+def take_pr(b, owner, work, number):
+    """b has its PR. split's new batch isn't saved yet, so there the record stays until split saves both at once."""
+    with common.LOCK:
+        b.update(published(b, work), pr=number)
+        if owner is b:
+            del b['publish_intent']
+            common.save()
 
 
 def open_prs():
@@ -102,7 +160,8 @@ def finalize(ag, b):
         return
     if not ex and tail:
         return   # nothing to open a PR with yet, so the running rows can't be named in one: wait for them
-    if ex and not b['pr'] and (n := open_prs()) >= common.MAX_PRS:   # nextbatch won't hand out more until these rows are in a PR
+    fresh = not b.get('publish_intent')   # (a started publication goes on: its PR may be open, and be what fills the limit)
+    if ex and not b['pr'] and fresh and (n := open_prs()) >= common.MAX_PRS:   # nextbatch won't hand out more until these rows are in a PR
         return pr_wait(ag, b, n)
     for r in ex:
         r['issue'] = b['issue']
@@ -113,7 +172,10 @@ def finalize(ag, b):
         return pr_wait(ag, b, common.MAX_PRS)
     if ex and not b['pr'] and not got and tail:
         return
-    releases.release(ag, b, [r for r in ex if r['addr'] not in b['pushed'] and r['addr'] not in b['released']])
+    # Release what the commit left out. Not after carrying on an earlier one, or with a PR from before this call: a match
+    # not in it may have come in since, and goes up as a late one (settle).
+    if got and fresh or not b['pr']:
+        releases.release(ag, b, [r for r in ex if r['addr'] not in b['pushed'] and r['addr'] not in b['released']])
     if b['pr'] and not b.get('noted'):
         common.gh_body(['issue', 'comment', b['issue'], '-R', common.CPP],
                 'Note: #%d opens %s batch %d: %d of %d rows match, %d released%s.\n\nAgent: %s'

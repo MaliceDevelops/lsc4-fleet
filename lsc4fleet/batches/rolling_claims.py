@@ -53,15 +53,21 @@ def may_claim(ag):
 def split(ag, b, new=()):
     """What a rolling batch finished leaves it as a batch of its own, whose PR tick then settles and marks ready. The rows
     still running go on under a new number: with new, matches not in the old PR yet, in a draft PR that is opened first,
-    so each running row is named in an open PR throughout. b stays the same dict: its workers hold it."""
+    so each running row is named in an open PR throughout. b stays the same dict: its workers hold it. A new PR that
+    didn't finish opening is recorded on b (open_pr), and this is called again until it has."""
+    work = b.get('publish_intent')
+    for r in new:
+        r['issue'] = b['issue']
     with common.LOCK:
         mine = {r['addr'] for r in new} | set(b['running']) | set(b['queue'])
-        nxt = dict(b, num=max(x['num'] for x in ag.batches) + 1, rows=[r for r in b['rows'] if r[1] in mine],
+        nxt = dict(b, num=work['num'] if work else max(x['num'] for x in ag.batches) + 1, rows=[r for r in b['rows'] if r[1] in mine],
                    results={r['addr']: r for r in new}, pushed=[], released=[], release_urls=[], pr=None, branch=None,
                    tip=None, base=None, carried=[], told=None, draft=False)   # (running and queue are b's own: they go on meanwhile)
-    if new and (got := pull_requests.open_pr(ag, nxt, new)) is not True:
+        nxt.pop('publish_intent', None)
+    if new and (got := pull_requests.open_pr(ag, nxt, new, b)) is not True:
         return got
     with common.LOCK:
+        b.pop('publish_intent', None)   # saved below with the new PR, never one without the other
         gone = set(b['pushed']) | set(b['released'])
         done = dict(b, rows=[r for r in b['rows'] if r[1] in gone], results={a: r for a, r in b['results'].items() if a in gone},
                     running={}, queue=[], line={}, final=True, settled=not new)   # (without new its PR was closed or merged by hand)
@@ -89,10 +95,16 @@ def advance(ag, b):
     with common.LOCK:
         idle, missed = not (b['running'] or b['queue']), [r for r in b['results'].values() if not r['exact'] and r['addr'] not in b['released']]
         new, room = common.late(b), not b['queue'] and free_slots(ag) >= refill(ag)
+    pending = b.get('publish_intent')
+    if pending and pending.get('split'):   # finish that PR first: its matches must not be pushed to the old one
+        releases.release(ag, b, missed)
+        if split(ag, b, new) == 'full':
+            return pull_requests.pr_wait(ag, b, common.MAX_PRS)
+        return common.doing(ag, None)
     if idle:   # nothing more came in: its PR closes it
         return pull_requests.finalize(ag, b)
     room = room and bool(b['pr'] or new) and may_claim(ag)
-    if not (room or len(missed) + len(new) >= SWEEP or (missed or new) and time.time() - b.setdefault('swept', time.time()) >= SWEEP_SECS):
+    if not (pending or room or len(missed) + len(new) >= SWEEP or (missed or new) and time.time() - b.setdefault('swept', time.time()) >= SWEEP_SECS):
         return
     b['swept'] = time.time()
     releases.release(ag, b, missed)
@@ -103,7 +115,7 @@ def advance(ag, b):
     if new:
         full = False
         if not b['pr']:
-            if (n := pull_requests.open_prs()) >= common.MAX_PRS:
+            if not pending and (n := pull_requests.open_prs()) >= common.MAX_PRS:
                 return pull_requests.pr_wait(ag, b, n)
             common.doing(ag, 'batch %d: opening its draft PR (%d matches, the other rows go on)' % (b['num'], len(new)))
             full = pull_requests.open_pr(ag, b, new) == 'full'
@@ -116,7 +128,8 @@ def advance(ag, b):
         if full:   # the other fleet opened one meanwhile
             return pull_requests.pr_wait(ag, b, common.MAX_PRS)
         common.doing(ag, None)
-        releases.release(ag, b, [r for r in new if r['addr'] not in b['pushed'] and r['addr'] in b['results']])   # left out of the PR (build says why)
+        if not pending:   # (carrying on an earlier commit, a match not in it may be newer: it goes up with the next push)
+            releases.release(ag, b, [r for r in new if r['addr'] not in b['pushed'] and r['addr'] in b['results']])   # left out of the PR (build says why)
     if b['pr']:
         pull_requests.tell(ag, b)
         if room and may_claim(ag):
