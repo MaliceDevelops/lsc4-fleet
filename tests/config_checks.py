@@ -12,6 +12,14 @@ BASE_PY = getattr(sys, '_base_executable', sys.executable)   # the self-tests' P
 # launcher that, ended, ends all under it, so a test of ending a tree would pass with no tree ending done
 
 
+def open_to_users(d):
+    """d, with Users let change it: another account may. A folder the tests make is only theirs, and an admin's
+    when they run as one: GitHub's runner runs them elevated, so its new folders belong to Administrators."""
+    subprocess.run([cfg.WINDIR + '\\System32\\icacls.exe', d, '/grant', '*S-1-5-32-545:(OI)(CI)M', '/Q'], capture_output=True,
+                   creationflags=cfg.NOWIN, check=True)
+    return d
+
+
 def selftest_find():
     """Started from Git Bash, git is still Git for Windows' cmd/git.exe (find)."""
     keep = cfg.FIND_PATH
@@ -311,8 +319,8 @@ def selftest_r12():
             pinning.exe('codex'); assert False
         except RuntimeError as e:
             assert "Codex isn't run here" in str(e)
-        acls.CODEX_POLICY = tempfile.mkdtemp().replace('\\', '/')   # yours, not an admin's: open too
-        assert 'may be changed by' in acls.policy('codex')
+        acls.CODEX_POLICY = open_to_users(tempfile.mkdtemp().replace('\\', '/'))   # one another account may change: open too
+        assert 'may be changed by' in acls.policy('codex'), acls.policy('codex')
         acls.CODEX_POLICY = cfg.WINDIR.replace('\\', '/') + '/System32/drivers/etc'   # an admin's, with an admin's folder above it, and
         assert 'holds settings it must obey (hosts, sha256 ' in acls.policy('codex')   # files in it: once OK'd, Codex runs
         pinning.pin_ok(mine(pinning.SETTINGS['codex']))
@@ -569,7 +577,8 @@ def selftest_r14():
         except RuntimeError as e:
             assert "OpenCode isn't run here" in str(e)
         os.makedirs(acls.OPENCODE_POLICY + '/plugin')
-        assert 'may be changed by' in acls.policy('opencode')   # yours, not an admin's
+        open_to_users(acls.OPENCODE_POLICY)   # one another account may change
+        assert 'may be changed by' in acls.policy('opencode'), acls.policy('opencode')
         acls.who_may = lambda *a, **k: []   # (as if an admin's)
         assert acls.policy('opencode') == '' and pinning.exe('opencode').startswith(pinning.RUN + '/opencode-')
         f, g = acls.OPENCODE_POLICY + '/opencode.json', acls.OPENCODE_POLICY + '/plugin/x.js'
