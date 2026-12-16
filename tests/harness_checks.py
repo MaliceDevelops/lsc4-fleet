@@ -584,6 +584,8 @@ def selftest_lockdown():
         assert tuple(cli_agents.codex_windows({'primary': {'usedPercent': 95, 'windowDurationMins': mins}})[k] for k in ('five', 'week')) == want, mins
     assert 'model_reasoning_effort="xhigh"' in cli_agents.cli_cmd({'connect': 'codex-cli', 'api_model': '', 'effort': 'max'}, 'W', 'H')[0] and not any(
         'effort' in x for x in cli_agents.cli_cmd({'connect': 'codex-cli', 'api_model': ''}, 'W', 'H')[0])
+    assert cli_agents.cli_cmd({'connect': 'claude-cli', 'api_model': '', 'effort': 'xhigh'}, 'W', 'H')[0][-2:] == ['--effort', 'xhigh'] and \
+        '--effort' not in cli_agents.cli_cmd({'connect': 'claude-cli', 'api_model': ''}, 'W', 'H')[0]
     for c in ('opencode-cli', 'claude-cli', 'codex-cli', 'agy-cli'):   # the review's case: a model that starts with '-' stays a value
         argv = cli_agents.cli_cmd({'connect': c, 'api_model': '--share'}, 'W', tempfile.mkdtemp())[0]
         assert '--model=--share' in argv and '--share' not in argv and '-m' not in argv, argv
