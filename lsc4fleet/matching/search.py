@@ -9,7 +9,9 @@ containers) and the model's replies are what takes the time:
 - a row that ends a few instructions short can get local tries (`local_tries`, off by default): compiler barriers between
   its statements, no model call;
 - a row no compile can match (harness_feedback.cannot_match: the inside of another function, or a word that is no
-  instruction) is not tried.
+  instruction) is not tried;
+- a row at CLOSE or more that has gone TRICKS_AFTER compiles without a better score is sent, once, the fix lines from
+  issue #428 most like it (tricks.py; off for an agent with `"tricks": 0`).
 
 harness.work() calls work_row() here for such an agent. It takes the same row and returns the same result, writes the
 same files and events, and an EXACT is still match.py's verdict alone.
@@ -18,7 +20,7 @@ Tests: python -I tests/test_search.py"""
 import collections, itertools, json, os, re, sys, time
 from lsc4fleet.core import source_rules
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness
-from lsc4fleet.matching import harness_feedback
+from lsc4fleet.matching import harness_feedback, tricks
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -26,6 +28,9 @@ REPEATS = 4          # this many known listings in a row: start over
 STALE = 6            # this many replies in a row without a new listing: the row is done
 STRETCH, RISING = 10, 6   # up to 10 compiles past the budget while the best rose within the last 6
 CLOSE, LONGEST = 0.8, 5 * 3600   # with the agent's `early_stop`: a row this close keeps its whole budget, and none goes on longer (seconds)
+# in 4 hours of 6 Muse keys on 2026-12-16, 22% of replies went to rows at 80% or more that had gone 20 compiles
+# without a better score; 19 of those 304 rows matched in the end
+TRICKS_AFTER = 20
 GIVEUP = 100         # with `early_stop`: a row not yet CLOSE stops after this many compiles in all (or early_stop's, if more), rising or not
 # local tries per row (the agent's `local_tries`), on sources at most 6 instructions from the game's. Off by default:
 # in batches 15-38 the barrier tries ran 6,823 compiles on 203 rows and settled none (a local test of 1,557 earlier: none either).
@@ -320,7 +325,7 @@ def work_row(args, guide, matched, row):
     s = Search(files)
     if best[1]:
         s.add(best[1], best[2], best[3], 'your best source from before', best[4], counts=False)
-    start, probes, told = best[0], len(files), set()
+    start, probes, told, tricked = best[0], len(files), set(), False
     carry = {} if ticket else getattr(args, 'carry', None) or {}   # (fleet.history: what it had before a restart)
     model_calls.log_event(args, 'start', addr, n, best=best, out=best[4],   # (the portal's counts go on from carried)
                           **({'carried': [getattr(args, 'used', 0), carry.get('replies', 0)]} if carry else {}))
@@ -436,6 +441,8 @@ def work_row(args, guide, matched, row):
                          'callee\'s signature, not the line order.' % s.repeats)
         if top:
             notes.append(tips(guide, top.out, told).strip())
+        if not tricked and not ticket and s.best and info.get('tricks', 1) and s.runs - s.rose >= TRICKS_AFTER:
+            tricked = stuck_note(args, addr, s, notes)
         talk.add(reply, '\n'.join(x for x in notes if x), s)
         if ticket:
             ticket.checkpoint(best, s)
@@ -468,6 +475,22 @@ def work_row(args, guide, matched, row):
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)
     return r
+
+
+def stuck_note(args, addr, s, notes):
+    """Add the fix lines most like a close row that stopped gaining; whether it was close (then it is not looked at
+    again: they stay in its conversation until that is folded)."""
+    eq, tot, _ = compile_compare.score(s.best.out)
+    if not tot or eq / tot < CLOSE:
+        return False
+    try:
+        text, picked = tricks.note(addr, s.best.src, compile_compare.aligned(s.best.out)[2])
+    except Exception:   # (a library being written, say: the row goes on without them)
+        return True
+    if text:
+        notes.append(text.strip())
+        tricks.given(args.worker, addr, picked, '%d/%d' % (eq, tot))
+    return True
 
 
 def brief(t):

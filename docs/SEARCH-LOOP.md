@@ -19,6 +19,7 @@ Use it when the model's replies take much longer than a compile does: a slow or 
 | When it is stuck | a second conversation | starts over after 4 known listings in a row or a third of the budget without progress, by turns from scratch and from the best source |
 | It ends early | never | after 6 replies in a row without a new listing |
 | The guide | all of it, once | the same, and its lines closest to what still differs |
+| A close row that stopped gaining | nothing | once, the fix lines from issue #428 most like it (below) |
 | After a miss by 1-6 instructions | nothing | with `local_tries`, up to that many compiles that add compiler barriers between statements, without the model (off by default) |
 
 Everything else is shared: the packet, the rules, saved sources, scores, events, results and commits. `match.py` alone
@@ -38,7 +39,8 @@ reported back and not compiled.
 
 ## Settings
 
-`loop` and `runs` (**Tries per function**) and `early_stop` are under the agent's More options; `local_tries` is set by hand in its entry.
+`loop` and `runs` (**Tries per function**) and `early_stop` are under the agent's More options; `local_tries` and
+`tricks` are set by hand in its entry.
 
 | Setting | Default | |
 |---|---|---|
@@ -46,6 +48,7 @@ reported back and not compiled.
 | `runs` | by size | the compile budget per row, and as many replies. A row still ends early after a fifteenth of it (at least 6) in replies in a row without a new listing |
 | `early_stop` | empty | **Stop early after**: a row below 80% stops after this many compiles in a row without a better score, or after 100 compiles in all (this many, if more), and any row after 5 hours. A closer row keeps its whole budget: its next gain is often the match |
 | `local_tries` | 0 | the barrier compiles after a near miss; 0 turns them off |
+| `tricks` | 1 | 0: no fix lines from issue #428 for close rows that stopped gaining |
 
 The PR states the budget that was used, counts every compile as a run, and names the rows a barrier settled.
 
@@ -54,3 +57,20 @@ times in the end, while such rows took 15% of all compiles. Scores rise a word a
 them. Why barriers are off: in those batches they ran 6,823 compiles on 203 rows and settled none. Swapping the two sides of
 a sum or product instead is no help either: cl orders those operands itself (each of 31 such swaps of saved near misses
 compiled to the listing it came from, and none of 456 settled a row).
+
+## Fix lines for a close row that stopped gaining
+
+Issue #428 of the C++ repo holds, for each hard function a merged PR matched, the change that turned its closest miss
+into EXACT: 1,194 of them on 2026-12-16, after renames and comment-only changes are left out. `HOW-TO-MATCH.md` keeps
+the shapes that recur. The rest, about 300,000 characters, would crowd every prompt, so `tricks.py` gives them only
+where they can help: a row at 80% or more that has gone 20 compiles without a better score is sent, once, the 12-16
+fix lines most like it (about 4,000 characters). Like it means a callee or global it names that few fix lines name, a
+function near it in the image, a construct its source has that a fix took out, or an instruction that still differs
+here that a hand-written fix line names, with at most three of one kind.
+
+The library is `state/tricks.json`, read again from the issue with `gh` when it is missing or 6 hours old; until the
+first read a row goes on without it. Each row that got some is a line of `state/tricks-given.jsonl`, to count later
+whether they helped.
+
+Why: in 4 hours of 6 Muse keys on 2026-12-16, 22% of all replies went to such rows (304 of them), and 19 of those
+rows matched in the end.

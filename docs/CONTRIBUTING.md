@@ -82,6 +82,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `seeds.py` | Starting a row from earlier work: a kept best source or a shared near miss |
 | `row_commit.py` | An exact row into the worktree, in one commit |
 | `search.py` | The other way to match a row (an agent's `loop: search`): several compiles out of each reply |
+| `tricks.py` | For the search loop's close rows that stopped gaining: the fix lines from issue #428 most like them |
 | `helper.py` | Close-miss helpers: a strong model takes the rows another agent came close on |
 | `sandbox.py` | Compiles inside a Docker container (the `sandbox` setting) |
 
