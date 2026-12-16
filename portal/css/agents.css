@@ -251,3 +251,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 .log[aria-busy=true]{min-height:430px}
 #mode:empty{display:none}
 .hist li.none,.nearList li.none{display:block;color:var(--muted)}
+
+/* ---- Overnight mode never ran on this PC (main.ts sets .noOvernight): its Muse, Sonnet and Opus parts hide ---- */
+.noOvernight .solvers,.noOvernight .quota,.noOvernight #standing .foot,
+.noOvernight .ovn,.noOvernight .sizeRow .sub.ovn{display:none}
+@container standing (min-width:741px){.noOvernight .sizeRow{grid-template-columns:88px minmax(140px,1fr) 50px 190px}}
