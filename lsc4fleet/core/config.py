@@ -95,7 +95,7 @@ PRESETS = {
                           '6.3-astra', '6.2-astra', '6.2-sol', '6.1-terra', '6.1-sol', '6-astra', '6-sol', '6-luna', '5.6-luna')],
                       size_defaults=[('luna', _SMALL), ('terra', _SMALL), ('sol', _MEDIUM), ('6-astra', _LARGE),
                                      ('6.2-astra', _LARGE), ('astra', _LARGEST), ('', _MEDIUM)]),
-    'agy-cli': dict(label='Antigravity CLI', connect='agy-cli', api_model='gemini-4-neon-high', nokey=True,
+    'agy-cli': dict(label='Antigravity CLI', connect='agy-cli', api_model='gemini-4-neon-high', nokey=True, logo='antigravity.svg',
                     models=[('gemini-4-neon-high', 'Gemini 4 Neon High')],
                     size_defaults=[('lite', _SMALL), ('low', _SMALL), ('flash', _SMALL), ('high', _LARGEST),
                                    ('pro', _LARGE), ('neon', _LARGE), ('', _MEDIUM)]),
