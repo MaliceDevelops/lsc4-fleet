@@ -302,6 +302,7 @@ export interface AgentSettings {
 
 /** settings.json, as far as the page reads or sets it (the rest goes back to the server as it came). */
 export interface Settings {
+  files?: string;   // the one downloads folder Find files looks in (game_files)
   xdk: string;
   image: string;
   cpp_repo: string;

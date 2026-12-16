@@ -12,7 +12,7 @@ config.token_file(): only this user can read it), takes POSTs only from its own 
 and never returns a key.
 """
 import argparse, hmac, http.server, json, os, re, subprocess, threading, time
-from lsc4fleet.core import acls, config, pinning
+from lsc4fleet.core import acls, config, game_files, pinning
 from lsc4fleet.portal import batch_views, page_state, portal_build, pr_alerts
 from lsc4fleet.map import board_payload, map_pairing, report
 from lsc4fleet.portal import sessions, settings_api
@@ -149,6 +149,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 kind, agent = body.get('kind'), body.get('agent', '')
                 fn = {'check': lambda say: config.check(lambda r: say(settings_api.check_line(r))),
                       'setup': config.setup_repos,
+                      'find': game_files.find_files,
                       'test': lambda say: settings_api.test_agent(agent, say),
                       'dryrun': lambda say: settings_api.dry_run(agent, say)}.get(kind)
                 if not fn:
