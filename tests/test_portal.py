@@ -71,6 +71,27 @@ class HeldPRs(unittest.TestCase):
         self.assertEqual(out['cpp']['prs'][0]['held'], {'text': 'held', 'url': 'c'})
         alert.assert_not_called()
 
+    def test_held_popups_on_alerts_once(self):
+        def lists():
+            return [[{'number': 6, 'title': 't', 'state': 'OPEN', 'isDraft': False, 'createdAt': 'x', 'mergedAt': None,
+                      'closedAt': None, 'url': 'u', 'body': '', 'headRefName': 'b'}], [],
+                    [{'number': 6, 'url': 'u', 'commits': [], 'comments': [
+                        {'author': {'login': 'team'}, 'createdAt': '2026-12-15T06:30:00Z', 'body': 'HOLD: fix x\nmore',
+                         'url': 'c6'}]}], []]
+        for _ in range(2):
+            out = lists()
+            with mock.patch.object(page_state, 'REPOS', {'cpp': 'o/r'}), \
+                    mock.patch.object(pr_alerts.config, 'me', lambda: 'me'), \
+                    mock.patch.object(pr_alerts.config, 'load', lambda: {'held_popups': True}), \
+                    mock.patch.object(page_state, 'run', lambda cmd: json.dumps(out.pop(0))), \
+                    mock.patch.object(pr_alerts, 'alert') as alert:
+                pr_alerts.prs()
+            calls = alert.call_args_list
+            if _ == 0:
+                self.assertEqual([c.args for c in calls], [('held', 'cpp', 'HOLD: fix x', 6, 'c6')])
+            else:
+                alert.assert_not_called()   # once per comment
+
 
 class Pages(unittest.TestCase):
     """The Agents page is the portal's home; the old Overview and Workers addresses lead there."""

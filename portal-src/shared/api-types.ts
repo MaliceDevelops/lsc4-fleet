@@ -309,6 +309,7 @@ export interface Settings {
   portal_port: number | string;
   max_prs: number | string;
   report_to_map: boolean;
+  held_popups: boolean;
   agents: AgentSettings[];
 }
 

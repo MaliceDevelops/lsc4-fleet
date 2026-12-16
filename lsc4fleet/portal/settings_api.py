@@ -173,6 +173,8 @@ def save_settings(new):
             s[k] = int(new[k])
     if 'report_to_map' in new:   # report.py reads it every 3 s: no restart
         s['report_to_map'] = new['report_to_map'] is True
+    if 'held_popups' in new:   # pr_alerts reads it each minute: no restart
+        s['held_popups'] = new['held_popups'] is True
     if 'agents' in new:
         agents, seen = [], set()
         for a in new['agents']:

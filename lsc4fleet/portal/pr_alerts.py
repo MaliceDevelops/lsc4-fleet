@@ -1,5 +1,6 @@
 """Pull requests: the fleet's open and recent PRs on both repos (the prs collector), and a desktop alert when
-one is merged or closed. A comment that holds one shows in full on the Agents page, with no alert."""
+one is merged or closed. A comment that holds one shows on the Agents page, and as an alert only with Settings'
+held_popups on."""
 import json, os, re, subprocess, sys, time
 from lsc4fleet.core import config, pinning
 from lsc4fleet.portal import page_state
@@ -68,7 +69,7 @@ def alert(kind, repo, title, n=None, url=None):
         page_state.LATEST['alerts'].append({'id': NEXT_ID[0], 'kind': kind, 'repo': repo, 'n': n, 'title': title, 'url': url,
                             't': time.time()})
         del page_state.LATEST['alerts'][:-30]
-    head = {'merged': 'PR merged', 'closed': 'PR closed without merging'}.get(kind, kind)
+    head = {'merged': 'PR merged', 'closed': 'PR closed without merging', 'held': 'PR held: read the comment'}.get(kind, kind)
     toast('%s: %s #%s' % (head, repo, n) if n else head, title)
 
 
@@ -90,7 +91,10 @@ def prs():
         mine = {p['number']: p for p in json.loads(page_state.run(['gh', 'pr', 'list', '-R', repo, '--author', ME, '--state', 'open',
                                                         '--limit', '30', '--json', 'number,url,comments,commits']))}
         for r in rows:
-            r['held'] = held(mine[r['number']], ME) if r['number'] in mine else None   # on the Agents page, no toast
+            h = r['held'] = held(mine[r['number']], ME) if r['number'] in mine else None   # on the Agents page
+            if h and config.load().get('held_popups') and 'held:' + h['url'] not in SEEN:   # once per comment, if asked for
+                SEEN['held:' + h['url']] = 1
+                alert('held', key, h['text'].split('\n')[0][:300], r['number'], h['url'])
         claims = json.loads(page_state.run(['gh', 'issue', 'list', '-R', repo, '--assignee', ME, '--state', 'open', '--limit', '20',
                                  '--json', 'number,title,updatedAt,url']))
         out[key] = {'repo': repo, 'prs': rows, 'claims': claims}

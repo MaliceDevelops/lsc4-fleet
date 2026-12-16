@@ -300,6 +300,7 @@ export function readForm(view: SettingsView): Settings {
   const settings: Settings = { ...view.settings };
   for (const id of TOP_FIELDS) settings[id] = byId(id, HTMLInputElement).value;
   settings.report_to_map = byId('report_to_map', HTMLInputElement).checked;
+  settings.held_popups = byId('held_popups', HTMLInputElement).checked;
   settings.agents = queryAll('.agent-form', HTMLElement).flatMap(form => {
     const saved = view.settings.agents[Number(form.dataset.i)];
     return saved ? [readAgent(form, saved)] : [];
@@ -311,6 +312,7 @@ export function readForm(view: SettingsView): Settings {
 export function fillTopFields(settings: Settings): void {
   for (const id of TOP_FIELDS) byId(id, HTMLInputElement).value = String(settings[id] ?? '');
   byId('report_to_map', HTMLInputElement).checked = settings.report_to_map;
+  byId('held_popups', HTMLInputElement).checked = settings.held_popups;
 }
 
 /** A new agent with a provider's defaults, named after it (muse, muse2 ...) so the name isn't taken. */
