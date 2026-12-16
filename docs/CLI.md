@@ -30,6 +30,9 @@ or conversation history. The link is removed when the call exits.
 
 Choose reasoning effort in Settings. Leave it at Default to let the provider decide. When effort is configured,
 the search loop can adjust it for individual attempts. An older CLI without the effort option needs Default.
+Antigravity model IDs can include an effort suffix such as `gemini-4-neon-high`; the fleet sends the base model
+with the selected reasoning effort so a different effort does not conflict with the suffix. `max` is sent as
+`xhigh` for Antigravity.
 
 Set `LSC4_AGY_TRANSPORT` before launching the fleet. Restart running workers for changes to take effect.
 
