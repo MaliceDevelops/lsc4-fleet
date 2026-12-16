@@ -235,6 +235,7 @@ export interface AgentSettings {
   harness_profile?: string;
   effort?: string;
   share_near?: boolean;
+  near_first?: boolean;
   size_bands?: string[];
   routes?: Record<string, Route>;
   min_bytes?: number | string;

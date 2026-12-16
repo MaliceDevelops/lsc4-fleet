@@ -191,7 +191,7 @@ def save_settings(new):
 
 AGENT_FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
                 'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'harness_profile', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
-                'ramp', 'rolling', 'share_near', 'near_pct', 'adaptive', 'stream', 'effort', 'usd_per_hour', *HELP)
+                'ramp', 'rolling', 'share_near', 'near_pct', 'near_first', 'adaptive', 'stream', 'effort', 'usd_per_hour', *HELP)
 
 
 def _updated_agent(agent, patch):
@@ -199,7 +199,7 @@ def _updated_agent(agent, patch):
     allowed = (set(AGENT_FIELDS) - {'max_bytes'}) | {'size_bands', 'routes'}
     if not isinstance(patch, dict) or set(patch) - allowed:
         raise ValueError('Use editable agent fields only for %s. Names and keys are separate.' % agent['name'])
-    for key in ('enabled', 'rolling', 'adaptive', 'share_near', 'stream'):
+    for key in ('enabled', 'rolling', 'adaptive', 'share_near', 'stream', 'near_first'):
         if key in patch and not isinstance(patch[key], bool):
             raise ValueError('%s: %s must be true or false.' % (agent['name'], key))
     for key in ('api_model', 'model', 'litellm_model', 'base_url', 'preset', 'connect', 'helps'):
@@ -270,6 +270,10 @@ def _save_settings(new):
                 raise ValueError('agent %s: share_near must be true or false' % name)
             if old.get(name, {}).get('share_near') is False:
                 b.setdefault('share_near', False)   # keep an opt-out when a client omits the switch
+            if 'near_first' in b and not isinstance(b['near_first'], bool):
+                raise ValueError('agent %s: near_first must be true or false' % name)
+            if old.get(name, {}).get('near_first') is False:
+                b.setdefault('near_first', False)   # keep an opt-out when a client omits the switch
             if b.get('stream') is not True:
                 b.pop('stream', None)
             claude_extra = b['connect'] == 'claude-cli' and b.get('effort') == 'xhigh'
@@ -396,20 +400,22 @@ def dry_run(name, say):
     if os.path.exists(common.STATE_DIR + '/fleet-rn.lock'):
         say("waiting for the fleet's claim to finish (it holds the Rust repo's clone)")
     with common.RUST_CLONE_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE):
-        say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (about a minute)')
+        say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (under a minute)')
         config.git('fetch', '-q', 'origin', 'main', cwd=config.RUST_CLONE)
         if held := tools_hold.tools_held():   # the team changed tools/: none of it runs until you OK it on this page
             say("not run: the %s tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them. "
                 "OK them at the top of this page first." % ' and '.join(
                 {'cpp': "C++ repo's", 'rust': "Rust repo's"}[w] for w in held))
             return False
-        ranges = function_sizes.ranges(function_sizes.for_agent(name))
+        agent = function_sizes.for_agent(name)
+        ranges = function_sizes.ranges(agent)
         if not ranges:
             say('No sizes selected. New claims are off.')
             return True
         with tools_hold.rust_stage() as (root, env, _):
             with open(root + '/tools/nextbatch.py', encoding='utf-8') as f:
-                src, applied = claiming.picker_source(f.read(), ranges=ranges)
+                src, applied = claiming.picker_source(f.read(), ranges=ranges,
+                                                      near_first=function_sizes.near_first(agent))
             if not applied:
                 raise RuntimeError('Upstream picker changed. Review the size filters.')
             tool = root + '/tools/.nextbatch-fleet.py'

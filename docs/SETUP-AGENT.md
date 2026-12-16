@@ -264,7 +264,7 @@ minutes.
 | `is not enabled or has no key yet` | save the agent with `enabled = $true`, add its key |
 
 **Dry-run its claim:** `Send-Portal /api/job @{ kind = 'dryrun'; agent = 'deepseek' } | Out-Null; Wait-PortalJob 'dryrun:deepseek'`.
-It takes about a minute and posts nothing. It shows the rows the agent would get, or why it can't have any:
+It takes under a minute and posts nothing. It shows the rows the agent would get, or why it can't have any:
 
 | nextbatch says | What to do |
 |---|---|
