@@ -17,9 +17,6 @@ const PARTS: [part: Part, name: string, meaning: string][] = [
   ['out', 'Not available', 'Network (not handed out yet), named in an open pull request, or SDK-supplied / not here yet'],
 ];
 
-/** Muse's rows go up to this size: a line under that size's bar says so. */
-const MUSE_MAX_BYTES = 512;
-
 /** Bytes, short: 950 B, 12 KB, 1.25 MB. */
 function bytesText(n: number): string {
   if (n >= 1e6) return (n / 1e6).toFixed(2) + ' MB';
@@ -85,8 +82,7 @@ function sizeRowHtml(size: SizeRow): string {
     (size.held ? ` · <b>${formatCount(parts.open ?? 0)}</b> open to you` : '') + '</span>' +
     `<span class="sub" title="${escapeHtml(museTitle)}">` +
     (muse ? `Muse <b>${percentOf(muse.exact, muse.tried)}</b> of ${formatCount(muse.tried)} tried` : 'Muse: not tried') +
-    '</span></div>' +
-    (size.hi === MUSE_MAX_BYTES ? `<div class="capLine">Muse takes rows up to ${MUSE_MAX_BYTES} B</div>` : '');
+    '</span></div>';
 }
 
 /** Redraws the card; until the sizes or your matches have been counted once, it says it is counting. */
