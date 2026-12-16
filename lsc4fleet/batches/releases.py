@@ -78,6 +78,7 @@ def release(ag, b, misses, why=None):
            % (ag.name.capitalize(), b['num'], len(misses), spent(ag, misses), config.me()), '']
     for r in misses:
         out.append('- %s: %s' % (r['addr'], 'not tried: ' + r['skipped'] if r.get('skipped') else 'not started' if r.get('untried') else
+                                 'not finished' if r.get('unfinished') else
                                  'still running on %s, not finished' % r['stopped'] if r.get('stopped') else
                                  'the model calls kept failing; not tried' if r.get('error') else
                                  'best %s.%s%s' % (r['score'], ' First differing words: ' + words(r['diff']) if r.get('diff') else '',
@@ -88,6 +89,7 @@ def release(ag, b, misses, why=None):
     with common.LOCK:   # saved as it posts: a restart before some later save posted the same release again
         b['released'] += [r['addr'] for r in misses]
         b.setdefault('release_urls', []).append(url)
+        common.touch(ag)
         common.save()
     common.log('%s batch %d: released %d (%s)' % (ag.name, b['num'], len(misses), url))
 

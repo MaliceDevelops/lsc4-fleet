@@ -46,10 +46,11 @@ def open_pr(ag, b, ex, owner=None):
             if again:
                 work['was'] = again['was']
             owner['publish_intent'] = work
+            common.touch(ag)
             common.save()
         push_branch(work, work.get('was'))
         number = create_pr(ag, b, work)
-        take_pr(b, owner, work, number)
+        take_pr(ag, b, owner, work, number)
     common.log('%s batch %d: PR #%d with %d rows' % (ag.name, b['num'], number, len(kept)))
     return True
 
@@ -73,6 +74,10 @@ def publish_intent(ag, b, owner=None):
         seen = next((p for p in mine if p['headRefOid'] == tip), None)
         if seen:
             number = seen['number']
+            # its text as of now: rows released since it opened (idle_release, which had no PR to edit) must not stay named
+            view = dict(b, **published(b, work))
+            common.gh_body(['pr', 'edit', str(number), '-R', common.CPP, '--title', pr_text.pr_title(ag, view)],
+                           pr_text.pr_body(ag, view))
         else:
             if any(p not in mine or p['headRefOid'] not in ours for p in prs):
                 raise RuntimeError('Publication branch changed. Review ' + branch)
@@ -95,7 +100,7 @@ def publish_intent(ag, b, owner=None):
             if there != tip:
                 push_branch(work, there)
             number = create_pr(ag, b, work)
-        take_pr(b, owner, work, number)
+        take_pr(ag, b, owner, work, number)
     common.log('Recovered PR #%d with %d verified matches' % (number, len(work['addresses'])))
     return True
 
@@ -127,12 +132,14 @@ def create_pr(ag, b, work):
     return int(url.rstrip('/').split('/')[-1])
 
 
-def take_pr(b, owner, work, number):
+def take_pr(ag, b, owner, work, number):
     """b has its PR. split's new batch isn't saved yet, so there the record stays until split saves both at once."""
     with common.LOCK:
         b.update(published(b, work), pr=number)
         if owner is b:
             del b['publish_intent']
+        common.touch(ag)
+        if owner is b:
             common.save()
 
 
@@ -239,6 +246,7 @@ def push_late(ag, b):
             if b.pop('pushing', None) is not None:   # (adopt_remote took it already when the branch was this tip)
                 b['tip'] = tip
                 b['pushed'] += [r['addr'] for r in kept if r['addr'] not in b['pushed']]
+            common.touch(ag)
             common.save()
         common.gh_body(['pr', 'edit', str(b['pr']), '-R', common.CPP], pr_text.pr_body(ag, b))
         common.log('%s batch %d: pushed %d late rows to #%d' % (ag.name, b['num'], len(kept), b['pr']))
@@ -315,6 +323,7 @@ def fix_hold(ag, b, hold, head):
         b['pushed'] = [a for a in b['pushed'] if a not in {r['addr'] for r in back}]
         for r in kept:
             b['results'][r['addr']].update(src=r['src'], sym=r['sym'], flags=r['flags'])
+        common.touch(ag)
         common.save()
     common.gh_body(['pr', 'edit', str(b['pr']), '-R', common.CPP, '--title', pr_text.pr_title(ag, b)],
                    pr_text.pr_body(ag, b))

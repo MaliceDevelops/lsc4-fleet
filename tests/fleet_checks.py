@@ -68,6 +68,8 @@ def selftest_r8():
     this app's own; on anything else holding the port it stops and prints none. No browser opens by itself."""
     import webbrowser
     keep, out, opened = (lifecycle.port_up, config.ours, webbrowser.open, lifecycle.start_portal), io.StringIO(), []
+    looked, look = [], lifecycle.release_idle
+    lifecycle.release_idle = lambda: looked.append(1)
     lifecycle.port_up, webbrowser.open = (lambda p: True), (lambda u: opened.append(u))
     lifecycle.start_portal = lambda: (_ for _ in ()).throw(AssertionError('started over a held port'))
     try:
@@ -81,10 +83,12 @@ def selftest_r8():
         config.ours = lambda p: True
         with contextlib.redirect_stdout(out):
             links = lifecycle.portal(True)
+        assert looked == [1]   # opened again over a running portal: idle claims are looked at, never for another program's
         assert '/agents.html#' in out.getvalue() and '/settings.html#' in out.getvalue(), out.getvalue()
         assert links[0].endswith('/agents.html#' + config.portal_token(lifecycle.PORTAL[1])) and not opened
     finally:
         lifecycle.port_up, config.ours, webbrowser.open, lifecycle.start_portal = keep
+        lifecycle.release_idle = look
     keep = common.STATE_DIR   # the start window's feed: whole new lines only, each log by its name, a log started over from its top
     common.STATE_DIR = T = tempfile.mkdtemp()
     try:

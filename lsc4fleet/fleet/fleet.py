@@ -32,7 +32,7 @@ from lsc4fleet.core import config
 from lsc4fleet.matching import cli_limits, harness, helper, provider
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.core import common
-from lsc4fleet.batches import checks, claiming, holds, pull_requests, releases
+from lsc4fleet.batches import checks, claiming, holds, idle_release, pull_requests, releases
 from lsc4fleet.fleet import lifecycle, routing
 from lsc4fleet.batches import rolling_claims
 
@@ -86,6 +86,8 @@ def rescue(ag, key, a, guide, matched, row, r):
 def load():
     old = json.load(open(common.STATE_FILE, encoding='utf-8')) if os.path.exists(common.STATE_FILE) else {}
     checks.shared_checks()
+    common.ACTIVE.update(old.get('_active', {}))
+    common.IDLE.update(old.get('_idle', {}))
     for a in common.AGENTS:
         a.batches = old.get(a.name, [])
         for b in a.batches:   # rows that were running when the fleet stopped go back in the queue
@@ -179,12 +181,14 @@ def worker(ag, key):
                 time.sleep(15)
             common.log('%s: proxy back' % key)
         with common.LOCK:
-            while (common.regular_paused() or not (b := next((b for b in ag.batches if b['queue']), None))
+            while (common.regular_paused() or ag.name in common.IDLE
+                   or not (b := next((b for b in ag.batches if b['queue']), None))
                    or ag.busy[key] >= ramp_slots(ag, key) or stopped(ag)):
                 common.LOCK.wait(5 if ramp_slots(ag, key) < common.slots(ag, key) else 15)   # (an adaptive key's rows, and a ramp's, change without a word)
             addr = b['queue'].pop(0)
             b['running'][addr] = key
             ag.busy[key] += 1
+            common.touch(ag)
             a.used, a.carry = b.get('used', {}).get(addr, 0), b.get('carry', {}).get(addr) or {}
             row, a.issue, matched = next(tuple(r) for r in b['rows'] if r[1] == addr), b['issue'], ag.matched
             a.row_pin=b.get('row_pin')
@@ -228,6 +232,8 @@ def worker(ag, key):
             else:
                 b['results'][addr] = dict(n='-', addr=addr, exact=False, score='0/0', runs=0, key=key, size=row[2],
                                           diff=[], tokens=[0, 0], error=True)
+            if r:
+                common.touch(ag)
             common.save()
             common.LOCK.notify_all()
         note = '%s: its model calls keep failing; paused, trying again every 5 minutes%s' % (
@@ -242,6 +248,8 @@ def worker(ag, key):
 
 
 def tick(ag):
+    if ag.name in common.IDLE and not idle_release.attempt(ag):
+        return   # nothing of it goes on while its release is undecided
     for batch in ag.batches:
         if batch.get('pending_notes'):
             releases.release_notes(ag, batch)
@@ -295,6 +303,7 @@ def main():
     ap.add_argument('--status', action='store_true'); ap.add_argument('--portal', action='store_true'); ap.add_argument('--open', action='store_true')
     ap.add_argument('--keep-portal', action='store_true'); ap.add_argument('--restart')
     ap.add_argument('--stop', nargs='?', const='', default=None); ap.add_argument('--quit', action='store_true')
+    ap.add_argument('--release-idle', nargs='?', const='', default=None)   # the portal's (idle_release.sweep)
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     os.makedirs(common.STATE_DIR, exist_ok=True)
@@ -311,6 +320,8 @@ def main():
         return lifecycle.restart(a.restart)
     if a.stop is not None:
         return lifecycle.stop(a.stop or None)
+    if a.release_idle is not None:
+        return idle_release.sweep(a.release_idle == 'retry')
     common.CPP_CLONE, lifecycle.KEEP_PORTAL = a.wt.replace('\\', '/'), a.keep_portal
     assert 'noreply.github.com' in common.git('config', 'user.email'), 'commits need your GitHub noreply address: press "Set up repos"'
     common.FORK = common.fork()
@@ -319,9 +330,19 @@ def main():
     UP_AT[0] = time.time()
     common.AGENTS.extend(common.Agent(s) for s in a.fleet)
     common.STATE_FILE ='%s/fleet-state-%s.json' % (common.STATE_DIR, '-'.join(g.name for g in common.AGENTS))
+    locks = []   # held as long as this fleet runs, so nothing else releases its rows (idle_release)
+    for ag in common.AGENTS:
+        while not (held := idle_release.lock(ag.name)):
+            common.log('%s: waiting for the process that has its claims' % ag.name)
+            time.sleep(5)
+        locks.append(held)
+    # read before anything rewrites the state file
+    last = {g.name: idle_release.last_active(g.name) for g in common.AGENTS}
     load()
     for ag in common.AGENTS:
-        releases.hand_back(ag)
+        idle_release.decide(ag, last[ag.name])
+        if ag.name not in common.IDLE:
+            releases.hand_back(ag)
     for i in harness.BACKENDS.values():   # a helper of one of these agents waits for its first miss
         if any(i.get('helps') == g.name for g in common.AGENTS):
             common.ACTIVITY[i['agent']] = [('waiting for a close miss of %s' if i.get('close') else 'waiting for a row %s misses')
@@ -336,8 +357,10 @@ def main():
                 for oid in batch['row_pin']:
                     tools_hold.pinned_bytes(oid)
         ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.CPP_CLONE + '/matches.csv').read().splitlines()[1:]}
+        if ag.name in common.IDLE:
+            idle_release.attempt(ag)   # before its workers start; tick tries again while it can't
         # Older routed batches may still have queued claims. Verify ownership before resuming on the owner.
-        if any(b.get('tiers') and b['queue'] for b in ag.batches):
+        if ag.name not in common.IDLE and any(b.get('tiers') and b['queue'] for b in ag.batches):
             routing.recover_claims(ag)
         for k in ag.keys:
             os.makedirs('%s/%s/harness' % (common.STATE_DIR, k), exist_ok=True)

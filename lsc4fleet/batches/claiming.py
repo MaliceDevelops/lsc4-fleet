@@ -249,6 +249,7 @@ def new_batch(ag, issue, addrs, url, row_pin=None, routes=None):
                     cur.get(key, {}).pop(a, None)
             cur.setdefault('routes', {}).update(plans)
             cur['queue'] += addrs
+            common.touch(ag)
             common.save()
             common.LOCK.notify_all()
         return common.log('%s batch %d: claimed %d more rows of %d-%d bytes on #%s' % (ag.name, cur['num'], len(addrs), min(fn[a] for a in addrs),
@@ -260,6 +261,7 @@ def new_batch(ag, issue, addrs, url, row_pin=None, routes=None):
         ag.batches.append(dict(num=num, issue=issue, claim=url, started=time.time(), row_pin=row_pin, rows=[['-', a, fn[a], ''] for a in addrs],
                                routes=plans, queue=list(addrs), running={}, results={}, final=False, settled=False, pr=None,
                                branch=None, tip=None, base=None, pushed=[], released=[]))
+        common.touch(ag)
         common.save()
         common.LOCK.notify_all()
     common.log('%s batch %d: claimed %d rows of %d-%d bytes on #%s' % (ag.name, num, len(addrs), min(fn[a] for a in addrs),

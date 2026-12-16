@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 from lsc4fleet.matching import harness, helper
 from lsc4fleet.fleet import fleet
 from lsc4fleet.core import common
-from lsc4fleet.batches import checks, claiming, commits, holds, near_share, pull_requests, rolling_claims
+from lsc4fleet.batches import checks, claiming, commits, holds, idle_release, near_share, pull_requests, rolling_claims
 
 BASE = 'b' * 40
 A, B, C, D = '82000010', '82000020', '82000030', '82000040'
@@ -63,6 +63,8 @@ class GitHub:
     def sh(g, cmd, **k):
         what = cmd[1:3]
         if what == ['pr', 'view']:
+            if 'body' in cmd:
+                return g.prs[int(cmd[3])]['body']
             return g.prs[int(cmd[3])]['state'] + '\n'
         if what == ['pr', 'ready']:
             g.prs[int(cmd[3])]['draft'] = False
@@ -109,7 +111,7 @@ class Publish(unittest.TestCase):
         for target, name, value in (
                 (common, 'STATE_DIR', t.d), (common, 'STATE_FILE', t.d + '/fleet-state-muse.json'),
                 (common, 'CHECKED', {BASE: (5, 5)}), (common, 'ACTIVITY', {}), (common, 'AGENTS', []),
-                (common, 'FORK', ''), (common, 'MAX_PRS', 3), (common, 'git', t.g.git), (common, 'sh', t.g.sh),
+                (common, 'ACTIVE', {}), (common, 'IDLE', {}), (common, 'FORK', ''), (common, 'MAX_PRS', 3), (common, 'git', t.g.git), (common, 'sh', t.g.sh),
                 (common, 'gh_body', t.g.gh_body), (common, 'flock', lambda *a: contextlib.nullcontext()),
                 (common, 'log', lambda *a: t.log.append(a)), (checks, 'base', lambda: BASE),
                 (commits, 'build', t.g.build), (fleet.config, 'ME', ['tester']), (holds, 'on_hold', lambda **k: []),
@@ -338,6 +340,34 @@ class Publish(unittest.TestCase):
         t.g.prs[900] = dict(state='OPEN', branch=branch, author='someone', draft=False, title='t', body='b')
         with t.assertRaisesRegex(RuntimeError, 'Publication branch changed'):
             fleet.tick(t.ag)
+
+    def test_idle_release_never_takes_a_match_waiting_to_be_published(t):
+        """Publishing was cut off and then the claim sat idle: only the unfinished row goes back, and the PR, also one
+        that was open already with that row in its text, ends without naming it."""
+        def owners(issues, claimer, rows):
+            return {a: (*claimer, '100') for a in rows}
+        for split, step, happens in ((False, 'push', False), (False, 'create', True), (True, 'create', True)):
+            with t.subTest(split=split, step=step):
+                t.g.__init__()
+                t.ag.batches.clear()
+                t.rolling, row = False, C if split else B
+                if split:
+                    t.split_batch()
+                else:
+                    t.batch(running=(B,), rows=(A, B))
+                t.g.fail = {step: (RuntimeError, happens)}
+                t.assertTrue(t.tick())
+                common.IDLE['muse'] = 1
+                with patch.object(idle_release, 'owners', side_effect=RuntimeError('GitHub is down')):
+                    prs = len(t.g.prs)
+                    t.assertFalse(t.tick())
+                    t.assertEqual((len(t.g.prs), t.g.released, 'muse' in common.IDLE), (prs, [], True))
+                with patch.object(idle_release, 'owners', owners):
+                    for _ in range(3):
+                        t.assertFalse(t.tick())
+                number, match = (901, B) if split else (900, A)
+                t.assertEqual((t.g.released, len(t.g.prs), t.g.rows(number)), ([row], number - 899, [match]))
+                t.assertNotIn(row, t.g.prs[number]['body'])
 
     def test_old_state_without_a_record(t):
         t.batch()

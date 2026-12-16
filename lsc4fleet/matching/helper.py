@@ -155,6 +155,7 @@ def pick(ag, w, take=True):
             if take:
                 x['by'], x['at'] = w, time.time()
                 b['running'][a] = w
+                common.touch(ag)
             got.append((a, next(tuple(r) for r in b['rows'] if r[1] == a), x, b['issue']))
         if take:
             common.save()
@@ -379,12 +380,15 @@ def deliver(ag, x, r):
         b = next((b for b in ag.batches if (b.get('line') or {}).get(r['addr']) is x), None)
         if b:
             end(b, r['addr'], r)
+            common.touch(ag)
             common.save()
             common.LOCK.notify_all()
 
 
 def step(ag, w):
     """One look at the line, and a conversation when there is a group for it; seconds to wait before the next look."""
+    if ag.name in common.IDLE:   # its rows are being released (idle_release)
+        return 15
     sweep(ag)
     if time.time() < REST.get(w, 0):
         return 30
