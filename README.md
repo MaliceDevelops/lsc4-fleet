@@ -90,7 +90,7 @@ the fleet once you say OK. Your part:
    and answers only calls that carry it, so other programs and other users of this PC can't drive it. If something else
    holds the port and can't prove it's this app's page, start.cmd stops and shows no links.
    **To stop the program** (every agent, then the pages): Ctrl+C in that window, close it, press **KILL FLEET PROGRAM**
-   on the Agents page, or double-click `stop.bat`. Only start.cmd starts it again.
+   on the Settings page, or double-click `stop.bat`. Only start.cmd starts it again.
    With **Show my board on the LSC4 map** on, pair this PC once: sign in on the map's Fleet tab, press **Pair a PC**,
    and type the code it shows on this page. After that the window's map link opens the map's Fleet tab, and every step
    below works the same from the map. The local page stays as the fallback.

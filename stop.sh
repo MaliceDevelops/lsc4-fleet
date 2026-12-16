@@ -1,5 +1,5 @@
 #!/bin/bash
-# Linux's stop.bat: stops the whole fleet program, as the Agents page's KILL FLEET PROGRAM button does.
+# Linux's stop.bat: stops the whole fleet program, as the Settings page's KILL FLEET PROGRAM button does.
 cd "$(dirname "$0")" || exit 1
 # Double-clicked in a file manager (Run), it has no window yet: it opens itself in a terminal first, as start.cmd's opens.
 if [ ! -t 1 ]; then

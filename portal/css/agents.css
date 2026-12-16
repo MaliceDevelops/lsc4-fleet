@@ -7,8 +7,6 @@
 #mode,.status{vertical-align:middle;color:var(--mint);background:#203c33;border-radius:5px;font-size:12px;font-weight:600;letter-spacing:0;padding:4px 8px}
 #mode{margin-left:6px}
 .actions{gap:9px;flex-wrap:wrap}
-.kill,.kill:hover{background:#b3261e;border-color:#e0483e;color:#fff;font-weight:700}
-.kill:hover{background:#d6372c}
 #freeze{border-color:transparent;background:none;color:var(--muted)}
 #configure svg{width:17px;vertical-align:middle;margin:-2px 7px 0 0;stroke:currentColor;fill:none;stroke-width:1.5}
 /* the line under the title that says what needs a look; it keeps its room when empty, so nothing below moves */

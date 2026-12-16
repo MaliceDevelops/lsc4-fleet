@@ -37,5 +37,5 @@ if [ $rc -eq 1 ]; then fail ""; elif [ $rc -eq 2 ]; then read -n 1 -s -r -p "Pre
 
 # no browser opens by itself. This prints the links to this Mac's pages (with the portal's pass after #) and the map's
 # Fleet tab, then stays: a feed of what the program does. Ctrl+C or closing this window stops every agent and the
-# portal, as the Agents page's KILL FLEET PROGRAM button and stop.command do.
+# portal, as the Settings page's KILL FLEET PROGRAM button and stop.command do.
 .venv/bin/python -I fleet.py --portal --open || fail ""

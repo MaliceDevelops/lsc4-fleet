@@ -241,7 +241,7 @@ def quit_app(wait=True):
 
 def watch(links=()):
     """start.cmd's window is the fleet program's: it shows what each fleet and the page log, a number key opens that row
-    of links in the browser, and Ctrl+C or closing it stops the whole program (quit_app), as the Agents page's KILL FLEET
+    of links in the browser, and Ctrl+C or closing it stops the whole program (quit_app), as the Settings page's KILL FLEET
     PROGRAM button and stop.bat do."""
     import webbrowser
     seen = {f: os.path.getsize(f) for f in glob.glob(common.STATE_DIR + '/*.log')}   # only what happens from now on
@@ -285,7 +285,7 @@ def watch(links=()):
                 down = time.time()
             elif down > 0 and time.time() - down > 5:   # a fleet brings the page back up when it fell over
                 if not running():
-                    return print("\nThe fleet program stopped (the Agents page's KILL FLEET PROGRAM, or stop.bat): start.cmd starts it again.")
+                    return print("\nThe fleet program stopped (the Settings page's KILL FLEET PROGRAM, or stop.bat): start.cmd starts it again.")
                 down = -1   # (asked once, till the page is back)
             time.sleep(0.25)
     except KeyboardInterrupt:   # Ctrl+C on macOS and Linux

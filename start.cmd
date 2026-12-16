@@ -27,5 +27,5 @@ rem the portal's pages are TypeScript, built to portal\js with Node.js when they
 .venv\Scripts\python.exe -I scripts\config.py --build-portal || (pause & exit /b 1)
 rem no browser opens by itself. This prints the links to this PC's pages (with the portal's pass after #) and the map's
 rem Fleet tab, then stays: a feed of what the program does. Ctrl+C or closing this window stops every agent and the
-rem portal, as the Agents page's KILL FLEET PROGRAM button and stop.bat do.
+rem portal, as the Settings page's KILL FLEET PROGRAM button and stop.bat do.
 .venv\Scripts\python.exe -I fleet.py --portal --open

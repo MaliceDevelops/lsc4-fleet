@@ -1,5 +1,5 @@
 @echo off
-rem Stops the whole fleet program, every agent on this PC and then its pages, as the Agents page's KILL FLEET PROGRAM
+rem Stops the whole fleet program, every agent on this PC and then its pages, as the Settings page's KILL FLEET PROGRAM
 rem button does. start.cmd starts it again.
 title LSC4 Fleet: stop
 cd /d "%~dp0"

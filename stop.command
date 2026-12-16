@@ -1,6 +1,6 @@
 #!/bin/bash
 # macOS's stop.bat (on Linux stop.sh runs it): stops the whole fleet program, every agent on this Mac and then its pages,
-# as the Agents page's KILL FLEET PROGRAM button does. start.command starts it again.
+# as the Settings page's KILL FLEET PROGRAM button does. start.command starts it again.
 cd "$(dirname "$0")" || exit 1
 export LSC4_FIND_PATH="${LSC4_FIND_PATH:-$PATH:/opt/homebrew/bin:/usr/local/bin}"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
