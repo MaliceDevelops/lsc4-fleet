@@ -1,7 +1,7 @@
 """Running programs: with a time limit that ends the whole process tree (run_tree, stop_tree, a Windows job),
 with no window and outliving this one (launch), and match.py's compiles (match: on this PC, under wine, or in the
 Docker sandbox; each run with a temp folder of its own)."""
-import os, shutil, subprocess, tempfile, time
+import os, shutil, subprocess, tempfile, threading, time
 from lsc4fleet.core import config, pinning
 
 
@@ -90,11 +90,20 @@ def match(wt, args, secs, cwd=config.HERE, s=None):
     if boxed(s):
         from lsc4fleet.matching import sandbox
         return sandbox.match(s, wt, args, secs)
-    return run_tree([config.PY, wt + '/tools/match.py', *args], secs, cwd=cwd, env=compile_env(s))
+    env = compile_env(s)
+    try:
+        return run_tree([config.PY, wt + '/tools/match.py', *args], secs, cwd=cwd, env=env)
+    finally:   # its own temp folder goes with it: kept, 92,000 of them held ~220 rows back in cl_tmp's scan (12-15)
+        shutil.rmtree(env['TMP'], ignore_errors=True)
 
 
 def xdk(s=None):
     return (s or config.load())['xdk'].replace('\\', '/').rstrip('/')
+
+
+def image(s=None):
+    """The game image match.py reads (compile_env's GTA4_IMAGE), without making a temp folder for compiles."""
+    return (s or config.load())['image'].replace('\\', '/')
 
 
 def compile_env(s=None):
@@ -102,7 +111,7 @@ def compile_env(s=None):
     INCLUDE the headers only, as the C++ repo's SETUP.md has it (with src/ on it too, an XDK header that asks for one the
     XDK doesn't ship, xbcrash.h for <xboxdbg.h>, would read a src/ file no check saw), and PATH safe_path."""
     s, c = s or config.load(), pinning.pins()['cl']
-    e = dict(os.environ, XBOX_CL=c + '/bin/win32/cl.exe', GTA4_IMAGE=s['image'].replace('\\', '/'), INCLUDE=c + '/include/xbox',
+    e = dict(os.environ, XBOX_CL=c + '/bin/win32/cl.exe', GTA4_IMAGE=image(s), INCLUDE=c + '/include/xbox',
              PATH=pinning.safe_path(), **dict.fromkeys(('TMP', 'TEMP'), cl_tmp()))
     if os.name != 'nt':   # macOS/Linux: cl.exe is a Windows program: xbox-cl.sh runs that same copy under Wine
         w, bottle = wine()
@@ -135,13 +144,23 @@ def cl_tmp():
     """A temp folder of its own for one match.py run's compiles: cl 14.00 names its intermediate files _CL_<8 hex> in TMP,
     so compiles at once in one TMP (the fleet's workers, the setup check) share that folder with each other and with
     whatever else this account runs: the likely cause of a C1083 "Cannot open compiler intermediate file ...\\_CL_...:
-    Permission denied" seen in a setup check. Folders from runs over a day old are taken away here."""
+    Permission denied" seen in a setup check. match() removes its folder when its run ends; folders left over a day old
+    (a process ended mid-compile) are taken away here, by one thread at most once an hour: with every compile scanning
+    them under the GIL, 222 of Muse's 280 rows waited here at once (alliebyte's #28)."""
     top = os.path.dirname(pinning.RUN) + '/cltmp'   # state/cltmp (the self-tests' own folder in them)
     os.makedirs(top, exist_ok=True)
-    for e in os.scandir(top):
+    if time.time() - SWEPT[0] > 3600 and SWEEP.acquire(blocking=False):
         try:
-            if time.time() - e.stat().st_mtime > 86400:
-                shutil.rmtree(e.path, onexc=config.force)
-        except OSError:
-            pass
+            SWEPT[0] = time.time()
+            for e in os.scandir(top):
+                try:
+                    if time.time() - e.stat().st_mtime > 86400:
+                        shutil.rmtree(e.path, onexc=config.force)
+                except OSError:
+                    pass
+        finally:
+            SWEEP.release()
     return tempfile.mkdtemp(dir=top).replace('\\', '/')
+
+
+SWEPT, SWEEP = [0.0], threading.Lock()   # cl_tmp: when this process last swept state/cltmp, and one sweep at a time

@@ -57,6 +57,7 @@ def fold(events, calls):
         a, what = e.get('addr'), e.get('what')
         if what == 'start':
             rows[a] = new_row(e['t'])
+            rows[a]['compiles'], rows[a]['replies'] = (e.get('carried') or [0, 0])[:2]   # (a restart: its counts go on)
         r = rows.get(a)
         if r is None:
             continue   # its start is older than what was read

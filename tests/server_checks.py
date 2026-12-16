@@ -85,12 +85,18 @@ def selftest():
     assert pr_alerts.held(p, 'me') is None   # your own note, and one older than your last push: nothing waits on you
     p['comments'].append({'author': {'login': 'PVCPC'}, 'createdAt': '2026-12-15T06:30:00Z', 'body': 'Two rows are refused\nmore', 'url': 'c'})
     assert pr_alerts.held(p, 'me') == {'by': 'PVCPC', 'text': 'Two rows are refused', 'url': 'c'}
-    import urllib.error   # the pass: a new one each start, kept where only this user can read it; /api/* needs it
+    import urllib.error   # the pass: kept over restarts where only this user can read it; /api/* needs it
     td, kt = tempfile.mkdtemp(), config.token_file
     config.token_file = lambda port: td + '/lsc4-fleet/portal-%d.token' % port
     try:
         server.TOKEN[0] = config.new_token(1)
         assert len(server.TOKEN[0]) >= 40 and config.portal_token(1) == server.TOKEN[0] and config.new_token(1) != server.TOKEN[0] and config.portal_token(2) == ''
+        kept = config.portal_token(1)   # a start reuses the pass already there: open tabs keep working (#29)
+        assert config.portal_pass(1) == kept and config.portal_token(1) == kept
+        p2 = config.portal_pass(2)   # none there, or one too short to be a pass: a new one
+        assert len(p2) >= 40 and config.portal_token(2) == p2
+        open(config.token_file(2), 'w').write('short')
+        assert config.portal_pass(2) not in ('short', p2) and len(config.portal_token(2)) >= 40
         server.TOKEN[0] = config.portal_token(1)
         srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()

@@ -91,15 +91,23 @@ def load():
             b['running'] = {x: k for x, k in b['running'].items() if x not in line}
             b['queue'] = [x for x in b['queue'] + list(b['running']) if x not in b['results'] and x not in b.get('released', [])]
             if b['running']:
-                b['used'] = dict(b.get('used', {}), **compiled(a, b))
+                got = history(a, b)
+                b['used'] = dict(b.get('used', {}), **{x: v['used'] for x, v in got.items()})
+                b['carry'] = dict(b.get('carry', {}),
+                                  **{x: {k: v[k] for k in ('flat', 'replies', 'secs')} for x, v in got.items()})
             b['running'] = line
 
 
-def compiled(ag, b):
-    """The compiles that the rows running when the fleet stopped have had in this batch: address -> how many. A restart doesn't
-    start their budget over (search.work_row); their best source is read back as any earlier one is."""
-    used = {}
-    for k in ag.keys:
+REPLY = ('compile', 'repeat', 'empty', 'format', 'banned')   # events.jsonl: one model reply each
+
+
+def history(ag, b):
+    """What the rows running when the fleet stopped have had in this batch, since their last end: address -> {used:
+    compiles, flat: compiles since their best last rose, replies, secs: time spent on them, gaps between runs left out}.
+    A restart starts none of it over (search.work_row); their best source is read back as any earlier one is. Before
+    12-15 only the compiles carried, so every restart gave each row a fresh `early_stop` streak and a fresh 5 hours."""
+    seen = {}
+    for k in ag.keys:   # (a row may have run on another key before the restart)
         f = '%s/%s/harness/events.jsonl' % (common.STATE_DIR, k)
         for l in open(f, encoding='utf-8', errors='replace') if os.path.exists(f) else ():
             try:
@@ -107,8 +115,36 @@ def compiled(ag, b):
             except ValueError:   # a line cut off by the stop
                 continue
             if e.get('addr') in b['running']:
-                used.setdefault(e['addr'], []).append((e['t'], 0 if e['what'] == 'done' else e.get('builds') or 0, e['what'] == 'done'))
-    return {a: sum(n for t, n, _ in v if t > max((t for t, _, d in v if d), default=0)) for a, v in used.items()}
+                seen.setdefault(e['addr'], []).append(e)
+    out = {}
+    for a, v in seen.items():
+        v.sort(key=lambda e: e['t'])
+        last = max((k for k, e in enumerate(v) if e['what'] == 'done'), default=-1)
+        r, top, began, at = dict(used=0, flat=0, replies=0, secs=0), None, None, None
+        for e in v[last + 1:]:
+            if e['what'] == 'start':   # a run begins: the one before it counts, the stop between them doesn't
+                r['secs'] += at - began if began is not None else 0
+                began = at = e['t']
+                continue
+            at = e['t']
+            if e['what'] not in REPLY:
+                continue
+            n = e.get('builds') or 0
+            r['used'] += n
+            r['replies'] += 1
+            if top is None or e.get('best', -1) > top:
+                top, r['flat'] = e.get('best', -1), 0
+            else:
+                r['flat'] += n
+        r['secs'] = int(r['secs'] + (at - began if began is not None else 0))
+        out[a] = r
+    return out
+
+
+def compiled(ag, b):
+    """The compiles that the rows running when the fleet stopped have had in this batch: address -> how many
+    (history)."""
+    return {a: v['used'] for a, v in history(ag, b).items()}
 
 
 def worker(ag, key):
@@ -127,7 +163,7 @@ def worker(ag, key):
             addr = b['queue'].pop(0)
             b['running'][addr] = key
             ag.busy[key] += 1
-            a.used = b.get('used', {}).get(addr, 0)
+            a.used, a.carry = b.get('used', {}).get(addr, 0), b.get('carry', {}).get(addr) or {}
             row, a.issue, matched = next(tuple(r) for r in b['rows'] if r[1] == addr), b['issue'], ag.matched
             a.row_pin=b.get('row_pin')
         try:

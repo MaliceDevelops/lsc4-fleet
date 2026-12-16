@@ -250,11 +250,14 @@ def feedback(out, packet_text='', repeated=False):
                      if not any(('+0x%X:' % k) in l and u in l and v in l for l in diff)]
             if pairs:
                 extra.append('By position (yours | game): ' + '; '.join(pairs))
+        regs, shown = harness_feedback.renamed(harness_feedback.in_place(diff))   # (diff stays whole: pairs use it)
+        if diff and not regs and not shown:   # (only in-place pairs: better those than no difference at all)
+            shown = diff
         if not exact:
-            extra += harness_feedback.moved(diff, ' '.join(extra))
+            extra += harness_feedback.moved(shown, ' '.join(extra))
         if not diff and not exact:
-            diff = [l for l in rows if l.startswith('**')] or ['No differing words printed. Check size and symbol.']
-        more = '\n(%d more not shown)' % (len(diff) - 40) if len(diff) > 40 else ''
+            shown = [l for l in rows if l.startswith('**')] or ['No differing words printed. Check size and symbol.']
+        more = '\n(%d more not shown)' % (len(shown) - 40) if len(shown) > 40 else ''
         text = '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (
-            summ[-1], a, at, '\n'.join(diff[:40] + extra), more)
+            summ[-1], a, at, '\n'.join(regs + shown[:40] + extra), more)
     return config.scrub(config.paths(text))

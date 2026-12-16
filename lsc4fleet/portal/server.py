@@ -230,7 +230,7 @@ def main():
                     help='raise one test "merged" alert SECS seconds after start: checks the toast and the page end to end')
     args = ap.parse_args()
     board_payload.PORT = args.port   # report.py runs the map's commands through this portal, wherever settings.json says it should be
-    TOKEN[0] = config.new_token(args.port)   # never printed: fleet.py --open reads it from there
+    TOKEN[0] = config.portal_pass(args.port)   # kept over restarts; never printed: fleet.py --open reads it from there
     if args.test_alert is not None:
         threading.Timer(args.test_alert, pr_alerts.alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, sessions.agents), ('fleet', 3, batch_views.fleet_timeline),

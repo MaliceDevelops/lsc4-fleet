@@ -60,7 +60,7 @@ def reply(src, *variants, why='first'):
 
 
 class Tests(unittest.TestCase):
-    def run_row(self, answers, row=('-', '82000004', 64, ''), compiler=build, seed=None, rounds=8, used=0,
+    def run_row(self, answers, row=('-', '82000004', 64, ''), compiler=build, seed=None, rounds=8, used=0, carry=None,
                 packet='the packet Base budget per pass: 10 compiles.', **info):
         """work() on one row with stub answers: (result, the prompts sent, the events)."""
         sent, n, self.efforts = [], iter(range(10 ** 6)), []
@@ -75,7 +75,8 @@ class Tests(unittest.TestCase):
                 usage[0] += 100
                 k = next(n)
                 return answers(k) if callable(answers) else answers[min(k, len(answers) - 1)]
-            args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=rounds, passes=2, used=used)
+            args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=rounds, passes=2, used=used,
+                                         carry=carry)
             with harnessparts.patch(STATE_DIR=d, MAPLE=d, packet=lambda *a: packet, ask=ask,
                                 compile_text=lambda wt, src, addr, sym, flags: compiled(compiler(wt, src, addr, sym, flags), addr), BACKENDS={'w': dict(info, loop='search')}):
                 r = harness.work(args, '## Register choice\n- **Wrong li** -> write the li constant (82000000)\n', {}, row)
@@ -189,6 +190,22 @@ class Tests(unittest.TestCase):
         self.assertEqual((r['runs'], sum(e.get('builds') or 0 for e in ev)), (200, 50))
         r, sent, _ = self.run_row(never, local_tries=0, runs=200, used=900)
         self.assertGreater(len(sent), 0)   # at least one more reply
+
+    def test_a_restart_goes_on_where_the_row_was(self):
+        """fleet.history's carry: the streak without a better score, the replies and the time go on after a restart."""
+        stuck = lambda k: reply(code((3, 1), (4, 5 + k % 5), (5, 5 + k // 5 % 5), (6, 5 + k // 25)))   # 2 of 5 always
+        seed = code((3, 1), (4, 9), (5, 9), (6, 9))   # its best from before the restart: 2 of 5 too
+        r, _, ev = self.run_row(stuck, seed=seed, local_tries=0, runs=200, early_stop=30, used=40,
+                                carry={'flat': 25, 'replies': 12, 'secs': 600})
+        self.assertEqual((r['runs'] - 40, r['early'], r['replies']), (5, True, 17))   # 25 + 5 = early_stop; 12 + 5
+        self.assertEqual(ev[0]['carried'], [40, 12])   # the portal's counts go on from there
+        self.assertGreaterEqual(r['secs'], 600)
+        r, _, ev = self.run_row(stuck, seed=seed, local_tries=0, runs=200, early_stop=30)
+        self.assertEqual((r['runs'], r['early']), (30, True))   # a fresh row: the whole streak
+        self.assertNotIn('carried', ev[0])
+        with patch.object(search, 'LONGEST', 3600):   # its time before the restart counts toward the 5 hours
+            r, sent, _ = self.run_row(stuck, seed=seed, local_tries=0, runs=200, early_stop=30, carry={'secs': 3600})
+        self.assertEqual((len(sent), r['early']), (0, True))
 
     def test_repeats_restart_and_stop(self):
         r, sent, ev = self.run_row(lambda k: reply(code((3, 1), (4, 9), (5, 9), (6, 9)) + '\n// %d' % k), rounds=50, local_tries=0)

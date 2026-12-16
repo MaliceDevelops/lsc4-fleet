@@ -224,6 +224,22 @@ def selftest_r11():
     assert (ce.get('LSC4_CL', ce['XBOX_CL']), ce['INCLUDE'], ce['PATH']) == (c + '/bin/win32/cl.exe', c + '/include/xbox', pinning.safe_path())
     ce2 = runner.compile_env(s)   # each run's compiles get a temp folder of their own, in state/cltmp
     assert ce['TMP'] == ce['TEMP'] != ce2['TMP'] and os.path.isdir(ce2['TMP']) and os.path.dirname(ce2['TMP']) == os.path.dirname(pinning.RUN) + '/cltmp'
+    assert runner.image(s) == ce['GTA4_IMAGE'] == 'C:/img.bin'
+    kr, made = runner.run_tree, []   # match() takes its run's temp folder away when the run ends
+    try:
+        runner.run_tree = lambda argv, secs, **kw: (made.append(kw['env']['TMP'])
+                                                    or subprocess.CompletedProcess(argv, 0, '', ''))
+        runner.match(x, ['a.cpp'], 5, s=s)
+    finally:
+        runner.run_tree = kr
+    assert made and not os.path.exists(made[0]), made
+    top, day = os.path.dirname(ce2['TMP']), time.time() - 2 * 86400   # left over a day: swept by one call an hour
+    old = [tempfile.mkdtemp(dir=top) for _ in range(2)]
+    os.utime(old[0], (day, day)); runner.SWEPT[0] = 0.0
+    runner.compile_env(s)
+    os.utime(old[1], (day, day))
+    runner.compile_env(s)
+    assert not os.path.exists(old[0]) and os.path.isdir(old[1]), old   # (the second, within the hour, didn't scan)
     kpath, called = os.environ['PATH'], []   # match.py and nextbatch.py get the safe PATH whatever this process has; git and gh are checked first
     try:
         os.environ['PATH'], pinning.exe = 'C:\\elsewhere', lambda n: called.append(n)

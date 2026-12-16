@@ -120,8 +120,16 @@ def portal_token(port):
     try:
         with open(token_file(port), encoding='ascii') as f:
             return f.read().strip()
-    except OSError:
+    except (OSError, ValueError):   # (none, or a file that isn't a pass: as none)
         return ''
+
+
+def portal_pass(port):
+    """The pass a portal start uses: the one already in token_file(), so open tabs and bookmarks keep working over a
+    restart (PVCPC's #29), else a new one. shortcut: it never rotates by itself; delete token_file(port) for a new
+    one."""
+    t = portal_token(port)
+    return t if len(t) >= 40 else new_token(port)
 
 
 def hello(t, n):
@@ -360,13 +368,31 @@ def git(*a, cwd=None, timeout=1800):
     return r.stdout
 
 
+def cpp_to_main(say=print):
+    """A C++ clone made on an earlier day stays at that day's main, and the setup check compiles from it: bring it up to
+    the newest main (PVCPC's #35). Only when it sits on a clean main: the fleet keeps it detached at a batch's commit
+    (checks.fresh_checkout), and that checkout is the fleet's to move. A failed update is said; setup goes on."""
+    on = git('branch', '--show-current', cwd=CPP_CLONE).strip()
+    if on != 'main' or git('status', '--porcelain', '-uno', cwd=CPP_CLONE).strip():
+        return
+    say('updating state/cpp to the newest main')
+    try:
+        git('fetch', '-q', 'origin', 'main', cwd=CPP_CLONE)
+        git('merge', '-q', '--ff-only', 'origin/main', cwd=CPP_CLONE)
+    except RuntimeError as e:
+        say('state/cpp stays where it was: %s' % e)
+
+
 def setup_repos(say=print):
-    """Clone what the fleet works in (once): the C++ repo, and the two folders of the Rust repo nextbatch needs."""
+    """Clone what the fleet works in (once; a clean main of the C++ clone is brought up to the newest main): the C++
+    repo, and the two folders of the Rust repo nextbatch needs."""
     s = load()
     os.makedirs(STATE, exist_ok=True)
     if not os.path.exists(CPP_CLONE + '/.git'):
         say('cloning %s into state/cpp (a few minutes)' % s['cpp_repo'])
         git('clone', '-q', '--filter=blob:none', 'https://github.com/%s' % s['cpp_repo'], CPP_CLONE)
+    else:
+        cpp_to_main(say)
     if not os.path.exists(RUST_CLONE + '/.git'):
         say('cloning the parts of %s that nextbatch needs into state/rust' % s['rust_repo'])
         git('clone', '-q', '--depth', '1', '--filter=blob:none', '--sparse', 'https://github.com/%s' % s['rust_repo'], RUST_CLONE)

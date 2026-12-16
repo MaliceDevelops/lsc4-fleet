@@ -20,6 +20,9 @@ def selftest():
     a = r['A']
     assert (a['compiles'], a['replies'], a['empty'], a['failed'], a['restarts'], a['best'], a['tok']) == (4, 3, 1, 1, 1, [7, 9], [30, 9]), a
     assert a['phase'] == 'ask' and a['since'] == t - 30 and a['start'] == t - 400 and r['C']['phase'] == 'reply' and r['B']['error'] and r['B']['failed'] is None
+    on = worker_view.fold([ev(t - 50, 'H', 'start', carried=[57, 12]), ev(t - 40, 'H', 'compile', builds=2)], [])['H']
+    # (a restart: its counts go on)
+    assert (on['compiles'], on['replies']) == (59, 13), on
     with tempfile.TemporaryDirectory() as d:
         os.mkdir(d + '/x')
         a = {'name': 'x', 'jobs': 10, 'adaptive': True, 'keys': ['x_1', 'x_2']}

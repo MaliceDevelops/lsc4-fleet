@@ -185,6 +185,23 @@ class Rolling(unittest.TestCase):
         common.STATE_DIR = t.d
         t.assertEqual(fleet.compiled(types.SimpleNamespace(keys=['muse', 'muse2', 'none']), dict(running={'A': 'muse2'})), {'A': 7})
 
+    def test_streak_replies_and_time_are_kept_over_a_restart(t):
+        """history(): since the row's last end, across its restarts and keys: compiles, those since its best last rose,
+        replies, and the time it ran, the gap while the fleet was stopped left out (alliebyte's #28)."""
+        ev = {'muse': [(0, 'B', 'start', 0, -1), (1, 'B', 'compile', 2, .5), (2, 'B', 'done', 0, .5),   # an earlier try
+                       (100, 'B', 'start', 0, .5), (110, 'B', 'compile', 4, .6), (120, 'B', 'empty', 0, .6),
+                       (130, 'B', 'compile', 3, .6), (140, 'B', 'compile', 2, .6)],   # stopped; 500 s later: muse2
+              'muse2': [(640, 'B', 'start', 0, .6), (650, 'B', 'compile', 4, .6), (660, 'B', 'compile', 1, .7),
+                        (670, 'B', 'compile', 3, .7)]}
+        for k, rows in ev.items():
+            os.makedirs('%s/%s/harness' % (t.d, k))
+            with open('%s/%s/harness/events.jsonl' % (t.d, k), 'w') as h:
+                h.write(''.join(json.dumps(dict(t=s, addr=a, what=w, builds=n, best=b)) + '\n'
+                                for s, a, w, n, b in rows))
+        common.STATE_DIR = t.d
+        got = fleet.history(types.SimpleNamespace(keys=['muse', 'muse2']), dict(running={'B': 'muse2'}))
+        t.assertEqual(got, {'B': dict(used=17, flat=3, replies=7, secs=40 + 30)})
+
     def test_ramp_on_start(t):
         """Rows at once rise evenly over `ramp` minutes, each key its own share; 0, or the ramp's end, gives them all."""
         ag, t0 = types.SimpleNamespace(jobs=75, keys=['muse', 'muse2']), 1000.0

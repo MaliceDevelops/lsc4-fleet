@@ -67,7 +67,8 @@ Rules:
   #pragma optimize, __pragma or ## (token pasting). Other named XDK intrinsics from <ppcintrinsics.h> (__mftb, __fsel, __lwsync and the like) are fine.
 - Write every character plainly: no \\u or \\U escapes, trigraphs (??=) or %:. Each # line starts with # and its directive
   (#include, #define, #if, ...) at the very start of the line.
-- No #pragma and no volatile unless the guide below names that idiom.
+- No #pragma of any kind, and no decompiler's names (param_1, local_50, uVar3, iStack_10, FUN_/DAT_<address>):
+  the team's checker refuses both. No volatile unless the guide below names that idiom.
 - Core library code near the end of the image (0x82A0xxxx and up) is often built /O1: where /O2 gives `cmplwi cr6`
   and the game has a record form on cr0 (clrlwi., rlwinm., rotlwi.), use flags: /O1.
 - A one-bit test where the game has `rlwinm rX,rY,<k>,31,31` (extract) and yours `rlwinm rX,rY,0,<n>,<n>` (mask):
@@ -75,7 +76,8 @@ Rules:
 - Bitfields on this compiler are packed from the top bit down (the first field is the most significant).
 - After each compile you get the verdict, then your instructions lined up with the game's: each line names an offset
   and an instruction that is extra in yours, missing from yours, or different (yours | the game's).
-  Trace a swapped register from definition to use. Try the single suggested edit first, preserving matched code.
+  A `Register:` line stands for every line where only that register differs. Trace a swapped register from definition
+  to use. When the feedback suggests an edit (`Try: ...`), test that first, preserving matched code.
   If a listing repeats, change the source representation. Do not repeat a failed edit.
 - Respect the game callee's live arguments. Relocation matching cannot verify which constant you used.
   Use the image bits shown for literal loads, even when a different value would pass the comparison.
@@ -110,7 +112,7 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None):
     if not words:   # without the game's code the model can only guess
         raise RuntimeError('gx.py printed no listing for %s: check the game image and state/rust' % addr)
     try:
-        image = open(runner.compile_env()['GTA4_IMAGE'], 'rb')
+        image = open(runner.image(), 'rb')
     except (KeyError, OSError):
         image = None
     try:

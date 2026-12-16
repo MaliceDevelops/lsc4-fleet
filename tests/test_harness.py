@@ -85,6 +85,31 @@ class Tests(unittest.TestCase):
         note = compile_compare.feedback(listing(rows))
         self.assertIn("Moved: `mr r30, r28` is at +0x4 in yours and +0x10 in the game's", note)
         self.assertEqual(harness_feedback.moved(['+0x4: extra in yours: `a`', "+0x8: missing from yours (the game has): `a`"], 'Moved instruction, yours +0x4 | game +0x8'), [])
+        # one register choice seen at every use is one line; a line with anything else different stays as it is (#28)
+        use = lambda k, a, b: "+0x%X: yours `%s` | the game's `%s`" % (k, a, b)
+        diff = [use(0x1C, 'lwz r28, 0x48(r31)', 'lwz r26, 0x48(r31)'),
+                use(0x20, 'lhz r10, 0x2e(r28)', 'lhz r10, 0x2e(r26)'),
+                use(0x40, 'mr r3, r28', 'mr r3, r26'), use(0x60, 'addi r29, r31, 1', 'lfs f0, 0xa34(r28)'),
+                use(0x64, 'mr r4, r30', 'mr r4, r27'), use(0x68, 'lwz r28, 0(r3)', 'lwz r26, 4(r3)')]
+        regs, rest = harness_feedback.renamed(diff)
+        self.assertEqual(len(regs), 1); self.assertIn("your r28 is the game's r26 on 3 lines", regs[0])
+        self.assertIn('(+0x1C, +0x20, +0x40)', regs[0])
+        self.assertEqual(rest, diff[3:])   # (r30 | r27 only once; +0x68 also differs in its offset)
+        self.assertEqual(harness_feedback.renamed(diff[:2]), ([], diff[:2]))   # under 3: shown as they are
+        # an instruction extra and missing at the same offset is where the game has it: not shown, nor named as moved
+        pair = ['+0x4C: missing from yours (the game has): `lis r28, -0x7e00`',
+                '+0x50: missing from yours (the game has): `addi r11, r11, 0x30`',
+                '+0x50: extra in yours: `addi r11, r11, 0x30`', '+0x74: extra in yours: `lis r11, 0`']
+        self.assertEqual(harness_feedback.in_place(pair), [pair[0], pair[3]])
+        many = [use(4 * k, 'mr r3, r28', 'mr r3, r26') for k in range(50)]
+        rows = [('mr r3, r28', 'mr r3, r26')] * 50 + [('li r4, 1', 'li r4, 2'), ('blr',) * 2]
+        note = compile_compare.feedback(listing(rows))
+        self.assertIn("Register: your r28 is the game's r26 on 50 lines", note)
+        self.assertIn("+0xC8: yours `li r4, 1` | the game's `li r4, 2`", note); self.assertNotIn('more not shown', note)
+        self.assertEqual(len(harness_feedback.renamed(many)[1]), 0)
+        # the team's match.py refuses any #pragma and a decompiler's names: the model is told so up front (#24)
+        self.assertIn('No #pragma of any kind', harness.RULES); self.assertIn('param_1', harness.RULES)
+        self.assertIn('A `Register:` line stands for every line', harness.RULES)
         # the inside of another function: it reads a saved register first, or pops a frame it never pushed
         words = lambda *ins: '\n'.join('%08X  00000000  %-34s ' % (0x82000000 + 4 * k, t) for k, t in enumerate(ins))
         self.assertIn('reads r30', harness_feedback.inside(words('lwz r11, 0x2c(r30)', 'li r29, 0', 'blr')))

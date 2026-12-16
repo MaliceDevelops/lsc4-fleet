@@ -184,7 +184,7 @@ def claim_rows(ag):
                 if not policy['tiers'] or policy['mode']!='run' or not policy['muse']:
                     return
                 src=guard_picker(src,held_here)
-                src=tier_picker(src, policy, runner.compile_env()['GTA4_IMAGE'], overnight.database(), common.STOP)
+                src=tier_picker(src, policy, runner.image(), overnight.database(), common.STOP)
             tool = 'tools/.nextbatch-fleet.py'
             open(root + '/' + tool, 'x', encoding='utf-8', newline='\n').write(src)
             if not capped:

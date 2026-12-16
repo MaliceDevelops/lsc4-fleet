@@ -16,5 +16,27 @@ class RemovedPreset(unittest.TestCase):
         self.assertEqual((w['url'], w['api_model'], w['key']), ('https://api.groq.com/openai/v1/chat/completions', 'm', 'k'))
 
 
+class SetUpRepos(unittest.TestCase):
+    def test_an_old_cpp_clone_is_brought_up_to_main(self):
+        """Set up repos fast-forwards state/cpp to the newest main when it sits on a clean main (PVCPC's #35); a
+        detached or changed checkout is the fleet's (fresh_checkout keeps it detached at a batch's commit) and is left
+        alone. A failed update is said and Set up repos goes on."""
+        for branch, status, fail, moved in (('main\n', '', '', True), ('\n', '', '', False),
+                                            ('main\n', ' M src/a.cpp\n', '', False), ('main\n', '', 'merge', True)):
+            calls, said = [], []
+
+            def git(*a, cwd=None, timeout=1800):
+                calls.append(a[0])
+                if a[0] == fail:
+                    raise RuntimeError('git merge: Not possible to fast-forward, aborting.')
+                return {'branch': branch, 'status': status}.get(a[0], '')
+            with mock.patch.object(config, 'git', git):
+                config.cpp_to_main(said.append)
+            self.assertEqual(('fetch' in calls, 'merge' in calls), (moved, moved), (branch, status))
+            self.assertEqual(bool(said), moved)
+            if fail:
+                self.assertIn('Not possible to fast-forward', said[-1])
+
+
 if __name__ == '__main__':
     unittest.main()
