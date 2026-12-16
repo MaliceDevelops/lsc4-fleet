@@ -132,10 +132,14 @@ def recover_claims(ag):
     for issue in {str(b['issue']) for b in ag.batches if b['queue']}:
         since=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()-7*86400))
         data=common.sh(['gh','api','--paginate',f'repos/{common.CPP}/issues/{issue}/comments?since={since}&per_page=100',
-                 '--jq','.[]|select(.body|test("^(claim:|release)";"i"))|[.user.login,.body]|@json'])
+                 '--jq','.[]|[.user.login,.body]|@json'])
         owners={}
         for line in data.splitlines():
             user,body=json.loads(line)
+            # Match nextbatch's parser, including leading whitespace in issue comments.
+            body = body.strip()
+            if not re.match(r'^(claim:|release)', body, re.I):
+                continue
             who=user.lower()
             names={a.upper() for a in re.findall(r'\b(?:0x)?(8[0-9a-fA-F]{7})\b',body)}
             if body.lower().startswith('claim:'):
