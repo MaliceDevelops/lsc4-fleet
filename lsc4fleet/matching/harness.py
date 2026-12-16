@@ -24,7 +24,7 @@ matches.csv line inserted in address order, and the row committed alone with the
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
-from lsc4fleet.matching import compile_compare, harness_feedback, model_calls, row_commit, seeds
+from lsc4fleet.matching import compile_compare, harness_feedback, model_calls, row_commit, rust_context, seeds
 from lsc4fleet.core import source_rules
 from lsc4fleet.batches import tools_hold
 
@@ -122,6 +122,10 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None):
         if image:
             image.close()
     literals = '\nImage reads (verify any literal, relocation masks can hide errors):\n' + '\n'.join(notes) if notes else ''
+    rust = rust_context.port(addr)
+    if rust:   # 12-16: what the function does, from the Rust port; most rows left have one
+        literals += ('\nThe Rust port of this function (the Rust repo, checked against the game; it shows what the function '
+                     'does, its types, fields and results, not how the C++ is laid out):\n```rust\n%s\n```' % rust)
     return ('Function 0x%s, %d bytes (%d instructions)%s.\nThe game\'s words (address, word, instruction, note):\n%s\n'
             '%s\nMatched examples:%s\nName the function Sub_%s unless you know its real name. '
             'Base budget per pass: %d compiles.'
