@@ -109,6 +109,36 @@ def sid_name(adv, psid, sid):
     return sid
 
 
+def domain_joined():
+    """Whether this PC is in a Windows domain (NetGetJoinInformation: NetSetupDomainName). Unknown counts as joined."""
+    import ctypes
+    from ctypes import wintypes as W
+    if not hasattr(domain_joined, 'v'):
+        net, name, kind = ctypes.WinDLL('netapi32'), W.LPWSTR(), ctypes.c_int()
+        net.NetGetJoinInformation.argtypes = [W.LPCWSTR, ctypes.POINTER(W.LPWSTR), ctypes.POINTER(ctypes.c_int)]
+        ok = net.NetGetJoinInformation(None, ctypes.byref(name), ctypes.byref(kind)) == 0
+        if ok:
+            net.NetApiBufferFree(name)
+        domain_joined.v = not ok or kind.value == 3
+    return domain_joined.v
+
+
+def gone(psid, sid):
+    """An account that no longer exists here, so nobody can sign in as it: a user SID (S-1-5-21-...) Windows can't
+    map to any account (ERROR_NONE_MAPPED), on a PC in no domain. A drive moved from an old PC or an old Windows keeps
+    those on its folders (shown as bare S-1-5-21-... numbers). On a domain PC an offline domain looks the same, so
+    there it still counts."""
+    import ctypes
+    from ctypes import wintypes as W
+    if not sid.startswith('S-1-5-21-') or domain_joined():
+        return False
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    adv.LookupAccountSidW.argtypes = [W.LPCWSTR, ctypes.c_void_p, W.LPWSTR, ctypes.POINTER(W.DWORD), W.LPWSTR, ctypes.POINTER(W.DWORD), ctypes.POINTER(W.DWORD)]
+    name, dom, nn, nd, use = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256), W.DWORD(256), W.DWORD(256), W.DWORD()
+    return not adv.LookupAccountSidW(None, psid, name, ctypes.byref(nn), dom, ctypes.byref(nd), ctypes.byref(use)) \
+        and ctypes.get_last_error() == 1332
+
+
 def who_may(p, mask, fine):
     """[name] of each account that may do any of mask to p by its permissions (an allow that applies to p itself), or that
     owns it (an owner may always change those), and isn't fine(sid); ['Everyone'] for no permissions list at all; None when
@@ -126,7 +156,7 @@ def who_may(p, mask, fine):
     owner = o.value if own.value and adv.ConvertSidToStringSidW(own.value, ctypes.byref(o)) else ''
     if owner:
         k32.LocalFree(o)
-        if not fine(owner):
+        if not fine(owner) and not gone(own.value, owner):
             who.append(sid_name(adv, own.value, owner) + ' (owner)')
     try:
         if not dacl.value:   # no list at all: anyone may do anything
@@ -140,7 +170,7 @@ def who_may(p, mask, fine):
                 continue
             if adv.ConvertSidToStringSidW(ace.value + 8, ctypes.byref(s)):
                 sid = s.value; k32.LocalFree(s)
-                if not fine(sid) and (n := sid_name(adv, ace.value + 8, sid)) not in who:
+                if not fine(sid) and not gone(ace.value + 8, sid) and (n := sid_name(adv, ace.value + 8, sid)) not in who:
                     who.append(n)
         return who
     finally:

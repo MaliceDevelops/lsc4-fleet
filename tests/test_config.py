@@ -74,5 +74,26 @@ class FixItForMe(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows permissions')
+    def test_an_account_that_no_longer_exists_is_not_listed(self):
+        """A drive from an old PC keeps its old accounts on its folders (bare S-1-5-21-... numbers): nobody can sign
+        in as them, so they aren't listed; a real group beside them still is."""
+        if acls.domain_joined():
+            self.skipTest('on a domain PC an unknown account still counts')
+        d, dead = tempfile.mkdtemp().replace('\\', '/'), 'S-1-5-21-1690328379-452085054-169320851-1001'
+        try:
+            # (icacls can't name an account that's gone: .NET's SecurityIdentifier can)
+            ps = ('$i = Get-Item -LiteralPath $env:D; $a = $i.GetAccessControl("Access"); foreach ($w in $env:WHO.Split("|")) { $a.AddAccessRule((New-Object '
+                  'Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $w), '
+                  '"Modify", "Allow"))) }; $i.SetAccessControl($a)')
+            subprocess.run([config.WINDIR + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-NoProfile',
+                            '-NonInteractive', '-Command', ps], capture_output=True, check=True,
+                           env=dict(os.environ, D=d, WHO=dead + '|S-1-5-11'))
+            who = acls.who_may(d, acls.CHANGE, lambda sid: not acls.other(sid, acls.my_sid()))
+            self.assertIn('Authenticated Users', who)
+            self.assertFalse([w for w in who if w.startswith('S-1-5-21-')], who)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
 if __name__ == '__main__':
     unittest.main()
