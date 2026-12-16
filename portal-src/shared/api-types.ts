@@ -313,6 +313,7 @@ export interface Preset {
   logo?: string;        // a file name in portal/logos/ (the map board gets the bare name too)
   usage_url?: string;   // where it tells what the account spent: offers a spending limit
   nokey?: boolean;      // signs in another way
+  models?: [string, string][];   // the models it offers, each id and its name: the Model box becomes a drop-down
   defaults?: Partial<AgentSettings>;
 }
 
