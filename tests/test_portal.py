@@ -93,6 +93,31 @@ class HeldPRs(unittest.TestCase):
                 alert.assert_not_called()   # once per comment
 
 
+class JsonResponses(unittest.TestCase):
+    def handler(self, writes):
+        handler = server.Handler.__new__(server.Handler)
+        handler.command, handler.path = 'GET', '/api/workers'
+        handler.request_version = 'HTTP/1.1'
+        handler.requestline = 'GET /api/workers HTTP/1.1'
+        handler.close_connection = False
+        handler.wfile = mock.Mock()
+        handler.wfile.write.side_effect = writes
+        return handler
+
+    def test_refresh_can_disconnect_during_headers_or_body(self):
+        for error in (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            for writes in ([error()], [None, error()]):
+                with self.subTest(error=error, write=len(writes)):
+                    handler = self.handler(writes)
+                    handler.send_json({'rows': []})
+                    self.assertTrue(handler.close_connection)
+                    self.assertEqual(handler.wfile.write.call_count, len(writes))
+
+    def test_other_write_errors_still_surface(self):
+        with self.assertRaisesRegex(OSError, 'unexpected'):
+            self.handler([None, OSError('unexpected')]).send_json({'rows': []})
+
+
 class Pages(unittest.TestCase):
     """The Agents page is the portal's home; the old Overview and Workers addresses lead there."""
     @classmethod
