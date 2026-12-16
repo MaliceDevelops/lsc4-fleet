@@ -251,6 +251,7 @@ export interface AgentSettings {
   early_stop?: number | string;
   near_pct?: number | string;
   usd_per_hour?: number | string;
+  metered?: boolean;   // a saved provider can still report spending after its preset is retired
   max_tokens?: number | string;
   jobs?: number | string;
   ramp?: number | string;

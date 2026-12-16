@@ -137,7 +137,7 @@ test('the model, connection and provider preset supply the displayed defaults', 
   assert.equal(fieldDefaults(opus, claude).pr_rows, 0);
   assert.equal(fieldDefaults(opus, claude).jobs, opus.jobs);
   const provider = { connect: 'direct', defaults: { jobs: 10, batch: 60, adaptive: true, max_tokens: 48000, stream: true } };
-  const api = newAgent('mikus', provider, new Set());
+  const api = newAgent('example', provider, new Set());
   const defaults = fieldDefaults({ ...api, max_tokens: 12000 }, provider);
   assert.equal(defaults.jobs, api.jobs);
   assert.equal(defaults.batch, api.batch);

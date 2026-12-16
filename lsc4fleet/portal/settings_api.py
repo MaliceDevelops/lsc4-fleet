@@ -77,6 +77,8 @@ def settings_view():
     ks = config.keys()
     for a in s['agents']:
         a['routing_before'] = function_sizes.rules(a)
+        if config.usage_url(a):
+            a['metered'] = True
         a['keys'] = [{'name': k, 'set': bool(ks.get(k))} for k in a.get('keys', [])]
     names, kn = {a['name'] for a in s['agents']}, {k['name'] for a in s['agents'] for k in a['keys']}
     with page_state.LOCK:

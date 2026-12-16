@@ -180,7 +180,8 @@ function runSettings(agent: AgentSettings, preset: Preset | undefined, cli: bool
     helper ? '' : switchHtml(agent, 'share_near', 'Share near misses'),
     helper || !agent.share_near ? '' : fieldHtml(agent, 'near_pct', 'Minimum match (%)', 'type="number" min="1" max="100"'),
     cli ? '' : switchHtml(agent, 'stream', 'Stream replies'),
-    !cli && preset?.usage_url ? fieldHtml(agent, 'usd_per_hour', 'Hourly spend limit ($)', 'type="number" min="0" step="any"') : '',
+    !cli && (agent.metered || preset?.usage_url)
+      ? fieldHtml(agent, 'usd_per_hour', 'Hourly spend limit ($)', 'type="number" min="0" step="any"') : '',
     cli ? '' : fieldHtml(agent, 'max_tokens', 'Reply token limit', 'type="number" min="0"'),
   ].join('');
   return '<details class="runOptions"><summary>Run settings' +

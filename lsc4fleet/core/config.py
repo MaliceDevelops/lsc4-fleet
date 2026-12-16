@@ -66,10 +66,6 @@ _LARGEST = ['2049-4096', '4097+']
 PRESETS = {
     'muse': dict(label='Meta Muse', connect='direct', base_url='https://api.meta.ai/v1', api_model='muse-ember-1.1', logo='meta.svg'),
     'deepseek': dict(label='DeepSeek', connect='direct', base_url='https://api.deepseek.com/v1', api_model='deepseek-chat'),
-    # Mikus's proxy, for who has an invite code from him: docs/MIKUS-PROXY.md. defaults: the new agent's other settings.
-    'mikus': dict(label='Mikus proxy (DeepSeek V4.1 Flash)', connect='direct', base_url='https://llm.cappu.ch/v1',
-                  api_model='deepseek-v4-1-flash-1017', usage_url='https://llm.cappu.ch/api/usage',
-                  defaults=dict(loop='search', adaptive=True, jobs=10, batch=60, max_tokens=48000, stream=True, effort='high', usd_per_hour=13)),
     'openai': dict(label='OpenAI API', connect='direct', base_url='https://api.openai.com/v1', api_model='', logo='openai.svg'),
     'gemini': dict(label='Google Gemini', connect='direct', base_url='https://generativelanguage.googleapis.com/v1beta/openai', api_model=''),
     'openrouter': dict(label='OpenRouter', connect='direct', base_url='https://openrouter.ai/api/v1', api_model=''),
@@ -321,6 +317,17 @@ def harness_profile(agent):
     return 'frontier' if re.search(r'(?<![a-z0-9])(?:astra|fable)(?![a-z0-9])', model or '', re.I) else 'standard'
 
 
+def usage_url(agent):
+    """Keep existing spend limits working only at the original provider address."""
+    if agent.get('connect') != 'direct':
+        return None
+    base = agent.get('base_url', '').rstrip('/')
+    if agent.get('preset') == 'mikus' and base == 'https://llm.cappu.ch/v1':
+        return 'https://llm.cappu.ch/api/usage'
+    preset = PRESETS.get(agent.get('preset'), {})
+    return preset.get('usage_url') if base == preset.get('base_url') else None
+
+
 def workers(s=None):
     """Every enabled agent's workers, one per API key (one for key-less connects), in settings order:
     {worker: dict(agent, model, connect, url, key, api_model, port, line, logo, litellm)}."""
@@ -348,8 +355,7 @@ def workers(s=None):
                      group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),
                      keep=int(a.get('keep', 20)), keep_week=int(a.get('keep_week', 10)),
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
-                     # (asked with the key, so only while the calls go to the preset's own address)
-                     usage_url=p.get('usage_url') if a.get('base_url', '').rstrip('/') == p.get('base_url') else None,
+                     usage_url=usage_url(a),
                      line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
             if a['connect'] == 'direct':
                 d['url'] = a.get('base_url', '').rstrip('/') + '/chat/completions'

@@ -107,7 +107,7 @@ installs).
 | Close-miss helpers | `helps`, `close`, `close_pct`, `group`, `turns`, `keep` | no | vexel-ac #9, #19 |
 | Near-miss sharing | `share_near`, `near_pct` | yes | vexel-ac #5 |
 | Docker compile sandbox | `sandbox`, `sandbox_warm` | no | vexel-ac #4, #25 |
-| Provider extras: streaming, spend cap, adaptive concurrency | `stream`, `usd_per_hour`, `adaptive` | no | Mikus preset |
+| Provider extras: streaming, spend cap, adaptive concurrency | `stream`, `usd_per_hour`, `adaptive` | no | API providers |
 | Map fleet board | `report_to_map` | **off** | PVCPC #1, #7 |
 | Fork pushes | automatic | yes | PVCPC #12, vexel-ac #14 |
 | Program pinning, folder ACL checks, tools-OK hold | always on | yes | PVCPC #3 (security review) |
@@ -118,7 +118,7 @@ installs).
 |---|---|
 | `README.md`, `SETUP-AGENT.md` | current; long; the setup guide for people and for agents |
 | `docs/AGENTS-OVERNIGHT-DESIGN.md` (326 lines) | a design doc written before the build; partly outdated |
-| `docs/DOCKER.md`, `HELPERS.md`, `ROLLING.md`, `SEARCH-LOOP.md`, `MIKUS-PROXY.md` | short feature guides, current as far as checked |
+| `docs/DOCKER.md`, `HELPERS.md`, `ROLLING.md`, `SEARCH-LOOP.md` | short feature guides, current as far as checked |
 | `docs/superpowers/plans/2026-12-12-muse-small-first.md`, `specs/...-design.md` | **stale**: describe a 256 B Muse cap later removed; working notes, not docs |
 
 ## 3. Findings

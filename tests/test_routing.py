@@ -361,6 +361,7 @@ def main():
             data = demo.snapshot()
         self.assertEqual({a['mode'] for a in data['/api/workers']['agents']}, {'Standard', 'Rolling'})
         self.assertEqual(len(data['/api/state']['sizes']), 10)
+        self.assertNotIn('mikus', data['/api/settings']['presets'])
         first = data['/api/settings']['sizes'][0]
         self.assertEqual(first['total'], first['matched'] + first['sdk'])
         self.assertFalse(sum(first['held'].values()))

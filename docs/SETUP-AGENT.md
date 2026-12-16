@@ -176,8 +176,6 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | Any other OpenAI-compatible key | `custom` | that provider's site. Set `base_url` and `api_model` |
 | An OpenRouter key with no credit | `openrouter` | openrouter.ai/keys. Only `:free` models work: set `api_model` to the biggest (e.g. `nvidia/nemotron-3-ultra-550b-a55b:free`). It gets 50 requests a day (1000 once the account has bought $10 of credit, ever; `GET https://openrouter.ai/api/v1/key` shows `free_model_daily_requests`), so make it a helper: `helps` = their main agent's name (below) |
 | OpenCode Console credit or a Go plan | `opencode` | opencode.ai/console. Set `api_model` to a paid model id. Its free models (`*-free`, `big-pickle`) don't work with a key |
-| An invite code for Mikus's proxy | `mikus` | from him. Copy `$pre.defaults` into the agent too; read docs/MIKUS-PROXY.md first |
-| Any other OpenAI-compatible API | `custom` | set `base_url` and `api_model` |
 | A Claude API key | `anthropic` | platform.claude.com, API keys |
 | AWS credits | `bedrock` | no key: **them**, `aws login` |
 | A Claude subscription | `claude-cli` | no key: the signed-in `claude`. Uses their plan's limits |

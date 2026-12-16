@@ -858,8 +858,14 @@ def selftest():
         assert ws['muse']['url'] == 'https://api.meta.ai/v1/chat/completions' and ws['muse']['key'] == 'sk-a'
         assert ws['muse2']['key'] == 'sk-env' and ws['muse2']['of'] == 2
         assert not ws['muse']['stream'] and not ws['muse']['effort'] and not ws['muse']['usd_per_hour']   # only for who sets them
-        ags = [dict(name=n, preset='mikus', connect='direct', base_url=u) for n, u in (('mk', cfg.PRESETS['mikus']['base_url']), ('mk', 'https://x.example/v1'))]
-        assert [cfg.workers(dict(cfg.DEFAULTS, agents=[x]))['mk']['usage_url'] for x in ags] == [cfg.PRESETS['mikus']['usage_url'], None]   # the key goes nowhere else
+        assert 'mikus' not in cfg.PRESETS
+        legacy = dict(name='mk', preset='mikus', connect='direct', base_url='https://llm.cappu.ch/v1/',
+                      api_model='saved-model', usd_per_hour=13)
+        worker = cfg.workers(dict(cfg.DEFAULTS, agents=[legacy]))['mk']
+        assert worker['url'] == 'https://llm.cappu.ch/v1/chat/completions' and worker['api_model'] == 'saved-model'
+        assert worker['usage_url'] == 'https://llm.cappu.ch/api/usage' and worker['usd_per_hour'] == 13
+        assert cfg.usage_url(dict(legacy, base_url='https://x.example/v1')) is None
+        assert cfg.usage_url(dict(legacy, preset='custom')) is None
         assert ws['ergo']['port'] == 4100 and ws['ergo']['key'] == '' and ws['cc']['url'] is None
         p = ws['ergo']['litellm']['model_list'][0]['litellm_params']
         assert p == {'model': 'bedrock/converse/global.amazon.ergo-1.0', 'aws_profile_name': 'default', 'aws_region_name': 'us-east-1'}

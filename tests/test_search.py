@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the repo roo
 # the real one: the checks of a source are the harness's, and read it; config.scratch() keeps this PC's own state out
 from lsc4fleet.core import config
 real_workers = config.workers
-STUBS = dict(workers=lambda s=None: {}, keys=lambda: {'mikus_1': 'a-saved-key'})   # no settings or keys of this PC
+STUBS = dict(workers=lambda s=None: {}, keys=lambda: {'example_1': 'a-saved-key'})   # no settings or keys of this PC
 with patch.multiple(config, **STUBS):   # harness reads config.workers() as it is imported
     from lsc4fleet.matching import compile_compare, model_calls, harness
     from tests import harnessparts
@@ -395,17 +395,17 @@ void f(int* p) {
         srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         url = 'http://127.0.0.1:%d' % srv.server_port
-        b = dict(agent='mikus', connect='direct', api_model='m', key='invite', url=url + '/v1/chat/completions', max_tokens=9, stream=True,
+        b = dict(agent='example', connect='direct', api_model='m', key='invite', url=url + '/v1/chat/completions', max_tokens=9, stream=True,
                  effort='high', usd_per_hour=1.0, usage_url=url + '/api/usage')
         usage = [0, 0]
         write = lambda p, o: Path(p).write_text(json.dumps(o))
         try:
-            with tempfile.TemporaryDirectory() as d, patch.dict(harness.BACKENDS, mikus=b), patch.dict(provider.METERS, clear=True), \
+            with tempfile.TemporaryDirectory() as d, patch.dict(harness.BACKENDS, example=b), patch.dict(provider.METERS, clear=True), \
                     patch.multiple(provider.config, STATE=d, write=write), patch.object(harness, 'STATE_DIR', d), \
                     patch.object(model_calls.CALLER, 'addr', '82000000', create=True):
-                Path(d, 'mikus/harness').mkdir(parents=True)
-                self.assertEqual(model_calls.ask('mikus', [{'role': 'user', 'content': 'x'}], usage, effort='max'), 'ok')
-                calls = [json.loads(l) for l in Path(d, 'mikus/harness/calls.jsonl').read_text().splitlines()]
+                Path(d, 'example/harness').mkdir(parents=True)
+                self.assertEqual(model_calls.ask('example', [{'role': 'user', 'content': 'x'}], usage, effort='max'), 'ok')
+                calls = [json.loads(l) for l in Path(d, 'example/harness/calls.jsonl').read_text().splitlines()]
         finally:
             srv.shutdown()
             srv.server_close()
@@ -433,7 +433,7 @@ void f(int* p) {
             def sleep(s):
                 waits.append(s)
                 now[0] += s
-            b = dict(agent='mikus', key='k', usd_per_hour=13, usage_url='u')
+            b = dict(agent='example', key='k', usd_per_hour=13, usage_url='u')
             with patch.dict(provider.METERS, {('u', 'k'): m}, clear=True), patch.object(provider.config, 'STATE', d):
                 provider.wait_for_budget(b, say=lambda *a, **k: None, sleep=sleep)
                 self.assertTrue(3600 < now[0] < 3800, now)   # until the first $12 are over an hour old
@@ -611,8 +611,9 @@ class Pacing(unittest.TestCase):
         self.assertIsNone(provider.pace(dict(w, adaptive=False)))
 
     def test_agents(self):
-        mk = lambda **k: real_workers(dict(config.DEFAULTS, agents=[dict(dict(name='mk', preset='mikus', connect='direct', base_url='https://x/v1'), **k)]))['mk']
-        self.assertTrue(mk(adaptive=True)['adaptive'] and config.PRESETS['mikus']['defaults']['adaptive'])
+        agent = dict(name='mk', preset='custom', connect='direct', base_url='https://x/v1')
+        mk = lambda **k: real_workers(dict(config.DEFAULTS, agents=[dict(agent, **k)]))['mk']
+        self.assertTrue(mk(adaptive=True)['adaptive'])
         self.assertFalse(mk()['adaptive'] or mk(adaptive=True, connect='claude-cli')['adaptive'])
 
 
