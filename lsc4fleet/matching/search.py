@@ -480,8 +480,8 @@ def work_row(args, guide, matched, row):
 def stuck_note(args, addr, s, notes):
     """Add the fix lines most like a close row that stopped gaining; whether it was close (then it is not looked at
     again: they stay in its conversation until that is folded)."""
-    eq, tot, _ = compile_compare.score(s.best.out)
-    if not tot or eq / tot < CLOSE:
+    share = max(near(s.best.out))   # close as hopeless() counts it: lined up, or by position
+    if share < CLOSE:
         return False
     try:
         text, picked = tricks.note(addr, s.best.src, compile_compare.aligned(s.best.out)[2])
@@ -489,7 +489,7 @@ def stuck_note(args, addr, s, notes):
         return True
     if text:
         notes.append(text.strip())
-        tricks.given(args.worker, addr, picked, '%d/%d' % (eq, tot))
+        tricks.given(args.worker, addr, picked, '%d%%' % (100 * share))
     return True
 
 

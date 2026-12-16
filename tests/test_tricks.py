@@ -119,9 +119,17 @@ class Search(unittest.TestCase):
         self.assertEqual(calls[0][0], '82000004')
         self.assertTrue(calls[0][1].rstrip().endswith('// 0'))   # the best source: the first of them
         self.assertEqual(calls[0][2], ["+0xC: yours `li r6, 100` | the game's `li r6, 4`"])
-        self.assertEqual(notes[0][1:], ('82000004', ['82348618'], '4/5'))
+        self.assertEqual(notes[0][1:], ('82000004', ['82348618'], '80%'))
         r, calls, _, users = self.given(CLOSE, near, tricks=0)
         self.assertEqual((calls, users), ([], []))   # off for an agent with "tricks": 0
+
+    def test_close_when_lined_up_only(self):   # one extra word in front: 10 of 11 lined up, none by position
+        game = ['li r3, %d' % i for i in range(10)]
+
+        def shifted(wt, src, addr, sym, flags):
+            return ts.listing(['li r9, %s' % src.rsplit('// ', 1)[1].strip()] + game, game + ['blr'])
+        r, calls, notes, _ = self.given(CLOSE, shifted)
+        self.assertEqual((len(calls), notes[0][3]), (1, '90%'))
 
     def test_not_for_far_or_rising_rows(self):
         def far(wt, src, addr, sym, flags):   # 2 of 5
