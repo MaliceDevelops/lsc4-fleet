@@ -1,5 +1,5 @@
 """Offline tests for picking and routing rows. Model calls and issue comments are fakes."""
-import os, sys, tempfile, unittest
+import json, os, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -159,6 +159,19 @@ class TestRouting(unittest.TestCase):
             self.assertFalse(routing._reserve(g, 0))
         with p.open('a+b') as g:
             self.assertTrue(routing._reserve(g, 0))
+
+    def test_recovery_strips_comments_like_the_claim_picker(self):
+        kept, returned = '82000000', '82000004'
+        batch = dict(issue='123', queue=[kept, returned], released=[])
+        agent = SimpleNamespace(name='owner', batches=[batch], matched={})
+        comments = [('me', '\n claim: me/owner ' + kept + ' ' + returned),
+                    ('me', '\t release ' + returned),
+                    ('me', 'Ordinary discussion of ' + kept)]
+        answer = '\n'.join(json.dumps(c) for c in comments)
+        with patch.object(config, 'me', return_value='me'), patch.object(common, 'sh', return_value=answer):
+            routing.recover_claims(agent)
+        self.assertEqual(batch['queue'], [kept])
+        self.assertEqual(batch['released'], [returned])
 
     def test_bands_and_old_settings(self):
         self.assertEqual(len(sizes.BANDS), 10)
