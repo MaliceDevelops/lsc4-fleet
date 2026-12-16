@@ -84,13 +84,12 @@ def pr_body(ag, b):
                 % (ag.model, harness.EXTRA, '{:,}'.format(harness.BACKENDS[ag.keys[0]].get('max_tokens', model_calls.MAX_TOKENS)),
                    len(miss), len(res), tin / 1e6, tout / 1e6),
                 'Runs until EXACT: ' + hist([r['runs'] for r in ex]) + '.', '', None]   # None: the table, below
-    if common.routed(ag):
-        counts=collections.Counter(m for r in res for m in r.get('path',[]))
-        out[-4:-3]=['**Cost** · '+(', '.join('%s %d visits'%(m.title(),n) for m,n in counts.items()) or 'Legacy Muse batch')+
-                    '. Search limits per row and solver are 10–16 replies / 32–48 candidate builds for Muse, 3 / 8 for Sonnet, 2 / 6 for Opus. '
-                    'Legacy attempts before the switch used the previous two-pass budget. Recorded %.2fM input and %.2fM output tokens.'%(tin/1e6,tout/1e6)]
+    if any(r.get('path') for r in res):
+        visits = collections.Counter(name for r in res for name in r.get('path', [ag.name]))
+        out[-4:-3] = ['**Cost** · ' + ', '.join('%s %d visits' % item for item in sorted(visits.items())) +
+                      '. Each agent used its configured search budget. Total %.2fM input and %.2fM output tokens.' % (tin / 1e6, tout / 1e6)]
     other = [r for r in res if r['runs'] and (r.get('loop') == 'search') != (info.get('loop') == 'search')]
-    if other:   # the agent's loop setting changed while the batch ran
+    if other and not any(r.get('path') for r in res):   # the agent's loop setting changed while the batch ran
         out.insert(-3, '%d of the rows ran on the harness\'s other loop, before this batch switched: %s.' % (
             len(other), ' '.join('`%s`' % r['addr'] for r in other)))
     by = lambda r: (' → '.join(x.title() for x in r['path']) if r.get('path')

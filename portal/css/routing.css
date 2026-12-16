@@ -1,0 +1,66 @@
+/* Function sizes and work routing on agent cards and the dashboard. */
+#demo,.routeTitle,.routeSave,.routeAgents{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+#demo{padding:10px 16px;background:#1b2c40;color:#c4dfff;border:1px solid #345574;border-radius:10px;font-size:13px;margin-top:18px}
+#demo button{margin-left:auto;font-size:12px;padding:4px 9px;border-color:#446384;background:transparent}
+#demo a{color:var(--blue);font-weight:600}
+#routingPanel{padding:18px 22px}
+#routingPanel[inert]{opacity:.6}
+.routeAgents{padding-bottom:14px;border-bottom:1px solid var(--line)}
+.routeAgents button{font-size:14px}
+.agentSettings{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px;font-size:13px}
+.agentSettings a{margin-left:auto}
+.sharedLogin{color:var(--muted);margin:0}
+.routeAgents small{margin-left:5px;color:var(--muted);font-weight:400}
+.routeAgents [aria-pressed=true],.routeSave [type=submit]:enabled{background:#203c33;border-color:#467b65;color:var(--mint)}
+.routeEditor{container-type:inline-size;padding:0;border:0;min-width:0;margin:15px 0 0}
+.settings .routeEditor{padding-top:13px;border-top:1px solid var(--line)}
+.routeTitle{font-size:13px}
+.routeTitle button,.routeLink{font-size:12px;padding:3px 9px;color:var(--mint);background:transparent}
+.routeTitle button:first-of-type{margin-left:auto}
+.sizeCount,.routeCount,.routeDetails p,.routeSave span,.routeHead{color:var(--muted);font-size:12px;font-weight:400}
+.sizeChoices{display:grid;gap:6px;grid-template-columns:repeat(10,minmax(0,1fr));margin:10px 0 13px}
+.sizeChoice{cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;padding:8px 2px;font-size:12px;
+  background:#141a21;border:1px solid var(--line);border-radius:7px;color:var(--muted);white-space:nowrap}
+.sizeChoice input{accent-color:var(--mint);cursor:pointer;margin:0;width:14px;height:14px}
+.sizeChoice:has(:checked){color:var(--mint);border-color:#406851;background:#1c332d}
+.sizeChoice:hover{border-color:var(--muted)}
+.sizeChoice:focus-within{outline:2px solid var(--blue)}
+.routeDetails summary{color:var(--fg);font-size:13px;cursor:pointer;font-weight:600}
+.routeDetails p,.legacy{margin:5px 0 10px;line-height:1.5}
+.legacy{color:var(--orange);font-size:12px}
+.routeRow,.routeHead{display:grid;align-items:center;grid-template-columns:minmax(76px,1fr) 1.5fr 1.5fr;gap:8px}
+.routeHead{padding:0 10px 5px}
+.routeRow{border-top:1px solid var(--line);padding:5px 10px}
+.routeRow b{font-size:12px;font-weight:500}
+.routePath{grid-column:2/-1;font:12px var(--mono);color:var(--muted);margin:0 0 2px;overflow-wrap:anywhere}
+.routePath:empty{display:none}
+.routeRow.hasRoute b,.routeCount{color:var(--mint)}
+.routeRow select{font-size:13px;padding:5px 8px;min-width:0}
+.routeSave{margin-top:13px;padding-top:13px;border-top:1px solid var(--line)}
+.routeSave span{margin-right:auto}
+.routeSave button{font-size:13px;padding:6px 12px}
+.routeHead.duplicate{display:none}
+@container (min-width:860px){
+  .routeGrid{display:grid;grid-template-columns:1fr 1fr;column-gap:24px}
+  .routeHead.duplicate{display:grid}
+}
+@container (max-width:1080px){.sizeChoices{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@container (max-width:530px){.sizeChoices{grid-template-columns:repeat(2,minmax(0,1fr))}.routeRow,.routeHead{padding-inline:0;gap:4px}}
+@media(max-width:600px){#routingPanel{padding:12px}.routeSave span{width:100%}.routeAgents{gap:5px}.routeAgents button{padding:6px 9px}}
+
+/* Completed sizes stay visible. The parent carries the tooltip even over disabled controls and chart segments. */
+.sizeChoice.completed,.routeRow.completed,.sizeRow.completed,.sizeTable tr.completed{
+  color:var(--muted);filter:grayscale(1);opacity:.6;cursor:help
+}
+.sizeChoice.completed{border-color:var(--line);background:transparent}
+.sizeChoice.completed>*,.routeRow.completed>*,.sizeRow.completed .segbar{pointer-events:none}
+
+/* Shared setting help is positioned against the viewport, outside cards that clip overflow. */
+.fieldHelp{display:inline-flex;justify-content:center;align-items:center;vertical-align:middle;flex:none;
+  width:16px;height:16px;margin:-1px 0 0 6px;border:1px solid #526375;border-radius:50%;font:600 11px/1 "Segoe UI",sans-serif;
+  cursor:help;color:#afc4d8;user-select:none}
+.fieldHelp:hover,.fieldHelp:focus-visible{border-color:var(--mint);color:var(--mint);background:#203b36}
+.fieldTooltip{position:fixed;z-index:1000;max-width:min(285px,calc(100vw - 20px));pointer-events:none;padding:10px 12px;
+  background:#263340;border:1px solid #536678;border-radius:9px;box-shadow:0 6px 26px #0006;color:#f0f6fc;font-size:13px;
+  line-height:1.5;overflow-wrap:anywhere}
+.sizeDefault{display:block;margin:-6px 0 13px;line-height:1.5}

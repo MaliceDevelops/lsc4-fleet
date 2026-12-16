@@ -11,7 +11,7 @@ It binds 127.0.0.1, refuses other Host headers, answers /api/* only with this st
 config.token_file(): only this user can read it), takes POSTs only from its own page (X-Portal header, same Origin),
 and never returns a key.
 """
-import argparse, hmac, http.server, json, os, re, subprocess, threading, time
+import argparse, hmac, http.server, json, os, re, threading, time
 from lsc4fleet.core import config, game_files, pinning
 from lsc4fleet.portal import batch_views, page_state, portal_build, pr_alerts
 from lsc4fleet.map import board_payload, map_pairing, report
@@ -57,26 +57,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header('Location', '/agents.html')   # (a browser keeps the #pass of the old address across the redirect)
             self.send_header('Content-Length', '0')
             return self.end_headers()
+        if path == '/demo.json':
+            from lsc4fleet.portal.demo import snapshot
+            return self.send_json(snapshot())
         if path == '/api/hello':   # proves to start.cmd that this is the app's own portal, with no pass sent (config.ours)
             n = self.path.partition('?n=')[2]
             return self.send_json({'proof': config.hello(TOKEN[0], n)} if TOKEN[0] and re.fullmatch(r'[0-9a-f]{32}', n) else {'error': 'no'},
                                   200 if TOKEN[0] else 403)
         if path.startswith('/api/') and not self.passed():
             return self.send_json({'error': NOPASS}, 403)
-        if path == '/api/agents':
-            from lsc4fleet.fleet import overnight
-            return self.send_json(dict(overnight.snapshot(), repo=page_state.REPOS['cpp']))   # repo: the page's PR links
         if path.startswith('/api/agents/source/'):
-            from lsc4fleet.fleet import overnight
             addr=path.split('/')[-1]
             if not re.fullmatch('[8][0-9A-F]{7}',addr):
                 return self.send_json({'error':'Invalid address'},400)
-            snap=overnight.read('view',{})
-            if not any(r['addr']==addr for r in snap.get('rows',[])):
+            snap = worker_view.view({a: settings_api.RUNNING[2].get(a, 0) for a in settings_api.fleet_running()})
+            if not any(r['addr'] == addr for r in snap['rows']):
                 return self.send_json({'error':'Row no longer active'},404)
             sources=[]
             root=os.path.realpath(page_state.STATE_DIR)
-            for w in ('opus','sonnet','muse',*['muse'+str(i) for i in range(2,21)]):
+            for w in config.workers():
                 src=os.path.join(page_state.STATE_DIR,w,'harness',addr+'.cpp')
                 if not os.path.isfile(src) or os.path.realpath(src)!=os.path.join(root,w,'harness',addr+'.cpp'):
                     continue
@@ -116,28 +115,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 1 << 20)) or b'{}')
             path = self.path.split('?')[0]
-            if path == '/api/agents/control':
-                from lsc4fleet.fleet import overnight
-                try:
-                    result=overnight.control(body)
-                except overnight.sqlite3.Error:
-                    result={'error':'Control database busy. Check the current setting and retry.'}
+            if path == '/api/agents/routing':
+                result = settings_api.save_routing(body)
+                with worker_view.LOCK:
+                    worker_view.SEEN[0] = 0
                 return self.send_json(result)
-            if path == '/api/agents/confirm':   # the Agents page's OK: paid usage credits are off on this PC's Claude account
-                from lsc4fleet.fleet import overnight
-                try:
-                    return self.send_json({'plan': overnight.confirm_account()})
-                except RuntimeError as e:   # (pinning.exe: claude isn't among the programs OK'd, or changed since)
-                    error = str(e)
-                except overnight.sqlite3.Error:
-                    error = 'Control database busy. Press it again in a moment.'
-                except (OSError, ValueError, subprocess.SubprocessError) as e:
-                    error = ("Claude Code isn't signed in to a Claude Pro or Max account on this PC: run claude and sign in, then press this again."
-                             if type(e) is ValueError else
-                             "Couldn't ask Claude Code which account is signed in: check claude runs in a terminal, then press this again.")
-                return self.send_json({'error': error})
             if path == '/api/settings':
                 settings_api.save_settings(body)
+                with worker_view.LOCK:
+                    worker_view.SEEN[0] = 0
                 return self.send_json(settings_api.settings_view())
             if path == '/api/key':
                 if body.get('drop'):
@@ -160,12 +146,31 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if path == '/api/quit':   # never held, as stopping isn't
                 threading.Thread(target=settings_api.quit_all).start()
                 return self.send_json({'output': 'stopping every agent, then this page: start.cmd starts the fleet program again'})
+            if path == '/api/regular/pause':
+                paused = body.get('paused')
+                if not isinstance(paused, bool):
+                    raise ValueError('expected a pause setting')
+                marker = os.path.join(os.path.dirname(settings_api.STOP), 'regular.pause')
+                if paused:
+                    if os.path.exists(settings_api.STOP):
+                        raise ValueError('The fleet is finishing its claims.')
+                    open(marker, 'a').close()
+                else:
+                    try:
+                        os.remove(marker)
+                    except FileNotFoundError:
+                        pass
+                return self.send_json({'paused': paused})
             if path == '/api/fleet':
                 act, agent, out = body.get('action'), body.get('agent'), ''
                 if act not in ('up', 'stop', 'restart', 'drain') or (agent and not settings_api.NAME.match(agent)):
                     raise ValueError('unknown action')
                 if act == 'drain':   # state/fleet.stop: each fleet finishes the batches in hand, claims no more, then stops
                     open(settings_api.STOP, 'w').close()
+                    try:
+                        os.remove(os.path.join(os.path.dirname(settings_api.STOP), 'regular.pause'))
+                    except FileNotFoundError:
+                        pass
                     return self.send_json(dict(settings_api.settings_view(),
                                                output='state/fleet.stop is there: each fleet finishes the batches in hand, '
                                                       'claims no more and stops. Start fleet takes it away.'))
@@ -217,6 +222,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_error(404)
         except (ValueError, KeyError, StopIteration) as e:
             return self.send_json({'error': str(e) or type(e).__name__}, 400)
+        except Exception as e:   # OSError (a file this start can't write, say) and the rest: an answer, never a
+            # dropped connection, which the page can only say "Failed to fetch" to
+            return self.send_json({'error': 'could not do it: %s: %s' % (type(e).__name__, e)}, 500)
 
     def end_headers(self):
         no_store = ('/api/state', '/api/settings', '/api/acl')   # those send no-store themselves

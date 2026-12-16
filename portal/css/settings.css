@@ -5,7 +5,28 @@
 /* ---- page layout ---- */
 .settings main{display:grid;gap:16px;padding-bottom:96px}
 .settings .hero{margin:22px 0 0}
-.settings #tiers{margin:0}
+#demo:not([hidden])+.hero{margin-top:0}
+#agentLinks{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+#agentLinks strong{font-size:13px;margin-right:6px;color:var(--muted)}
+#agentLinks a{color:var(--mint);padding:6px 11px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-weight:600;overflow-wrap:anywhere}
+#agentLinks small{margin-left:8px}
+#agentLinks a:hover{border-color:var(--mint)}
+.runOptions{border-top:1px solid var(--line);padding-top:12px}
+.runOptions>summary{display:flex;align-items:center;gap:9px;list-style:none;cursor:pointer;font-size:13px;font-weight:600}
+.runOptions>summary::-webkit-details-marker{display:none}
+.runOptions>summary::before{content:'';width:6px;height:6px;margin:0 3px 0 2px;transform:rotate(-45deg);
+  border:solid var(--muted);border-width:0 1.5px 1.5px 0}
+.runOptions[open]>summary::before{transform:rotate(45deg) translateY(-2px)}
+.runOptions>summary:hover{color:var(--mint)}
+.runOptions>.fields{margin-top:16px}
+.runStatus{margin-left:auto;padding:2px 9px;border-radius:6px;background:#19352f;color:var(--mint);font-size:12px;font-weight:500}
+.runStatus.customized{background:#23354a;color:#b7d8ff}
+.defaultHint,.settings #you .f>small{overflow-wrap:anywhere}
+.keyLabel{font-size:12px;color:var(--muted);font-weight:600}
+.keyLabel+.key-chips{margin-top:7px}
+.agent-form,.add-agent{scroll-margin-top:18px}
+.agent-form:target,.add-agent:target{border-color:var(--mint)}
+@media(max-width:750px){#agentLinks small{display:none}}
 .two{display:grid;grid-template-columns:1.15fr 1fr;gap:16px;align-items:start}
 .body{padding:0 20px 18px}
 .body>p{margin:0 0 12px}
@@ -144,6 +165,14 @@ details.more>.fields{margin-top:12px}
 .row{border-top:1px solid var(--line);padding-top:12px}
 .a-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px;border-top:1px solid var(--line);padding-top:12px}
 .a-foot .quiet{margin-left:auto}
+.modelChoice{display:flex;flex-direction:column;gap:6px;min-width:0}
+.modelChoice .f{display:contents}
+.modelChoice .defaultHint{order:1}
+.addModel{font-size:13px}
+.addModel summary{cursor:pointer;color:var(--mint);font-weight:600}
+.addModel p{margin:8px 0;color:var(--muted);line-height:1.5}
+.addModel div{display:flex;gap:6px;flex-wrap:wrap}
+.addModel button{font-size:13px;padding:5px 10px}
 .key-chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{
   display:inline-flex;align-items:center;gap:4px;font:12px var(--mono);padding:3px 9px;border-radius:5px;

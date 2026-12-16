@@ -3,35 +3,38 @@
 // agent) use; a change of those redraws the form (main.ts).
 
 import type { AgentSettings, Connect, Preset, Settings, SettingsView } from '../shared/api-types.js';
-import { byId, queryAll } from '../shared/dom.js';
+import { baseName, defaultLabel, fieldDefaults, initialFields, matchesDefault } from './defaults.js';
+import { help } from '../shared/help.js';
+import { byId, query, queryAll } from '../shared/dom.js';
+import { readRouting, routingHtml, setUpEditors, suggestedSizes } from '../shared/routing.js';
 import { escapeHtml } from '../shared/text.js';
 
 /** Each way an agent can connect, as the "How it connects" list names it. */
 export const CONNECT_NAMES: Record<Connect, string> = {
   direct: 'API key, direct',
-  litellm: 'API key or cloud login, through LiteLLM',
-  'claude-cli': 'Claude subscription (claude CLI)',
-  'codex-cli': 'ChatGPT subscription (codex CLI)',
-  'opencode-cli': 'OpenCode free models (OpenCode app)',
-  'agy-cli': 'Google AI subscription (Antigravity CLI)',
+  litellm: 'LiteLLM',
+  'claude-cli': 'Claude CLI',
+  'codex-cli': 'Codex CLI',
+  'opencode-cli': 'OpenCode CLI',
+  'agy-cli': 'Antigravity CLI',
 };
 
 /** The fields whose boxes hold text or a number, by their settings.json name (data-k). */
 const TEXT_FIELDS = [
   'name', 'base_url', 'api_model', 'litellm_model', 'model', 'helps', 'loop', 'effort', 'close', 'close_pct', 'group',
   'turns', 'keep', 'keep_week', 'runs', 'early_stop', 'near_pct', 'usd_per_hour', 'max_tokens', 'jobs', 'ramp', 'batch',
-  'pr_rows', 'max_bytes',
+  'pr_rows', 'harness_profile',
 ] as const satisfies readonly (keyof AgentSettings)[];
 type TextField = typeof TEXT_FIELDS[number];
 
 /** The fields shown as on/off switches. */
 const SWITCH_FIELDS = [
-  'enabled', 'share_near', 'overnight', 'stream', 'adaptive', 'rolling',
+  'enabled', 'share_near', 'stream', 'adaptive', 'rolling',
 ] as const satisfies readonly (keyof AgentSettings)[];
 type SwitchField = typeof SWITCH_FIELDS[number];
 
 /** Changes to these fields change which fields the form shows: the form is redrawn after one. */
-export const LAYOUT_FIELDS: readonly string[] = ['connect', 'adaptive', 'helps', 'close', 'rolling', 'pr_rows'];
+export const LAYOUT_FIELDS: readonly string[] = ['name', 'connect', 'enabled', 'adaptive', 'helps', 'close', 'rolling', 'loop', 'share_near'];
 
 /** The top-level settings the "You and your files" card edits, by their box's id. */
 const TOP_FIELDS = ['files', 'xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs'] as const;
@@ -55,39 +58,72 @@ export function logoHtml(preset: Preset | undefined): string {
     : `<div class="logo letter">${escapeHtml((preset?.label ?? '?').charAt(0))}</div>`;
 }
 
-/** A labeled text or number box for one of the agent's fields; `help` goes under it, `attributes` into the input. */
-function fieldHtml(agent: AgentSettings, key: TextField, label: string, help: string, attributes = ''): string {
-  return `<label class="f"><span>${label}</span>` +
-    `<input data-k="${key}" value="${escapeHtml(agent[key] ?? '')}" ${attributes} spellcheck="false">` +
-    (help ? `<small>${help}</small>` : '') + '</label>';
+const hints: Record<TextField | SwitchField | 'connect', string> = {
+  name: 'Identifies this agent in claims, branches and routes. Use a unique name starting with a lowercase letter.',
+  connect: 'Choose the local CLI or API that runs this model. CLI agents use the account signed in on this computer.',
+  enabled: 'Include this agent when the fleet starts. Disabled agents are skipped when routing work.',
+  api_model: 'The model that receives requests. Use an ID available to your account. Saved size choices stay in place when you switch.',
+  base_url: 'The provider’s API endpoint before /chat/completions. Only enter an address you trust with this agent’s key.',
+  litellm_model: 'The provider/model route LiteLLM uses to send requests. This determines the automatic harness profile.',
+  model: 'Overrides the name shown on claims and PRs. It does not change which model runs.',
+  helps: 'Claim functions and accept routed work, or work only on another agent’s misses. The original agent owns the PR.',
+  effort: 'Controls how much reasoning the model uses. Higher effort can take more time and use more of your plan.',
+  harness_profile: 'Frontier adds examples and related fixes to the prompt and uses more input tokens. Auto picks it for Astra and Fable.',
+  jobs: 'How many functions can run at once per API key or CLI login. More sessions share the same provider limits.',
+  adaptive: 'Increase parallel jobs while throughput improves and reduce them when the provider limits requests.',
+  rolling: 'Refill individual slots as they open. When off, claim a new batch once the queue is empty and half the slots are free.',
+  batch: 'Maximum functions requested in one claim. Large functions may fill the byte budget before this count is reached.',
+  pr_rows: 'Send a PR for review after this many exact matches. Unfinished work continues in a draft.',
+  ramp: 'Minutes to build up to full concurrency after a restart. Set 0 to start all jobs immediately.',
+  loop: 'Choose whether the model sends one code file per reply or several versions to compile and compare.',
+  runs: 'Maximum code variants compiled per function. Leave blank to use a budget based on the function size.',
+  early_stop: 'Release a function below 80% matched after this many tries without improvement. Leave blank to disable.',
+  share_near: 'Include the best code from qualifying misses in the PR so others can build on it.',
+  near_pct: 'Minimum percentage of matching instructions needed to share a near miss.',
+  stream: 'Receive replies in chunks to avoid timeouts on long requests.',
+  usd_per_hour: 'Pause work when the provider reports this spend over the past hour for the entire account. Set 0 for no limit.',
+  max_tokens: 'Limit the length of one model reply. Set 0 to let the provider choose the limit.',
+  close: 'Retry functions within this many instructions of an exact match. Clear the field to retry every miss.',
+  close_pct: 'Also retry functions that reach this match percentage even if they miss more instructions. Set 0 to ignore.',
+  group: 'Maximum number of close misses to work on in the same conversation.',
+  turns: 'Maximum replies per conversation. The helper also stops after four replies without progress.',
+  keep: 'Pause this helper when the remaining five-hour quota reaches this percentage.',
+  keep_week: 'Pause this helper when the remaining weekly quota reaches this percentage.',
+};
+
+function field(key: TextField | SwitchField | 'connect', label: string, control: string): string {
+  return `<label class="f"><span>${label}${help(hints[key])}</span>${control}<small class="defaultHint"></small></label>`;
 }
 
-/** A labeled on/off switch for one of the agent's fields, with what it does under it. */
-function switchHtml(agent: AgentSettings, key: SwitchField, label: string, help: string): string {
-  return `<label class="f"><span>${label}</span>` +
-    `<input type="checkbox" class="switch" data-k="${key}" ${agent[key] === true ? 'checked' : ''}>` +
-    `<small>${help}</small></label>`;
+function fieldHtml(agent: AgentSettings, key: TextField, label: string, attributes = ''): string {
+  return field(key, label, `<input aria-label="${label}" data-k="${key}" value="${escapeHtml(agent[key] ?? '')}" ` +
+    `${attributes} spellcheck="false">`);
 }
 
-/** A labeled drop-down for one of the agent's fields: each choice's value and name. */
-function choiceHtml(agent: AgentSettings, key: TextField, label: string, choices: [string, string][], help = ''): string {
+function switchHtml(agent: AgentSettings, key: SwitchField, label: string): string {
+  return field(key, label, `<input aria-label="${label}" type="checkbox" class="switch" data-k="${key}" ` +
+    `${agent[key] === true ? 'checked' : ''}>`);
+}
+
+function choiceHtml(agent: AgentSettings, key: TextField | 'connect', label: string, choices: [string, string][]): string {
   const now = String(agent[key] ?? '');
   const options = choices.map(([value, name]) =>
     `<option value="${escapeHtml(value)}" ${now === value ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('');
-  return `<label class="f"><span>${label}</span><select data-k="${key}">${options}</select>` +
-    (help ? `<small>${help}</small>` : '') + '</label>';
+  return field(key, label, `<select aria-label="${label}" data-k="${key}">${options}</select>`);
 }
 
 /** The Model box: a drop-down when the agent's provider lists its models (the CLI's default, and an id saved before, kept as
  *  choices), else a text box. */
-function modelHtml(agent: AgentSettings, preset: Preset | undefined, cli: boolean): string {
+function modelHtml(agent: AgentSettings, preset: Preset | undefined): string {
   if (!preset?.models || agent.connect !== preset.connect) {
-    return fieldHtml(agent, 'api_model', 'Model id', cli ? "empty: the CLI's default" : 'exactly as the provider names it');
+    return fieldHtml(agent, 'api_model', 'Model ID');
   }
-  const now = agent.api_model ?? '';
-  const saved: [string, string][] = now && !preset.models.some(([id]) => id === now) ? [[now, now]] : [];
-  return choiceHtml(agent, 'api_model', 'Model', [['', "The CLI's default"], ...preset.models, ...saved],
-    "uses your plan's limits: Haiku uses the least");
+  const id = agent.api_model ?? '';
+  const custom = !!id && !preset.models.some(([value]) => id === value);
+  const choice = choiceHtml(custom ? { ...agent, api_model: '__custom__' } : agent, 'api_model', 'Model',
+    [['', 'CLI default'], ...preset.models, ['__custom__', 'Custom model ID...']]);
+  return `<div class="modelChoice">${choice}<input data-custom-model data-k="api_model" aria-label="Custom model ID" ` +
+    `placeholder="Model ID" spellcheck="false" value="${custom ? escapeHtml(id) : ''}" ${custom ? '' : 'hidden'}></div>`;
 }
 
 /** Whether the agent's fleet runs, as a pill: running, stopped, or off. */
@@ -110,105 +146,55 @@ function helperFields(agent: AgentSettings): string {
   const close = Boolean(agent.close);
   const quota = agent.connect === 'codex-cli' || agent.connect === 'agy-cli';   // the CLIs with a usage quota to keep
   return [
-    fieldHtml(agent, 'close', 'Close misses only: at most',
-      'this many instructions short, after all the tries of the agent it helps. Empty: every miss, one at a time',
-      'type="number" min="1" max="50"'),
-    !close ? '' : fieldHtml(agent, 'close_pct', '... or at least matched (%)',
-      'a bigger function goes to it this much matched, however many instructions are left. Empty: 95. ' +
-      '0: only the count above', 'type="number" min="0" max="99"'),
-    !close ? '' : fieldHtml(agent, 'group', 'Functions per conversation', 'Empty: 5', 'type="number" min="1" max="10"'),
-    !close ? '' : fieldHtml(agent, 'turns', 'Replies per conversation',
-      'at most. It ends sooner when four in a row bring nothing closer. Empty: 10', 'type="number" min="1" max="30"'),
-    !close || !quota ? '' : fieldHtml(agent, 'keep', 'Quota to keep, 5 hours (%)',
-      'no new conversation when this much or less is left. Empty: 20', 'type="number" min="0" max="95"'),
-    !close || !quota ? '' : fieldHtml(agent, 'keep_week', 'Quota to keep, week (%)',
-      'the same for the week. Empty: 10', 'type="number" min="0" max="95"'),
+    fieldHtml(agent, 'close', 'Max missed instructions', 'type="number" min="1" max="50"'),
+    !close ? '' : fieldHtml(agent, 'close_pct', 'Or matched at least (%)', 'type="number" min="0" max="99"'),
+    !close ? '' : fieldHtml(agent, 'group', 'Functions per conversation', 'type="number" min="1" max="10"'),
+    !close ? '' : fieldHtml(agent, 'turns', 'Reply limit', 'type="number" min="1" max="30"'),
+    !close || !quota ? '' : fieldHtml(agent, 'keep', '5-hour reserve (%)', 'type="number" min="0" max="95"'),
+    !close || !quota ? '' : fieldHtml(agent, 'keep_week', 'Weekly reserve (%)', 'type="number" min="0" max="95"'),
   ].join('');
 }
 
-/** A claiming agent's settings: how many functions at once, and how it claims them. */
 function claimerFields(agent: AgentSettings, cli: boolean): string {
-  const keyCount = (agent.keys ?? []).length;
-  const rolling = agent.rolling === true;
-  const overnightMuse = agent.overnight === true && agent.name === 'muse';
   return [
-    !cli && agent.adaptive === true ? '' : fieldHtml(agent, 'jobs', 'Functions it works on at once',
-      cli ? 'each function gets its own separate session (one CLI run, no sub-agents). This many run at the same ' +
-          "time, each on a different function. All of them use your one plan's limits"
-        : keyCount > 1 ? `side by side, for each key: with your ${keyCount} keys, up to ${keyCount} times as many`
-        : 'side by side, for each key. More keys: more at once',
+    !cli && agent.adaptive ? '' : fieldHtml(agent, 'jobs', cli ? 'Parallel functions' : 'Parallel jobs per key',
       'type="number" min="1" max="16"'),
-    fieldHtml(agent, 'ramp', 'Ramp up on start, minutes',
-      'after a start or restart, functions at the same time rise evenly to the full number over this many minutes' +
-      `${cli ? '' : ', on every key alike'}${keyCount > 1 ? ` (your ${keyCount} keys each ramp their own share)` : ''}. Every function ` +
-      'recompiles and asks the provider at once after a restart: with many at the same time that burst alone runs ' +
-      'into rate limits (429s). 0: all at once. Empty: 5', 'type="number" min="0" max="60"'),
-    cli ? '' : switchHtml(agent, 'adaptive', 'As many as the provider keeps up with', agent.adaptive === true
-      ? 'on: functions at the same time rise while more of them bring more output, and drop when the provider refuses'
-      : 'sets the functions at the same time by itself, from the replies that come back'),
-    switchHtml(agent, 'rolling', 'Rolling claims',
-      (overnightMuse ? 'not used while Overnight mode is on (it claims by itself). ' : '') + (rolling
-        ? 'on: free slots get new functions while slow ones keep running'
-        : 'off: a whole batch per claim, once half the slots are free. On: free slots get new functions while slow ' +
-          'ones keep running. Ask the repo manager first: more, smaller claims')),
-    rolling ? '' : fieldHtml(agent, 'batch', 'Functions per claim',
-      agent.pr_rows ? 'claimed together, as one batch' : 'claimed together, as one batch with one PR',
-      'type="number" min="1" max="200"'),
-    fieldHtml(agent, 'pr_rows', 'Matches per PR',
-      'a PR goes out for review at this many matches, while slow functions run on in a draft. It grows past that ' +
-      `while your other open PRs reach the PR limit. Empty: ${rolling ? '20' : 'one PR per batch'}`,
-      'type="number" min="1" max="200"'),
-    fieldHtml(agent, 'max_bytes', 'Biggest function, bytes',
-      'the agent claims none bigger, and the smallest first. Empty: 256. Bigger ones match less often and make ' +
-      'longer prompts', 'type="number" min="1" max="100000"'),
-  ].join('\n');
+    cli ? '' : switchHtml(agent, 'adaptive', 'Auto-adjust jobs'),
+    switchHtml(agent, 'rolling', 'Rolling claims'),
+    agent.rolling ? '' : fieldHtml(agent, 'batch', 'Functions per claim', 'type="number" min="1" max="200"'),
+    fieldHtml(agent, 'pr_rows', 'Matches per PR', 'type="number" min="1" max="200"'),
+    fieldHtml(agent, 'ramp', 'Ramp-up (minutes)', 'type="number" min="0" max="60"'),
+  ].join('');
 }
 
-/** The "More options" fields: models, the search loop, near misses, Overnight mode, effort, limits. */
-function moreFields(agent: AgentSettings, preset: Preset | undefined, cli: boolean, effort: string): string {
+function runSettings(agent: AgentSettings, preset: Preset | undefined, cli: boolean): string {
   const helper = Boolean(agent.helps);
-  const closeHelper = helper && Boolean(agent.close);
-  return [
-    agent.connect === 'litellm' ? fieldHtml(agent, 'litellm_model', 'LiteLLM model', 'provider/model, as LiteLLM names it') : '',
-    agent.connect === 'litellm' ? fieldHtml(agent, 'base_url', 'API address', 'empty unless the provider needs one') : '',
-    fieldHtml(agent, 'model', 'Model in your Agent line', 'empty: the model id'),
-    closeHelper ? '' : choiceHtml(agent, 'loop', 'Search loop',
-      [['', 'One file per reply'], ['search', 'Several variants per reply']],
-      "several variants: more compiles per reply, best with the Docker sandbox's open containers"),
-    closeHelper ? '' : fieldHtml(agent, 'runs', 'Tries per function',
-      "compiles of the model's code, with several variants per reply. Empty: 20, 24 or 30 by size. More tries hold " +
-      "a hard function's slot longer", 'type="number" min="1" max="1000"'),
-    helper ? '' : fieldHtml(agent, 'early_stop', 'Stop early after',
-      'with several variants per reply: a function below 80% of its instructions right is released after this many ' +
-      'tries without a better score, or after 100 tries in all (this many, if more), and any function after 5 hours. ' +
-      'Empty: never', 'type="number" min="0" max="1000"'),
-    helper ? '' : switchHtml(agent, 'share_near', 'Share near misses',
-      'the best code for functions that used all their tries and got at least the percent below of the instructions ' +
-      "right goes in the C++ repo's near-misses folder, with its PRs"),
-    helper ? '' : fieldHtml(agent, 'near_pct', 'Share near misses at or above',
-      'percent of instructions right a miss needs to be shared. Empty: 80', 'type="number" min="1" max="100" step="1"'),
-    agent.name === 'muse' && !helper ? switchHtml(agent, 'overnight', 'Overnight mode',
-      'the Agents page runs this agent: rows sorted into tiers, and the hard ones handed to one Claude subscription ' +
-      '(Sonnet, Opus) through the Claude CLI, after you confirm its usage credits are off. ' +
-      "Off: the fleet's own loop, no Claude") : '',
-    helper ? '' : effort,
-    cli ? '' : switchHtml(agent, 'stream', 'Stream replies', 'for a provider that drops long requests'),
-    preset?.usage_url ? fieldHtml(agent, 'usd_per_hour', 'Spending limit, dollars an hour',
-      'of the whole account, whoever uses it. 0: no limit', 'type="number" min="0" step="any"') : '',
-    cli ? '' : fieldHtml(agent, 'max_tokens', 'Max tokens per reply',
-      'empty: 24000. Lower it if the provider refuses; 0 sends none', 'type="number" min="0"'),
+  const loop = !helper || !agent.close;
+  const variants = loop && agent.loop === 'search';
+  const fields = [
+    helper ? helperFields(agent) : claimerFields(agent, cli),
+    loop ? choiceHtml(agent, 'loop', 'Search mode', [['', 'One file per reply'], ['search', 'Multiple variants per reply']]) : '',
+    variants ? fieldHtml(agent, 'runs', 'Compile limit per function', 'type="number" min="1" max="1000"') : '',
+    variants && !helper ? fieldHtml(agent, 'early_stop', 'Stop after stalled tries', 'type="number" min="0" max="1000"') : '',
+    helper ? '' : switchHtml(agent, 'share_near', 'Share near misses'),
+    helper || !agent.share_near ? '' : fieldHtml(agent, 'near_pct', 'Minimum match (%)', 'type="number" min="1" max="100"'),
+    cli ? '' : switchHtml(agent, 'stream', 'Stream replies'),
+    !cli && preset?.usage_url ? fieldHtml(agent, 'usd_per_hour', 'Hourly spend limit ($)', 'type="number" min="0" step="any"') : '',
+    cli ? '' : fieldHtml(agent, 'max_tokens', 'Reply token limit', 'type="number" min="0"'),
   ].join('');
+  return '<details class="runOptions"><summary>Run settings' +
+    `<small>${helper ? 'Helper' : agent.rolling ? 'Rolling' : 'Standard'}</small>` +
+    '<span class="runStatus" aria-live="polite"></span></summary>' +
+    `<div class="fields">${fields}</div></details>`;
 }
 
 /** How the agent signs in when it takes no key: said instead of the key boxes. */
 function noKeyText(agent: AgentSettings, cli: boolean): string {
-  if (agent.connect === 'opencode-cli') {
-    return "No key: OpenCode's free models, through the OpenCode app on this PC. Its daily free limit applies. Its agent " +
-      "can't run commands, edit files, fetch web pages or read your files here, and none of your own OpenCode " +
-      'settings, plugins or MCP servers load.';
+  if (cli) {
+    const login = agent.connect === 'opencode-cli' ? 'Uses OpenCode with tools restricted.' : 'Models on this CLI share one login.';
+    return login + ' The fleet sends one request at a time per CLI. After a sign-in pause, resolve it in the CLI and press Test.';
   }
-  if (cli) return 'Uses the subscription the CLI is signed in to on this PC; its usage limits apply.';
-  return 'No key: it signs in with <span class="mono">aws login</span>.';
+  return 'Uses your AWS login.';
 }
 
 /** The agent's keys (saved or empty, each with its Remove), and the box to add one. Never a key itself. */
@@ -217,50 +203,66 @@ function keysHtml(agent: AgentSettings): string {
     `<span class="chip ${key.set ? 'hi' : 'lo'}">key ${n + 1} ${key.set ? 'saved' : 'empty'}` +
     `<button class="x" data-drop="${escapeHtml(key.name)}" title="Remove key ${n + 1}" aria-label="Remove key ${n + 1}">✕</button>` +
     '</span>').join('');
-  return `<div class="key-chips">${chips || '<span class="chip lo">no key yet</span>'}</div>\n` +
+  return `<span class="keyLabel">API keys${help('Each key adds a worker. Keys stay on this computer and cannot be displayed again.')}</span>` +
+    `<div class="key-chips">${chips || '<span class="chip lo">no key yet</span>'}</div>\n` +
     '<div class="keyrow"><input type="password" class="newkey" placeholder="Paste an API key" autocomplete="off" ' +
     `aria-label="New API key for ${escapeHtml(agent.name)}"><button data-act="key">Add key</button></div>`;
 }
 
-/** One agent's card: its head, its fields, More options, its keys, and its buttons. `index`: its place in settings. */
+function moreModels(agent: AgentSettings, preset?: Preset): string {
+  if (!preset?.models) return '';
+  const buttons = preset.models.filter(([id]) => id !== agent.api_model).map(([id, label]) =>
+    `<button type="button" data-preset="${escapeHtml(agent.connect)}" data-model="${escapeHtml(id)}">${escapeHtml(label)}</button>`).join('');
+  if (!buttons) return '';
+  return '<details class="addModel"><summary>Add another model on this login</summary>' +
+    '<p>Each model gets its own sizes and routes. Choose None for routed work only.</p>' +
+    `<div>${buttons}</div></details>`;
+}
+
+/** One agent's card: its head, its fields, run settings, its keys, and its buttons. `index`: its place in settings. */
 function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView): string {
-  const preset = agent.preset ? view.presets[agent.preset] : undefined;
+  const preset = providerPreset(agent, view);
   const cli = agent.connect.endsWith('-cli');
-  const noKey = preset?.nokey === true || cli;
+  const noKey = cli || (preset?.connect === agent.connect && preset.nokey === true);
   // the agents a helper can help: those that claim, and the one it helps now even if that one is gone
   const claimers = view.settings.agents.filter(other => other.name && other.name !== agent.name && !other.helps)
     .map(other => other.name);
   if (agent.helps && !claimers.includes(agent.helps)) claimers.push(agent.helps);
   // claude's --effort also takes xhigh (codex takes max as its xhigh)
   const levels = agent.connect === 'claude-cli' ? ['', 'low', 'medium', 'high', 'xhigh', 'max'] : ['', 'low', 'medium', 'high', 'max'];
-  const effortChoices: [string, string][] = levels.map(level => [level, level || 'not sent']);
-  const effort = cli && agent.connect !== 'codex-cli' && agent.connect !== 'claude-cli' ? '' : choiceHtml(agent, 'effort', 'Reasoning effort', effortChoices,
-    agent.helps || cli ? '' : 'the several-variants loop asks for max on near misses and low after an unusable reply');
-  const connectChoices = Object.entries(CONNECT_NAMES)
-    .map(([value, name]) => `<option value="${value}" ${agent.connect === value ? 'selected' : ''}>${name}</option>`).join('');
-  const helpsChoices = claimers.map(name =>
-    `<option value="${escapeHtml(name)}" ${agent.helps === name ? 'selected' : ''}>Helps ${escapeHtml(name)}</option>`).join('');
-  const helpsNote = agent.helps
-    ? `claims nothing: it takes over functions ${escapeHtml(agent.helps)} missed, and its matches go in ` +
-      `${escapeHtml(agent.helps)}'s PRs. Restart ${escapeHtml(agent.helps)} after a change here`
-    : 'or takes over functions another agent missed';
+  const effortChoices: [string, string][] = levels.map(level => [level, level || 'Default']);
+  const effort = cli && agent.connect !== 'codex-cli' && agent.connect !== 'claude-cli' ? '' :
+    choiceHtml(agent, 'effort', 'Reasoning effort', effortChoices);
+  const cliPreset = cli ? view.presets[agent.connect] : undefined;
+  const suggested = suggestedSizes(cliPreset, agent.api_model);
+  const helpsChoices: [string, string][] = claimers.map(name => [name, `Helps ${name}`]);
   const running = view.running.includes(agent.name);
 
   const head = `<div class="a-head">${logoHtml(preset)}\n` +
     `<div><div class="a-name">${escapeHtml(agent.name || 'new agent')}</div>` +
     `<div class="a-model">${escapeHtml(agent.api_model || preset?.label || 'Custom')}</div></div>\n` +
-    `${agentPill(agent, view.running)}\n` +
+    `${agentPill(agent, view.running)}\n` + help(hints.enabled + ' Enabled by default.') +
     `<input type="checkbox" class="switch" data-k="enabled" ${agent.enabled === false ? '' : 'checked'} title="Enabled" ` +
     `aria-label="${escapeHtml(agent.name)} enabled"></div>`;
   const fields = [
-    fieldHtml(agent, 'name', 'Name', 'Lowercase. Names your claims, branches and PRs.'),
-    `<label class="f"><span>How it connects</span><select data-k="connect">${connectChoices}</select></label>`,
-    agent.connect === 'direct' ? fieldHtml(agent, 'base_url', 'API address', 'base URL, before /chat/completions') : '',
-    modelHtml(agent, preset, cli),
-    '<label class="f"><span>Its job</span><select data-k="helps"><option value="">Claims functions of its own</option>' +
-      `${helpsChoices}</select><small>${helpsNote}</small></label>`,
-    agent.helps ? effort + helperFields(agent) : claimerFields(agent, cli),
+    fieldHtml(agent, 'name', 'Agent name', 'maxlength="16"'),
+    choiceHtml(agent, 'connect', 'Connection', Object.entries(CONNECT_NAMES)),
+    cli ? '' : fieldHtml(agent, 'base_url', 'API base URL', ''),
+    modelHtml(agent, cliPreset ?? preset), effort,
+    agent.connect === 'litellm' ? fieldHtml(agent, 'litellm_model', 'LiteLLM model') : '',
+    agent.model ? fieldHtml(agent, 'model', 'Display name') : '',
+    choiceHtml({ harness_profile: 'auto', ...agent }, 'harness_profile', 'Harness profile',
+      [['auto', 'Auto by model'], ['standard', 'Standard'], ['frontier', 'Frontier']]),
+    claimers.length ? choiceHtml(agent, 'helps', 'Role', [['', 'Claim or receive work'], ...helpsChoices]) : '',
   ].join('\n');
+  const min = Number(agent.min_bytes || 1);
+  const max = Number(agent.max_bytes || 256);
+  const selected = agent.size_bands ?? Object.entries(view.bands)
+    .filter(([, [lo, hi]]) => lo <= max && (hi === null || hi >= min)).map(([id]) => id);
+  const targets = view.settings.agents.filter(a => a.enabled !== false && !a.helps && a.name).map(a => a.name);
+  const routing = agent.helps ? '' : routingHtml(agent.name, view.bands, {
+    size_bands: selected, routes: agent.routes ?? {}, min_bytes: min, max_bytes: max,
+  }, targets, false, Object.fromEntries(view.settings.agents.map(a => [a.name, a.api_model])), suggested);
   const signIn = noKey ? `<span class="small muted">${noKeyText(agent, cli)}</span>` : keysHtml(agent);
   const buttons = [
     '<button data-act="test" title="One tiny request through the same code the fleet uses">Test</button>',
@@ -269,11 +271,12 @@ function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView):
     `<button data-act="restart" ${running ? '' : 'hidden'}>Restart</button>`,
     '<button data-act="remove" class="quiet">Remove</button>',
   ].join('\n');
-  return `<div class="agent agent-form${agent.enabled === false ? ' offline' : ''}" data-i="${index}" ` +
+  return `<div id="edit/${escapeHtml(agent.name)}" class="agent agent-form${agent.enabled === false ? ' offline' : ''}" data-i="${index}" ` +
     `data-name="${escapeHtml(agent.name)}">\n` +
     `${head}\n` +
     `<div class="fields">\n${fields}\n</div>\n` +
-    `<details class="more"><summary>More options</summary><div class="fields">${moreFields(agent, preset, cli, effort)}</div></details>\n` +
+    moreModels(agent, cliPreset) + routing +
+    runSettings({ share_near: initialFields(agent.connect, preset).share_near, ...agent }, preset, cli) +
     `<div class="row">${signIn}</div>\n` +
     `<div class="a-foot">${buttons}</div>\n` +
     `<div class="joblog" data-log="${escapeHtml(agent.name)}"></div></div>`;
@@ -284,29 +287,79 @@ function addTileHtml(view: SettingsView): string {
   const providers = Object.entries(view.presets).map(([key, preset]) =>
     `<button class="prov" data-preset="${escapeHtml(key)}">${logoHtml(preset)}<span>${escapeHtml(preset.label)}</span></button>`)
     .join('');
-  return '<div class="add-agent"><h3>Add an agent</h3>' +
+  return '<div class="add-agent" id="addAgent"><h3>Add an agent</h3>' +
     '<p class="muted small">Pick what you have. Each API key runs as its own worker.</p>' +
     `<div class="providers">${providers}</div></div>`;
 }
 
+function providerPreset(agent: AgentSettings, view: SettingsView): Preset | undefined {
+  const preset = view.presets[agent.preset ?? ''];
+  return preset?.connect === agent.connect ? preset : view.presets[agent.connect];
+}
+
+function updateRunStatus(form: HTMLElement): void {
+  const changed = Array.from(form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('.runOptions [data-k]'))
+    .some(box => !matchesDefault(box.dataset.k!, box instanceof HTMLInputElement && box.type === 'checkbox'
+      ? box.checked : box.value, box.dataset.default!));
+  const status = query('.runStatus', HTMLElement, form);
+  status.textContent = changed ? 'Customized' : 'Default';
+  status.classList.toggle('customized', changed);
+}
+
+function describeFields(form: HTMLElement, agent: AgentSettings, view: SettingsView): void {
+  const defaults = fieldDefaults(agent, providerPreset(agent, view));
+  for (const label of queryAll('.f', HTMLLabelElement, form)) {
+    const box = query('[data-k]', HTMLElement, label);
+    const key = box.dataset.k as keyof AgentSettings;
+    const value = defaults[key];
+    box.dataset.default = String(value ?? '');
+    const option = box instanceof HTMLSelectElement
+      ? Array.from(box.options).find(item => item.value === box.dataset.default)?.textContent : undefined;
+    const prefix = key === 'api_model' && agent.connect.endsWith('-cli') ? 'Preset default' : 'Default';
+    query('.defaultHint', HTMLElement, label).textContent =
+      prefix + ' \u00b7 ' + defaultLabel(agent, key, value, option ?? undefined);
+  }
+  updateRunStatus(form);
+  query('.runOptions', HTMLElement, form).addEventListener('input', () => updateRunStatus(form));
+}
+
 /** Draws every agent's card, and the "Add an agent" tile after them. */
 export function drawAgentForms(view: SettingsView): void {
-  byId('agents', HTMLElement).innerHTML =
-    view.settings.agents.map((agent, index) => agentFormHtml(agent, index, view)).join('') + addTileHtml(view);
+  const root = byId('agents', HTMLElement);
+  const open = queryAll('.agent-form details[open]', HTMLDetailsElement, root)
+    .map(box => [box.closest('.agent-form')?.querySelector<HTMLInputElement>('[data-k="name"]')?.value.trim(), box.className]);
+  root.innerHTML = view.settings.agents.map((agent, index) => agentFormHtml(agent, index, view)).join('') + addTileHtml(view);
+  for (const box of queryAll('.agent-form details', HTMLDetailsElement, root)) {
+    if (open.some(([name, kind]) => name === box.closest('.agent-form')?.getAttribute('data-name') && kind === box.className)) {
+      box.open = true;
+    }
+  }
+  for (const form of queryAll('.agent-form', HTMLElement, root)) {
+    describeFields(form, view.settings.agents[Number(form.dataset.i)]!, view);
+  }
+  setUpEditors(root);
 }
 
 /** One agent as its card says now: what was saved, with every field of the card on top. */
 function readAgent(form: HTMLElement, saved: AgentSettings): AgentSettings {
   const agent: AgentSettings = { ...saved };
   for (const box of queryAll('[data-k]', HTMLElement, form)) {
+    if (box.hidden || (box instanceof HTMLSelectElement && box.value === '__custom__')) continue;
     const key = box.dataset.k;
     if (box instanceof HTMLInputElement && box.type === 'checkbox') {
       if (isSwitchField(key)) agent[key] = box.checked;
     } else if (box instanceof HTMLInputElement || box instanceof HTMLSelectElement) {
-      const value = box.value.trim();
+      const value = box.value.trim() || (key === 'jobs' || key === 'batch' ? box.dataset.default ?? '' : '');
       if (key === 'connect' && isConnect(value)) agent.connect = value;
       else if (isTextField(key)) agent[key] = value;
     }
+  }
+  const editor = form.querySelector<HTMLElement>('.routeEditor[data-edited]');
+  if (editor) {
+    Object.assign(agent, readRouting(editor));
+    delete agent.followModel;
+    delete agent.max_bytes;
+    delete agent.min_bytes;
   }
   if (!agent.model) delete agent.model;   // empty: the Agent line names the model id
   return agent;
@@ -332,24 +385,23 @@ export function fillTopFields(settings: Settings): void {
   byId('held_popups', HTMLInputElement).checked = settings.held_popups;
 }
 
-/** A new agent with a provider's defaults, named after it (muse, muse2 ...) so the name isn't taken. */
-export function newAgent(presetKey: string, preset: Preset, taken: Set<string>): AgentSettings {
-  const base = presetKey.replace(/[^a-z0-9]/g, '');
+/** Start with the chosen model's suggested sizes. Each entry has its own name and can override every band. */
+export function newAgent(presetKey: string, preset: Preset, taken: Set<string>, extraModel?: string): AgentSettings {
+  const model = extraModel ?? preset.api_model ?? '';
+  const initial = suggestedSizes(preset, model);
+  const base = baseName(presetKey, model);
   let name = base;
-  for (let n = 2; taken.has(name); n++) name = base + n;
-  const cli = preset.connect.endsWith('-cli');
+  for (let n = 2; taken.has(name); n++) name = base.slice(0, 16 - String(n).length) + n;
   return {
     name,
     preset: presetKey,
     connect: preset.connect,
     base_url: preset.base_url ?? '',
-    api_model: preset.api_model ?? '',
+    api_model: model,
     ...(preset.litellm_model === undefined ? {} : { litellm_model: preset.litellm_model }),
     ...(preset.litellm_params === undefined ? {} : { litellm_params: preset.litellm_params }),
-    jobs: cli ? 1 : 3,
-    batch: cli ? 20 : 60,
-    enabled: true,
     keys: [],
-    ...preset.defaults,
+    ...initialFields(preset.connect, preset),
+    ...(initial ? { size_bands: initial, followModel: true } : {}),
   };
 }

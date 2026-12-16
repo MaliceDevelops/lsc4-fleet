@@ -2,14 +2,13 @@
 unblocked when main moved, and settled."""
 import json, os, re, time, types
 from lsc4fleet.core import config
-from lsc4fleet.fleet import overnight
 from lsc4fleet.core import common
 from lsc4fleet.batches import checks, commits, holds, near_share, pr_text, releases
 from lsc4fleet.matching import harness, row_commit
 
 
 def open_pr(ag, b, ex):
-    if common.routed(ag) and b.get('publish_intent'):
+    if b.get('publish_intent'):
         return publish_intent(ag,b)
     b['base'] = checks.base()
     b['check'] = common.CHECKED[b['base']]
@@ -22,11 +21,6 @@ def open_pr(ag, b, ex):
         if '/' + b['branch'] + '\n' not in names + '\n':
             break
         b['num'] += 1
-    if common.routed(ag):
-        with common.LOCK:
-            b['publish_intent']=dict(tip=tip, addresses=[r['addr'] for r in kept],draft=bool(b['running'] or b['queue']),fork=common.FORK)
-            common.save()
-        return publish_intent(ag,b)
     with common.flock('fleet-pr', 300):   # both fleets: count and open as one step, so two can't make it four
         if open_prs() >= common.MAX_PRS:
             return 'full'
@@ -78,7 +72,7 @@ def publish_intent(ag,b):
             b.update(pr=number,tip=tip,pushed=work['addresses'],draft=work['draft'],fork=work.get('fork',''))   # (where its branch is: moved)
             del b['publish_intent']
             common.save()
-    overnight.event('PR #%d · %d verified matches'%(number,len(work['addresses'])),b['num'])
+    common.log('Recovered PR #%d with %d verified matches' % (number, len(work['addresses'])))
     return True
 
 

@@ -61,7 +61,7 @@ def release(ag, b, misses, why=None):
         misses = [r for r in misses if not r.get('skipped')]
         if not misses:
             return
-    if common.routed(ag) and not why:
+    if not why and any(r.get('path') or r.get('excluded') for r in misses):
         excluded=[r for r in misses if r.get('excluded')]
         if excluded:
             release(ag,b,excluded,('Batch %d recovery. No validated eligible boundary in the current function index.'%b['num'],
@@ -88,12 +88,8 @@ def release(ag, b, misses, why=None):
     with common.LOCK:   # saved as it posts: a restart before some later save posted the same release again
         b['released'] += [r['addr'] for r in misses]
         b.setdefault('release_urls', []).append(url)
-        if common.routed(ag):
-            b.setdefault('pending_notes',[]).append((url,len(misses),why[1]))
         common.save()
     common.log('%s batch %d: released %d (%s)' % (ag.name, b['num'], len(misses), url))
-    if common.routed(ag):
-        release_notes(ag,b)
 
 
 def release_notes(ag,b):

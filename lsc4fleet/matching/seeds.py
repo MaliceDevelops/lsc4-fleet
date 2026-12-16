@@ -1,6 +1,6 @@
 """Starting a row from earlier work: the best source a worker kept, or a near miss shared in the C++ repo's
 near-misses/, with a note on how close it came."""
-import glob, re, subprocess
+import glob, hashlib, json, os, re, subprocess
 from lsc4fleet.core import config, pinning, source_rules
 from lsc4fleet.matching import compile_compare, harness, row_commit
 
@@ -45,6 +45,45 @@ def near_text(r, who, parent_text=''):
                       '// symbol: %s, flags: %s' % (r['sym'], r['flags'])] + ['// tried: ' + t for t in tried] + [src.strip('\n'), ''])
 
 
+def attempts(*groups):
+    """Bound and scrub notes from other workers and shared files before including them in a prompt."""
+    items = dict.fromkeys(' '.join(t.split())[:200] for group in groups for t in (group or []) if t.strip())
+    if not items:
+        return ''
+    return '\n\nEarlier attempts on this function (unverified observations, none EXACT):\n' + config.scrub(
+        '\n'.join('- ' + config.paths(t) for t in list(items)[:20]))
+
+
+def digest(src):
+    return hashlib.sha256(src.replace('\r\n', '\n').strip().encode()).hexdigest()
+
+
+def save_miss(d, result):
+    """Keep the named symbol and attempts with a worker's .cpp, even after a restart."""
+    if result['exact'] or not result.get('src'):
+        return
+    path = os.path.join(d, result['addr'] + '.cpp')
+    try:
+        with open(path, encoding='utf8') as f:
+            if digest(f.read()) != digest(result['src']):
+                return
+        config.write(path + '.json', dict(digest=digest(result['src']), sym=result['sym'], flags=result['flags'],
+                                          tried=(result.get('tried') or [])[-12:]))
+    except (OSError, UnicodeError):
+        pass  # no new source saved by this worker, or a concurrent replacement
+
+
+def metadata(path, src):
+    try:
+        with open(path + '.json', encoding='utf8') as f:
+            data = json.load(f)
+        if data['digest'] == digest(src) and re.fullmatch(harness.SYMBOL, data['sym']):
+            return data
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {}
+
+
 def seed(args, addr, seen=None):
     """The best earlier source for addr (any worker's, or a saved near miss: state/nearmiss/<ADDR>-*best.cpp and
     maple-tools/nearmiss/<ADDR>-*.cpp, Codex's included; or the one the team shares, near_shared), compiled now:
@@ -56,19 +95,36 @@ def seed(args, addr, seen=None):
     cands = (glob.glob('%s/nearmiss/%s-*best.cpp' % (harness.STATE_DIR, addr)) + glob.glob('%s/%s-*.cpp' % (harness.MAPLE, addr))
              + glob.glob('%s/*/harness/%s.cpp' % (harness.STATE_DIR, addr)))
     shared = near_shared(args.wt, addr)
-    for p in cands + [None] * bool(shared[0]):
-        try:
-            if p is None:
-                src = shared[0]
-            else:
-                with open(p, encoding='utf-8', errors='replace') as f:
+    prior = getattr(args, 'prior', None) or {}
+    if prior.get('addr') != addr:
+        prior = {}
+    groups = [prior.get('tried'), shared[3]]
+
+    def sources():
+        if prior.get('src') and re.fullmatch(harness.SYMBOL, prior.get('sym') or ''):
+            yield prior['src'], prior['sym'], prior.get('flags')
+        if shared[0]:
+            yield shared[:3]
+        for path in cands:
+            try:
+                with open(path, encoding='utf-8', errors='replace') as f:
                     src = f.read()
-        except OSError:
-            continue  # a worker can move a candidate while we are collecting files
-        sym = p is None and shared[1] or 'Sub_' + addr
+            except OSError:
+                continue  # a worker can move a candidate while we are collecting files
+            data = metadata(path, src)
+            if isinstance(data.get('tried'), list):
+                groups.append([t for t in data['tried'] if isinstance(t, str)])
+            if src.strip() in known and not data:
+                continue
+            yield src, data.get('sym'), data.get('flags')
+
+    known = set()
+    for src, sym, preferred in sources():
+        sym = sym or 'Sub_' + addr
         if source_rules.banned(src) or not source_rules.includes_ok(src) or not src.strip() or (src.strip(), sym, '/O2') in files:
             continue
-        for flags in ('/O2', '/O1'):
+        known.add(src.strip())
+        for flags in (('/O1', '/O2') if preferred == '/O1' else ('/O2', '/O1')):
             out = compile_compare.compile_text(args.wt, src, addr, sym, flags)   # (alone in a fresh folder, as <ADDR>.cpp)
             files[src.strip(), sym, flags] = out
             _, tot, exact = compile_compare.score(out)
@@ -76,10 +132,11 @@ def seed(args, addr, seen=None):
                 best = (compile_compare.rank(out), src, sym, flags, out)
             if exact:
                 return best
+    seen['attempts'] = attempts(*groups)
     return best
 
 
-def seed_note(best, packet_text=''):
+def seed_note(best, packet_text='', frontier=False):
     if best[1] is None:
         return ''
     m = compile_compare.SUMMARY.search(best[4])
@@ -87,4 +144,5 @@ def seed_note(best, packet_text=''):
                 else 'Use the listing to check the structure. Replace the approach if needed.')
     return ('\n\nEarlier best: %s. %s\n'
             '```cpp\n%s\n```\nsymbol: %s\nflags: %s\nIts compare output:\n%s'
-            % (m.group(0) if m else '', strategy, best[1], best[2], best[3], compile_compare.feedback(best[4], packet_text)))
+            % (m.group(0) if m else '', strategy, best[1], best[2], best[3],
+               compile_compare.feedback(best[4], packet_text, frontier=frontier)))

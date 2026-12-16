@@ -2,7 +2,7 @@
 hide, program and map OKs, the long jobs (set up, check, test an agent, dry run), and starting or stopping
 the fleet."""
 import hashlib, json, os, re, subprocess, threading, time
-from lsc4fleet.core import acls, config, pinning, runner
+from lsc4fleet.core import acls, config, function_sizes, pinning, runner
 from lsc4fleet.matching import litellm_proxies
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.portal import page_state, sessions
@@ -76,9 +76,13 @@ def settings_view():
         tools = {}
     ks = config.keys()
     for a in s['agents']:
+        a['routing_before'] = function_sizes.rules(a)
         a['keys'] = [{'name': k, 'set': bool(ks.get(k))} for k in a.get('keys', [])]
     names, kn = {a['name'] for a in s['agents']}, {k['name'] for a in s['agents'] for k in a['keys']}
-    return {'settings': s, 'presets': config.PRESETS, 'me': me, 'push': push, 'jobs': JOBS, 'running': fleet_running(),
+    with page_state.LOCK:
+        sizes = page_state.LATEST.get('sizes', [])
+    return {'bands': function_sizes.BANDS, 'sizes': sizes, 'settings': s, 'presets': config.PRESETS,
+            'me': me, 'push': push, 'jobs': JOBS, 'running': fleet_running(),
             # the map's asks: OK them here (an agent's that is gone, nothing)
             'wait': {k: map_commands.shown(x) for k, x in map_commands.waits().items() if k in names or k[4:] in names and k.startswith('cli_')
                      or k[3:] in names and k.startswith('lm_') or k[6:] in names and k.startswith('model_')
@@ -162,9 +166,71 @@ def fleet_running():
     return RUNNING[1]
 
 
+SETTINGS_LOCK = threading.Lock()
+
+
+def save_routing(body):
+    with SETTINGS_LOCK:
+        s = config.load()
+        agent = next((a for a in s['agents'] if a['name'] == body.get('agent') and not a.get('helps')), None)
+        if not agent:
+            raise ValueError('Choose an existing claiming agent.')
+        if body.get('previous') != function_sizes.rules(agent):
+            raise ValueError('Routing changed in another window. Press Reset to review the latest rules.')
+        function_sizes.apply(agent, body, s['agents'], agent)
+        config.save(s)
+        return function_sizes.rules(agent)
+
+
 def save_settings(new):
+    with SETTINGS_LOCK:
+        _save_settings(new)
+
+
+AGENT_FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
+                'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'harness_profile', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
+                'ramp', 'rolling', 'share_near', 'near_pct', 'adaptive', 'stream', 'effort', 'usd_per_hour', *HELP)
+
+
+def _updated_agent(agent, patch):
+    """Merge named edits while holding SETTINGS_LOCK. A route replaces just one size's first/miss pair."""
+    allowed = (set(AGENT_FIELDS) - {'max_bytes'}) | {'size_bands', 'routes'}
+    if not isinstance(patch, dict) or set(patch) - allowed:
+        raise ValueError('Use editable agent fields only for %s. Names and keys are separate.' % agent['name'])
+    for key in ('enabled', 'rolling', 'adaptive', 'share_near', 'stream'):
+        if key in patch and not isinstance(patch[key], bool):
+            raise ValueError('%s: %s must be true or false.' % (agent['name'], key))
+    for key in ('api_model', 'model', 'litellm_model', 'base_url', 'preset', 'connect', 'helps'):
+        if key in patch and not isinstance(patch[key], str):
+            raise ValueError('%s: %s must be text.' % (agent['name'], key))
+    result = {**agent, **patch}
+    if 'size_bands' in patch or 'routes' in patch:
+        bands = function_sizes.selected(result)
+        result['size_bands'] = bands
+        routes = {k: v for k, v in agent.get('routes', {}).items() if k in bands}
+        if 'routes' in patch:
+            if not isinstance(patch['routes'], dict) or set(patch['routes']) - set(bands):
+                raise ValueError('Routes must refer to selected sizes.')
+            if not patch['routes']:
+                routes.clear()
+            for k, route in patch['routes'].items():
+                if route is None:
+                    routes.pop(k, None)
+                else:
+                    routes[k] = route
+        result['routes'] = routes
+    return result
+
+
+def _save_settings(new):
     """Paths and agents from the page; each agent keeps the key names stored for it (keys change only through /api/key)."""
-    s, old = config.load(), {a['name']: a for a in config.load()['agents']}
+    s = config.load()
+    old = {a['name']: a for a in s['agents']}
+    updates = new.get('agent_updates')
+    if 'agent_updates' in new:
+        if 'agents' in new or not isinstance(updates, dict) or set(updates) - set(old):
+            raise ValueError('Use agent_updates with existing agent names only, separately from agents.')
+        new = dict(new, agents=[_updated_agent(a, updates[a['name']]) if a['name'] in updates else a for a in s['agents']])
     for k in ('cpp_repo', 'rust_repo', 'xdk', 'image', 'files'):
         if k in new:
             s[k] = str(new[k]).strip().strip('"').replace('\\', '/')
@@ -184,23 +250,28 @@ def save_settings(new):
             if a.get('connect') not in ('direct', 'litellm', 'claude-cli', 'codex-cli', 'opencode-cli', 'agy-cli'):
                 raise ValueError('agent %s: unknown connection %r' % (name, a.get('connect')))
             seen.add(name)
-            b = {k: a[k] for k in ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
-                                   'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
-                                   'ramp', 'rolling', 'share_near', 'near_pct', 'overnight', 'adaptive', 'stream', 'effort', 'usd_per_hour',
-                                   *HELP) if k in a}
+            if updates is not None and name not in updates:
+                agents.append(a)
+                continue
+            b = {k: a[k] for k in AGENT_FIELDS if k in a}
+            if b.get('harness_profile', 'auto') not in ('auto', 'standard', 'frontier'):
+                raise ValueError('agent %s: choose Auto, Standard or Frontier for the harness profile' % name)
+            if b.get('harness_profile') == 'auto':
+                del b['harness_profile']
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
                 b.pop('adaptive', None)   # `jobs` rows at once
             if b.get('rolling') is not True:
                 b.pop('rolling', None)   # one claim and one PR per batch
-            if b.get('share_near') is not True:
-                b.pop('share_near', None)   # misses stay on this PC
-            if b.get('overnight') is not True or name != 'muse':
-                b.pop('overnight', None)   # the fleet's own loop, no Claude
+            if 'share_near' in b and not isinstance(b['share_near'], bool):
+                raise ValueError('agent %s: share_near must be true or false' % name)
+            if old.get(name, {}).get('share_near') is False:
+                b.setdefault('share_near', False)   # keep an opt-out when a client omits the switch
             if b.get('stream') is not True:
                 b.pop('stream', None)
-            if b.get('effort') not in ('low', 'medium', 'high', 'max'):
+            claude_extra = b['connect'] == 'claude-cli' and b.get('effort') == 'xhigh'
+            if b.get('effort') not in ('low', 'medium', 'high', 'max') and not claude_extra:
                 b.pop('effort', None)   # not sent
             if str(b.get('usd_per_hour', '')).strip():
                 b['usd_per_hour'] = float(b['usd_per_hour'])
@@ -242,7 +313,30 @@ def save_settings(new):
             for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'ramp', 'near_pct', 'local_tries', *HELP):
                 if k in old.get(name, {}) and not (k in ('runs', 'early_stop', 'max_bytes', 'pr_rows', 'ramp', 'near_pct', *HELP) and k in a):
                     b[k] = old[name][k]
+            if updates is not None:
+                # Preserve unmentioned settings, including hand-edited options and key references.
+                fields = set(updates[name])
+                b = {**{k: v for k, v in old[name].items() if k not in fields}, **{k: v for k, v in b.items() if k in fields}}
             agents.append(b)
+        for a, b in zip(new['agents'], agents):
+            before = old.get(b['name'], {})
+            if updates is not None and b['name'] not in updates:
+                b = b.copy()   # validate incoming routes against the new destinations without changing this entry
+            # A separate Agents tab can save just this route while the Settings form is open.
+            if before and 'routing_before' in a and a['routing_before'] != function_sizes.rules(before):
+                if a['routing_before'] != function_sizes.rules(a):
+                    raise ValueError('Routing for %s changed elsewhere. Reload Settings to review it.' % b['name'])
+                a = before
+            if not before and not a.get('helps') and not {'size_bands', 'min_bytes', 'max_bytes'}.intersection(a):
+                initial = function_sizes.suggested(a)
+                if initial is not None:
+                    a = dict(a, size_bands=initial)
+            if 'size_bands' in a or 'size_bands' in before:
+                function_sizes.apply(b, a if 'size_bands' in a else before, agents, before)
+            elif 'routes' in a:
+                raise ValueError('Select function sizes before routing work.')
+            elif 'min_bytes' in before:
+                b['min_bytes'] = before['min_bytes']
         s['agents'] = agents
     config.save(s)
 
@@ -283,7 +377,7 @@ def test_agent(name, say):
             raise RuntimeError('the proxy did not answer; read state/%s/proxy.log' % w)
     say('asking %s (%s) for one word' % (w, i['model']))
     t0, usage = time.time(), [0, 0]
-    reply = model_calls.ask(w, [{'role': 'user', 'content': 'Reply with the single word: ok'}], usage)
+    reply = model_calls.ask(w, [{'role': 'user', 'content': 'Reply with the single word: ok'}], usage, test_cli=True)
     say('answered in %.1f s: %r (%d tokens in, %d out)' % (time.time() - t0, reply.strip()[:80], *usage))
     return True
 
@@ -306,10 +400,21 @@ def dry_run(name, say):
                 "OK them at the top of this page first." % ' and '.join(
                 {'cpp': "C++ repo's", 'rust': "Rust repo's"}[w] for w in held))
             return False
-        config.git('checkout', '-q', '--detach', 'origin/main', cwd=config.RUST_CLONE)
-        r = subprocess.run([config.PY, '-I', config.RUST_CLONE + '/tools/nextbatch.py', '--cpp', '--count', '20', '--agent', name, '--model=' + i['model'],
-                            '--dry-run'], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                           timeout=1200, creationflags=page_state.NOWIN, env=pinning.tool_env())   # (gh and git by name: see claiming.claim_rows)
+        ranges = function_sizes.ranges(function_sizes.for_agent(name))
+        if not ranges:
+            say('No sizes selected. New claims are off.')
+            return True
+        with tools_hold.rust_stage() as (root, env, _):
+            with open(root + '/tools/nextbatch.py', encoding='utf-8') as f:
+                src, applied = claiming.picker_source(f.read(), ranges=ranges)
+            if not applied:
+                raise RuntimeError('Upstream picker changed. Review the size filters.')
+            tool = root + '/tools/.nextbatch-fleet.py'
+            with open(tool, 'x', encoding='utf-8', newline='\n') as f:
+                f.write(src)
+            r = subprocess.run([config.PY, '-I', tool, '--cpp', '--count', '20', '--agent', name, '--model=' + i['model'],
+                                '--dry-run'], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                               timeout=1200, creationflags=page_state.NOWIN, env=env)
     for l in (r.stdout + r.stderr).strip().splitlines()[-40:]:
         say(l)
     return r.returncode == 0

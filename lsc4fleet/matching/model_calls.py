@@ -2,7 +2,7 @@
 the portal reads live: events.jsonl (one line per step of a row) and calls.jsonl (one per model call)."""
 import contextlib, json, random, re, threading, time, urllib.error, urllib.request
 from lsc4fleet.core import config
-from lsc4fleet.matching import cli_agents, compile_compare, harness, litellm_proxies, provider
+from lsc4fleet.matching import cli_agents, cli_limits, compile_compare, harness, litellm_proxies, provider
 
 
 MAX_TOKENS = 24000  # --max-tokens; a reply that spends it all on reasoning comes back empty
@@ -46,14 +46,18 @@ def http_error(code, body):
     return '%s %s%s' % (code, body[:300], ' [reset %s]' % m.group(1) if m else '')
 
 
-def ask(worker, messages, usage, effort=None, deadline=None):   # deadline (time.time()): no call or retry past it, its row's time is up
+def ask(worker, messages, usage, effort=None, deadline=None, test_cli=False):
     """The worker's reply, its tokens added to usage. effort: this call's reasoning effort, when the agent sets one."""
     b = harness.BACKENDS[worker]
     if b['connect'].endswith('-cli'):
         t0, before = time.time(), list(usage)
-        log_call(worker, 'ask')
+        log_call(worker, 'line')
         try:
-            reply = cli_agents.ask_cli(b, messages, usage)
+            with cli_limits.request(b, test_cli):
+                if deadline and time.time() >= deadline:
+                    raise TimeoutError("the row's time is up")
+                log_call(worker, 'ask')
+                reply = cli_agents.ask_cli(b, messages, usage)
         except Exception as e:
             log_call(worker, 'failed', why=str(e))
             raise

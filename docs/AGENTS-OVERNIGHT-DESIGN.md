@@ -1,5 +1,9 @@
 # Fleet Agents — overnight matching with Muse and Claude Code
 
+> **Historical design.** Overnight and its global tiers have been retired. The current
+> [per-agent work routing controls](ROLLING.md#work-routing) apply to Standard and Rolling claims.
+
+
 **Design for `Malice-Experiment` · 14 December 2026 · First local rollout on `malice-overnight`**
 
 ### Picking tiers and stopping a run

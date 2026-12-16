@@ -45,10 +45,10 @@ def selftest():
     assert v[1]['total'] == 0 and v[1]['muse'] is None and v[-1]['total'] == 1 and sum(r['total'] for r in v) == 4
     assert v[0]['held'] is None   # holders.py not read yet
     # who holds each row left (holders.py): counted per size, matched rows never
-    v = standing.by_size(idx, {'82000000'}, res, spans, {'82000000': 'open', '82000004': 'yours', '82000008': 'network', '8200000C': 'open'})
-    assert v[0]['held'] == {'yours': 1} and v[1]['held'] == {} and v[2]['held'] == {'network': 1} and v[-1]['held'] == {'open': 1}
+    v = standing.by_size(idx, {'82000000'}, res, spans, {'82000000': 'open', '82000004': 'yours', '82000008': 'pr', '8200000C': 'open'})
+    assert v[0]['held'] == {'yours': 1} and v[1]['held'] == {} and v[2]['held'] == {'pr': 1} and v[-1]['held'] == {'open': 1}
     # SDK or linker (sdk_supplied.csv): no C++ to write, so counted on its own and held by no one; matched stays matched
-    v = standing.by_size(idx, {'82000000'}, res, spans, {'82000004': 'not_out', '8200000C': 'open'},
+    v = standing.by_size(idx, {'82000000'}, res, spans, {'82000004': 'open', '8200000C': 'open'},
                          sdk={'82000004', '82000000'})
     assert (v[0]['sdk'], v[0]['sdk_bytes'], v[0]['held'], v[0]['matched']) == (1, 30, {}, 1) and v[-1]['sdk'] == 0, v[0]
     assert v[-1]['held'] == {'open': 1} and standing.by_size(idx, set(), [], {})[0]['sdk'] == 0
@@ -108,10 +108,15 @@ def selftest():
             except urllib.error.HTTPError as e:
                 return e.code
 
-        def answer(path, hdr, body=None):   # what an /api call that succeeds sends back
+        def answer(path, hdr, body=None, code=200):
             url = 'http://127.0.0.1:%d%s' % (srv.server_port, path)
-            with urllib.request.urlopen(urllib.request.Request(url, headers=hdr, data=body), timeout=10) as r:
-                return json.load(r)
+            try:
+                response = urllib.request.urlopen(urllib.request.Request(url, headers=hdr, data=body), timeout=10)
+            except urllib.error.HTTPError as e:
+                response = e
+            with response:
+                assert response.code == code, (response.code, response.read())
+                return json.load(response)
         post = {'X-Portal': '1', 'Content-Type': 'application/json'}
         for h in ({}, {'X-Portal-Token': ''}, {'X-Portal-Token': server.TOKEN[0][:-1]}, {'X-Portal-Token': server.TOKEN[0] + 'x'}):   # the review's case: no pass
             assert call('/api/state', h) == 403 and call('/api/workers', h) == 403 and call('/api/settings', h) == 403 and call('/api/settings', dict(h, **post), b'{"max_prs": 1}') == 403
@@ -165,6 +170,13 @@ def selftest():
                  settings_view=lambda: {}, run_job=lambda name, fn: jobs.append(name))
         try:
             ok = dict(post, **{'X-Portal-Token': server.TOKEN[0]})
+            pause = '/api/regular/pause'
+            assert call(pause, post, b'{"paused":true}') == 403
+            assert call(pause, ok, b'{"paused":"false"}') == 400
+            assert answer(pause, ok, b'{"paused":true}') == {'paused': True}
+            assert os.path.isfile(td + '/regular.pause')
+            assert answer(pause, ok, b'{"paused":false}') == {'paused': False}
+            assert not os.path.exists(td + '/regular.pause')
             assert call('/api/acl', {}) == 403
             view = answer('/api/acl', ok)
             assert view['open'] == [['C:/x/lsc4-fleet', ['Authenticated Users']]]
@@ -206,17 +218,21 @@ def selftest():
             view = answer('/api/acl', ok)
             program_ok = json.dumps({'seen': view['programs']}).encode()
 
-            def cannot_write(seen):
-                raise PermissionError('pins.json.lock')
+            def cannot_write(*args):
+                raise PermissionError(13, 'Permission denied', 'state/pins.json.lock')
 
             pinning.pin_ok = cannot_write
-            assert call('/api/programs-ok', ok, program_ok) == 500
+            error = answer('/api/programs-ok', ok, program_ok, code=500)['error']
+            assert 'Permission denied' in error and 'pins.json.lock' in error
             pinning.pin_ok = approvals.append
             assert call('/api/programs-ok', ok, program_ok) == 200
             assert call('/api/cli-settings-ok', ok, policy_ok) == 200
             assert approvals == [view['programs'], view['policy_changes']]
             programs.clear()
             assert call('/api/job', ok, b'{"kind": "check"}') == 200
+            g['run_job'] = cannot_write
+            error = answer('/api/job', ok, b'{"kind": "check"}', code=500)['error']
+            assert 'PermissionError' in error and 'pins.json.lock' in error
         finally:
             acls.acl_open, pinning.pending, pinning.pin_ok = saved_acl, saved_pending, saved_ok
             tools_hold.tools_record = saved_tools
@@ -494,9 +510,17 @@ def selftest():
             th.join(30)
             assert gits[0] == ('fetch', '-q', 'origin', 'main') and not os.path.exists(common.STATE_DIR + '/fleet-rn.lock')
             tools_hold.tools_held, gits[:] = (lambda: []), []   # the review's case: nextbatch runs from this app's folder, not the clone
-            settings_api.dry_run('muse', said.append)
+            import contextlib, tempfile
+            from unittest.mock import patch
+            from lsc4fleet.batches import claiming
+            with tempfile.TemporaryDirectory() as root:
+                os.makedirs(root + '/tools')
+                open(root + '/tools/nextbatch.py', 'w').close()
+                stage = contextlib.nullcontext((root, pinning.tool_env(), None))
+                with patch.object(tools_hold, 'rust_stage', return_value=stage), patch.object(claiming, 'picker_source', return_value=('', True)):
+                    settings_api.dry_run('muse', said.append)
             nb = [x for x in gits if isinstance(x[0], list)]
-            assert len(nb) == 1 and nb[0][0][2] == config.RUST_CLONE + '/tools/nextbatch.py' and nb[0][1] == config.HERE, nb
+            assert len(nb) == 1 and nb[0][0][2] == root + '/tools/.nextbatch-fleet.py' and nb[0][1] == config.HERE, nb
             assert nb[0][2] == pinning.safe_path() and config.SYS_PATH[0] in nb[0][2]   # gh and git by name: only where you OK'd them
         finally:
             tools_hold.tools_held, config.git, config.workers, subprocess.run = kw

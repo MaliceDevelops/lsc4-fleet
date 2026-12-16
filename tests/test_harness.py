@@ -204,6 +204,25 @@ class Tests(unittest.TestCase):
                              lambda *args: response('82A00004', 'int f();'), build)
             self.assertEqual((r['flags'], r['runs']), ('/O1', 2))
 
+    def test_local_miss_preserves_symbol_and_notes_only_for_same_source(self):
+        from lsc4fleet.matching import seeds
+        with tempfile.TemporaryDirectory() as root, patch.object(harness, 'STATE_DIR', root), patch.object(harness, 'MAPLE', root):
+            d = Path(root, 'w', 'harness')
+            d.mkdir(parents=True)
+            p = d / '82000004.cpp'
+            p.write_text('int mine() { return 0; }')
+            seeds.save_miss(d, dict(addr='82000004', exact=False, src=p.read_text(), sym='mine', flags='/O1', tried=['use a short']))
+            with patch.object(compile_compare, 'compile_text', return_value='') as build:
+                seen = {}
+                seeds.seed(types.SimpleNamespace(wt=''), '82000004', seen)
+                self.assertEqual(build.call_args_list[0].args[-2:], ('mine', '/O1'))
+                self.assertIn('use a short', seen['attempts'])
+                p.write_text('int other;')
+                build.reset_mock()
+                seeds.seed(types.SimpleNamespace(wt=''), '82000004', seen)
+                self.assertEqual(build.call_args_list[0].args[-2:], ('Sub_82000004', '/O2'))
+                self.assertFalse(seen['attempts'])
+
     def test_seed_exact_shortcut(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, '82000004-codex-tricks.cpp').write_text('int f();')
@@ -331,6 +350,55 @@ class Tests(unittest.TestCase):
                 self.assertEqual(r['flat_stopped'], want==6)
                 self.assertEqual(r['flat_arm'],arm)
                 self.assertFalse(r['compact_trial'])
+
+    def test_frontier_feedback_and_examples(self):
+        out = listing([('li r3, %d' % i, 'li r4, %d' % (i+1)) for i in range(115)])
+        standard = compile_compare.feedback(out)
+        frontier = compile_compare.feedback(out, frontier=True)
+        self.assertNotIn('li r3, 114', standard)
+        self.assertIn('li r3, 114', frontier)
+        self.assertIn('19 more not shown', frontier)
+        self.assertIn('** marks a mismatch', frontier)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'src').mkdir()
+            matches = {'820000%02X' % k: '/O2' for k in range(4, 44, 4)}
+            for a in matches:
+                Path(d, 'src', a+'.cpp').write_text('void Sub_%s(); // Sub_82000004' % a + 'a'*5000)
+            text = harness_feedback.examples(d, matches, '82000000', list(matches), [], None, True)
+            self.assertEqual(text.count('direct callee'), 4)
+            self.assertIn('shared call', text)
+            self.assertLessEqual(len(text), 20000)
+
+    def test_both_loops_receive_the_verified_miss_and_notes(self):
+        from lsc4fleet.matching import seeds, tricks
+        addr = '82000004'
+        shared = ('int backup;', 'backup', '/O2', ['shared idea', 'shared idea'])
+        prior = dict(addr=addr, src='int handoff;', sym='Special::f', flags='/O1', tried=['earlier idea'])
+        for loop in ('', 'search'):
+            with self.subTest(loop=loop), tempfile.TemporaryDirectory() as d:
+                Path(d, 'w/harness').mkdir(parents=True)
+                Path(d, 'w/harness', addr+'.cpp').write_text(prior['src'])
+                args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=1, passes=1, prior=prior)
+                prompts, probes = [], []
+                def ask(worker, messages, usage):
+                    prompts.append(messages[-1]['content'])
+                    return response(addr, 'int fresh;')
+                def build(wt, src, a, sym, flags):
+                    probes.append((sym, flags))
+                    good = sym == prior['sym'] and flags == '/O1'
+                    return listing([('li r3, 1','li r3, 2')] + [('blr','blr')]*(4 if good else 1))
+                with harnessparts.patch(STATE_DIR=d, MAPLE=d, packet=lambda *a: 'listing', ask=ask, compile_text=build,
+                                        BACKENDS={'w': dict(loop=loop, api_model='claude-fable-5-2')}), \
+                     patch.object(seeds, 'near_shared', return_value=shared) as read, \
+                     patch.object(tricks, 'note', return_value=('related fix', ['82000088'])):
+                    r = harness.work(args, '', {}, ['-', addr, 64, ''])
+                read.assert_called_once()
+                self.assertEqual(probes[0], ('Special::f', '/O1'))
+                self.assertEqual((r['seed_probes'], r['runs'], r['harness_profile']), (4, 1, 'frontier'))
+                self.assertIn('earlier idea', prompts[0])
+                self.assertEqual(prompts[0].count('shared idea'), 1)
+                for phrase in ['related fix', 'int handoff;', 'Special::f', '/O1', '4 of 5', '** marks a mismatch']:
+                    self.assertIn(phrase, prompts[0])
 
     def test_experiment(self):
         args = [('82%06X' % k, 180, .67, True) for k in range(64)]

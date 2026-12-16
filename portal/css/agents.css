@@ -2,7 +2,7 @@
    base.css, loaded first, has the look both pages share. */
 .foot,#shown,#tabNote{color:var(--muted);font-size:12px;font-weight:400}
 .link{color:var(--mint)}
-.actions,.worker,.bar,.batchTitle,.batchFoot,.queueTitle,#facets,#recap{display:flex;align-items:center}
+.actions,.batchTitle,.batchFoot,.queueTitle,#facets{display:flex;align-items:center}
 .eyebrow{color:var(--muted);font:600 11px var(--mono);letter-spacing:1.6px}
 #mode,.status{vertical-align:middle;color:var(--mint);background:#203c33;border-radius:5px;font-size:12px;font-weight:600;letter-spacing:0;padding:4px 8px}
 #mode{margin-left:6px}
@@ -15,12 +15,9 @@
 .primaryColumn,aside,#progress{display:grid;gap:16px;min-width:0}
 #controls{border:1px solid var(--line);background:var(--card);border-radius:14px;min-width:0;overflow:hidden;
   margin-bottom:18px}
-#controls #tiers{border:none;border-bottom:1px solid var(--line);border-radius:0;margin:0}
-.settingsHelp{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;padding:18px 20px}
-.settingsHelp p{color:var(--muted);margin:6px 0 0;font-size:13px}
-#drain{font-size:13px;padding:4px 9px}
 .batchCard,.noBatch{padding:18px 22px 12px}
-.batchTitle{gap:12px;color:var(--muted);font-size:13px}
+.batchCard .refill{margin:9px 0 0;font-size:13px;color:var(--muted)}
+.batchTitle{flex-wrap:wrap;gap:12px;color:var(--muted);font-size:13px}
 .batchTitle h2,.queueTitle h2{padding:0;color:var(--fg);font-size:19px}
 .batchTitle a{margin-left:auto}
 .scales{margin:14px 0 18px}
@@ -82,24 +79,6 @@ tbody tr:hover{background:#20262e}
 .sMiss{color:var(--orange)}
 .sExcluded{color:#d599a9}
 #empty{padding:0 20px;color:var(--muted)}
-#recap{gap:16px 28px;flex-wrap:wrap;padding:0 20px 18px}
-#recap b{display:block;font-size:18px}
-.worker{padding:12px 18px;border-top:1px solid var(--line);gap:10px}
-.worker strong{font-size:14px}
-.icon{display:grid;place-items:center;flex:none;width:34px;height:34px;background:#263648;border-radius:10px;color:#8cc6ff}
-.icon svg{width:23px;fill:none;stroke:currentColor;stroke-width:1.8}
-.sonnet{color:var(--orange);background:#3d2f29}
-.opus{color:#c6afff;background:#352e48}
-.worker>div{flex:1;min-width:0}
-.worker .muted{display:block;overflow-wrap:anywhere}
-.worker .consent{display:block;margin-top:6px}
-#bars{padding:0 20px 4px}
-.bar{justify-content:space-between;font-size:13px;gap:4px 10px;flex-wrap:wrap}
-.meter{height:7px;background:#30353d;overflow:hidden;border-radius:4px;margin:8px 0 5px}
-.meter i{display:block;height:100%;background:var(--orange);border-radius:4px}
-.meter i.week{background:#b29cec}
-.meter.unknown{background:repeating-linear-gradient(-45deg,#333942,#333942 5px,#272d36 5px,#272d36 9px)}
-.window{margin-bottom:12px}
 .foot{border-top:1px solid var(--line);padding:12px 20px}
 #events{margin:0;padding:0 20px;list-style:none;max-height:370px;overflow:auto}
 li small{display:block;font:12px var(--mono);margin-bottom:4px}
@@ -185,14 +164,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 .gauge{height:8px;border-radius:4px;background:#1f3550;margin-top:8px;overflow:hidden}
 .gauge i{display:block;height:100%;background:var(--c-matched);border-radius:4px}
 .standing{container:standing/inline-size;--c-matched:#338ced;--c-sdk:#b84fc0;
-  --c-yours:#00a888;--c-open:#e76624;--c-others:#6b7685;--c-out:#454e5a;--c-rest:#2a323c}
+  --c-yours:#00a888;--c-open:#e76624;--c-others:#6b7685;--c-rest:#2a323c}
 .sizeHead{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;padding:14px 20px 6px}
 .sizeHead h3{margin:0;font-size:14px}
 .sizeLegend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted)}
 .sizeLegend span{display:flex;align-items:center;gap:6px;cursor:help}
 .sw{width:10px;height:10px;border-radius:3px;background:var(--c)}
 #sizeRows{padding:0 20px 4px}
-.sizeRow{display:grid;grid-template-columns:88px minmax(140px,1fr) 50px 190px 160px;align-items:center;gap:12px;padding:3px 0;font-size:13px}
+.sizeRow{display:grid;grid-template-columns:88px minmax(140px,1fr) 50px 190px;align-items:center;gap:12px;padding:3px 0;font-size:13px}
 .sizeRow>b{font-weight:550;white-space:nowrap}
 .sizeRow.all{border-top:1px solid var(--line);margin-top:6px;padding-top:9px}   /* every size together */
 .sizeRow.all>b,.sizeRow.all .pctv{font-weight:700}
@@ -203,7 +182,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 .seg:hover::before{filter:brightness(1.3)}
 .s-matched{--c:var(--c-matched)}.s-sdk{--c:var(--c-sdk)}
 .s-yours{--c:var(--c-yours)}.s-open{--c:var(--c-open)}
-.s-others{--c:var(--c-others)}.s-out{--c:var(--c-out)}.s-rest{--c:var(--c-rest)}
+.s-others{--c:var(--c-others)}.s-rest{--c:var(--c-rest)}
 .pctv{text-align:right;font-weight:600}
 .sizeRow .sub{color:var(--muted);font-size:12px;white-space:nowrap}
 .sizeRow .sub b{color:var(--fg);font-weight:600}
@@ -211,7 +190,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 /* "Show as a table": the same numbers, every column */
 .sizeTable summary{cursor:pointer;color:var(--mint);padding:6px 20px;font-size:13px}
 .sizeTable .scroll{max-height:none;padding:0 8px}
-@container standing (max-width:740px){.sizeRow{grid-template-columns:88px minmax(120px,1fr) 50px 170px}.sizeRow .sub:last-child{display:none}}
+@container standing (max-width:740px){.sizeRow{grid-template-columns:88px minmax(120px,1fr) 50px 170px}}
 @container standing (max-width:560px){.stTiles{grid-template-columns:1fr}.stTile+.stTile{border-left:0;border-top:1px solid var(--line)}
   .sizeRow{grid-template-columns:1fr auto;gap:0 10px;padding:5px 0}.segbar{grid-column:1/-1;grid-row:2}.sizeRow .sub{grid-column:1/-1}.sizeRow .sub:last-child{display:block}}
 
@@ -253,16 +232,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 #standing[aria-busy=true]{min-height:330px}
 #functions[aria-busy=true]{min-height:690px}
 #history[aria-busy=true]{min-height:600px}
-.summary[aria-busy=true]{min-height:125px}
-.solvers[aria-busy=true]{min-height:400px}
 #now[aria-busy=true]{min-height:470px}
 #near[aria-busy=true]{min-height:640px}
-.quota[aria-busy=true]{min-height:245px}
 .log[aria-busy=true]{min-height:430px}
 #mode:empty{display:none}
 .hist li.none,.nearList li.none{display:block;color:var(--muted)}
-
-/* ---- Overnight mode never ran on this PC (main.ts sets .noOvernight): its Muse, Sonnet and Opus parts hide ---- */
-.noOvernight .solvers,.noOvernight .quota,.noOvernight #standing .foot,
-.noOvernight .ovn,.noOvernight .sizeRow .sub.ovn{display:none}
-@container standing (min-width:741px){.noOvernight .sizeRow{grid-template-columns:88px minmax(140px,1fr) 50px 190px}}

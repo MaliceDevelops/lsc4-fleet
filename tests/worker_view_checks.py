@@ -52,11 +52,36 @@ def selftest():
         config.write(d + '/x/spending1.json', [[t - 4000, 10], [t - 3700, 11], [t - 100, 14.5]])
         s = {'agents': [{'name': 'x', 'connect': 'direct', 'api_model': 'm', 'jobs': 4, 'keys': ['x_1'], 'usd_per_hour': 13}]}
         v = worker_view.view({'x': t - 5500}, d, s, t)
+        assert v['agents'][0]['mode'] == 'Standard'
+        config.write(d + '/fleet-state-y.json', {'y': [dict(b, num=1, final=True), dict(b, pr=123, draft=True, pushed=['D'])]})
+        mixed = dict(agents=s['agents'] + [dict(s['agents'][0], name='y', rolling=True, pr_rows=35),
+                                          dict(s['agents'][0], name='muse', rolling=True, overnight=True)])
+        snapshot = worker_view.view({'x': 0, 'y': 0, 'muse': 0}, d, mixed, t)
+        assert [a['mode'] for a in snapshot['agents']] == ['Standard', 'Rolling', 'Rolling']
+        assert snapshot['agents'][1]['prRows'] == 35
+        matches = {(r['agent'], r['batch']): r for r in snapshot['rows'] if r['addr'] == 'D'}
+        assert set(matches) == {('x', 2), ('y', 1), ('y', 2)}
+        assert matches['y', 2]['draft'] and matches['y', 2]['pushed'] and matches['y', 2]['pr'] == 123
+        assert not matches['x', 2]['pushed']
         assert len(v['rows']) == 7 and v['agents'][0]['spending'] == {'usd': 3.5, 'limit': 13, 'at': t - 100} and v['agents'][0]['slots'] == 4
         with open(d + '/x/harness/events.jsonl', 'a', encoding='utf-8') as f:
             f.write('}\n' + json.dumps(ev(t - 10, 'E', 'start')) + '\n')
         assert next(x for x in worker_view.view({'x': 0}, d, s, t)['rows'] if x['addr'] == 'E')['start'] == t - 10   # only the new lines were read
         assert 'x_1' not in json.dumps(v)
+        # A routed worker can be active without any personal claims. Count its model calls just once.
+        os.makedirs(d + '/expert/harness')
+        with open(d + '/expert/harness/events.jsonl', 'w', encoding='utf-8') as f:
+            for e in (ev(t - 20, 'A', 'start'), ev(t - 2, 'A', 'compile', builds=4)):
+                f.write(json.dumps(e) + '\n')
+        b.update(routes={'A': {'first': 'expert'}}, visits={'A': ['expert']})
+        b['running']['A'] = 'expert'
+        config.write(d + '/fleet-state-x.json', {'x': [b]})
+        expert = dict(name='expert', connect='claude-cli', size_bands=[], jobs=1)
+        routed = worker_view.view({'x': 0, 'expert': 0}, d, dict(agents=s['agents'] + [expert]), t)
+        assert routed['agents'][0]['provider'] == v['agents'][0]['provider']
+        assert routed['agents'][1]['provider']['compiles'] == 4
+        active = next(r for r in routed['rows'] if r['addr'] == 'A')
+        assert (active['actor'], active['path'], active['agent'], active['state']) == ('expert', ['expert'], 'x', 'running')
     print('selftest ok')
 
 

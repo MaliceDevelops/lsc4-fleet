@@ -1,9 +1,7 @@
-// A row's details, in the drawer its address opens: why it has its tier, its work so far, what each solver was told
-// after each build, and the candidates its solvers saved (read only when asked for: they can be long).
-
+// The selected function's owner, route, progress and saved candidates.
 import type { BatchRow, SavedSources } from '../shared/api-types.js';
 import { byId, eventTarget, query } from '../shared/dom.js';
-import { callPortal } from '../shared/portal-api.js';
+import { callPortal, demo } from '../shared/portal-api.js';
 import { capitalize, escapeHtml, formatClock, formatCount } from '../shared/text.js';
 import { page, prUrl, rowId } from './state.js';
 import { clockHtml } from './work-clock.js';
@@ -16,19 +14,13 @@ const savedSources = new Map<string, SavedSources['sources']>();
 
 /** The row's details as HTML, with a place for its saved candidates at the end. */
 function detailsHtml(row: BatchRow): string {
-  const attempts = (page.view?.attempts ?? []).filter(([batch, addr]) => batch === row.batch && addr === row.addr);
-  const tries = attempts.map(([, , model, turns, builds, best]) =>
-    `<h4>${escapeHtml(capitalize(model))} · ${turns} replies · ${builds} builds</h4>` +
-    `<pre>${escapeHtml((best.ledger ?? []).join('\n') || 'Awaiting feedback')}</pre>` +
-    (best.diff?.length ? `<p>Candidate | Target</p><pre>${escapeHtml(best.diff.join('\n'))}</pre>` : '')).join('');
-  return `<div class="eyebrow">BATCH ${row.batch} · ${escapeHtml(row.status)}</div>` +
+  return `<div class="eyebrow">${escapeHtml(row.agent)} · Batch ${row.batch} · ${escapeHtml(row.status)}</div>` +
     `<h3>${escapeHtml(row.addr)}</h3><p>${escapeHtml(row.why)}</p>` +
     `<p>Work time ${clockHtml(row)} · ${formatCount(row.turns)} turns · ${formatCount(row.runs)} builds</p>` +
     `<p>Best ${escapeHtml(row.score || 'pending')}${row.pushed ? ' · Pushed' : ''}</p>` +
     `<p>${escapeHtml(row.path.map(capitalize).join(' → '))}</p>` +
-    (row.pr ? `<a class="link" target="_blank" rel="noopener" href="${prUrl(row.pr)}">View PR #${row.pr} ↗</a>` : '') +
-    tries +
-    (!attempts.length && row.diff.length ? `<pre>${escapeHtml(row.diff.join('\n'))}</pre>` : '') +
+    (row.pr && !demo ? `<a class="link" target="_blank" rel="noopener" href="${prUrl(row.pr)}">View PR #${row.pr} ↗</a>` : '') +
+    (row.diff.length ? `<pre>${escapeHtml(row.diff.join('\n'))}</pre>` : '') +
     workerDetails(row).map(line => `<p>${escapeHtml(line)}</p>`).join('') +
     '<div class="saved"></div>';
 }
@@ -74,7 +66,7 @@ export function setUpDetails(): void {
     const button = eventTarget(event, '.loadSource', HTMLButtonElement);
     if (!button) return;
     const id = page.selected;
-    const addr = id.split('-')[1] ?? '';
+    const addr = id.split('-').pop() ?? '';
     try {
       const { sources } = await callPortal<SavedSources>('/api/agents/source/' + encodeURIComponent(addr));
       savedSources.set(id, sources);

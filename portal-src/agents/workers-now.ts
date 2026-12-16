@@ -26,6 +26,7 @@ const PHASES: Record<WorkerPhase, { label: string; style: string; meaning: strin
   '': { label: 'Working', style: '', meaning: 'Between two logged steps' },
 };
 
+export let sampledAt = 0;
 let view: WorkersView | null = null;            // the last /api/workers answer
 const workerRows = new Map<string, WorkerRow>(); // rowId() -> that row's worker data
 
@@ -113,7 +114,7 @@ function agentHtml(agent: AgentNow): string {
       : spending.at ? `$${spending.usd.toFixed(2)} of $${spending.limit} in the last hour`
       : `limit $${spending.limit} an hour`,
   ].filter(Boolean);
-  const about = escapeHtml(agent.model ?? '') + (agent.batch ? ' · batch ' + agent.batch : '') +
+  const about = agent.mode + ' · ' + escapeHtml(agent.model ?? '') + (agent.batch ? ' · batch ' + agent.batch : '') +
     (agent.loop === 'search' ? ' · search loop' : '');
   const latest = agent.activity?.[0];
   return `<div class="nowAgent"><strong><span class="dot ${agent.up ? 'on' : 'off'}"></span>${escapeHtml(agent.name)}</strong>` +
@@ -132,7 +133,7 @@ function draw(current: WorkersView): void {
     `<div><b>${big}</b><small>${escapeHtml(label)}${under ? ' · ' + under : ''}</small></div>`;
   byId('nowKpis', HTMLElement).innerHTML =
     tile('workers busy', `${formatCount(count('running'))} / ${formatCount(slots)}`,
-      formatCount(count('queued') + count('error')) + ' waiting') +
+      formatCount(count('queued') + count('handoff') + count('error')) + ' waiting') +
     tile('exact', formatCount(count('exact')),
       finished ? `${Math.round(100 * count('exact') / finished)}% of ${formatCount(finished)}` : 'none finished') +
     tile('compiles', formatCount(sum(row => row.compiles)), formatCount(sum(row => row.replies)) + ' replies') +
@@ -146,18 +147,26 @@ function draw(current: WorkersView): void {
 }
 
 /** Reads /api/workers and redraws, again and again, while the tab is shown and the view isn't frozen. */
-export async function pollWorkers(): Promise<void> {
+export async function pollWorkers(redraw: () => void): Promise<void> {
   if (!document.hidden && !page.frozen) {
     try {
-      view = await callPortal<WorkersView>('/api/workers');
+      const snapshot = await callPortal<WorkersView>('/api/workers');
+      if (page.frozen) return void setTimeout(() => void pollWorkers(redraw), POLL_MS);
+      page.connected = true;
+      view = page.workers = snapshot;
+      sampledAt = performance.now();
       workerRows.clear();
       for (const row of view.rows) workerRows.set(rowId(row), row);
       draw(view);
+      redraw();
       arrived('workers');
     } catch (error) {
+      page.connected = false;
+      redraw();
+      stillWaiting('agents', `Could not read agent data: ${messageOf(error)}. Trying again.`);
       // the page's own notice says when the portal stops answering; a card still waiting says it here too
       stillWaiting('workers', `Could not read the workers: ${messageOf(error)}. Trying again.`);
     }
   }
-  setTimeout(() => void pollWorkers(), document.hidden ? 3 * POLL_MS : POLL_MS);
+  setTimeout(() => void pollWorkers(redraw), document.hidden ? 3 * POLL_MS : POLL_MS);
 }

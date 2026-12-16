@@ -7,8 +7,17 @@ something else.
 - Each batch becomes one PR, with one commit per matched row.
 - With **Rolling claims** on (a switch on the agent's card), free slots get new functions while slow ones keep running: see
   [docs/ROLLING.md](docs/ROLLING.md).
-- The smallest functions are claimed first, none over 256 bytes (an agent's **Biggest function**
-  changes that). Ones your fleets missed come back after every untried one, those that used up their tries last.
+- **Work routing** on Agents lets each agent claim any combination of the ten size ranges in the progress table.
+  New Claude, Codex and Antigravity CLI agents start with suggested ranges for their model.
+  Use **Model defaults** to restore the suggestion or pick any sizes. Smaller functions come first within the selection.
+  For each range you can send the first try to another agent and send misses to a fallback. The original agent
+  owns the claim and PR. See [routing examples](docs/ROLLING.md#work-routing).
+- In **Settings → Agents → Harness profile**, **Auto by model** uses **Frontier** for Astra and Fable and **Standard**
+  for other model IDs. Both recompile previous near misses. Frontier adds more matched examples, instruction context
+  and related fixes. [Choosing a profile](docs/SEARCH-LOOP.md#harness-profiles) covers the tradeoffs.
+- With the portal running, open [Settings](http://127.0.0.1:8787/settings.html?demo) or
+  [Agents](http://127.0.0.1:8787/agents.html?demo) with sample data. Saved demo edits follow you between
+  pages in the same tab. **Reset demo** restores the sample fleet.
 - Misses are released with the `gave up:` line JOIN.md asks for.
 - A page on your PC shows each agent, a timeline of every batch, and your PRs.
 
@@ -24,6 +33,21 @@ It works with:
 - OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent. The fleet runs
   it in an empty folder with none of your OpenCode settings, plugins or MCP servers (its home, data, cache and temp
   folders are throwaway ones too, and it loads no plugin at all), and every tool denied but reading that empty folder.
+
+## CLI accounts and limits
+
+Each fleet installation sends one model request at a time per CLI, shared by all its agents, helpers and Settings tests.
+Parallel functions can still compile while a request runs. This limit covers only processes sharing this fleet's state folder.
+Other tools and fleet installations may use the same account independently.
+
+A recognized account or quota refusal pauses that CLI across restarts. For a known reset or Retry-After interval,
+the fleet waits until one minute after it. Otherwise resolve the sign-in or limit in the CLI, then press **Test** in
+Settings. A successful test clears the pause. A test cannot skip a known waiting period.
+
+For sustained unattended runs, use a provider-approved API key or cloud integration. Check the terms for your plan.
+These safeguards cannot guarantee account access. See [OpenAI authentication guidance](https://learn.chatgpt.com/docs/auth),
+[Claude Code usage rules](https://code.claude.com/docs/en/legal-and-compliance) and
+[Antigravity's FAQ](https://antigravity.google/docs/faq/).
 
 ## The easy way: let your agent do it
 
@@ -177,11 +201,11 @@ the fleet once you say OK. Your part:
   2 minutes is stopped with everything it started, even when `taskkill` can't run (`match.py --all` gets 2 minutes a row, one row per CPU, an hour at least). A try counts as EXACT only when
   `match.py` itself says so (its exit code, and its own last line for that address): a file that doesn't compile can
   make `cl` print any text, a fake verdict too. `nextbatch.py` and `match.py` run from this app's folder, not a clone's.
-- **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
-  holds only its sign-in and a config of the fleet's: its project is its own empty folder, so it reads no `AGENTS.md`
-  or skills from a folder above it, and it's offered no skills, yours or its own (and it isn't run at all if its
-  code-mode host is on, or its settings folder isn't an admin's),
-  OpenCode with throwaway home, config, data, cache and temp folders and no plugins (`--pure`), and the Antigravity CLI
+- **CLI isolation.** Claude runs with `--safe-mode` and an empty tool list. Codex runs in an empty folder with
+  `exec --ephemeral --ignore-user-config`, a read-only sandbox, project instructions disabled and tools restricted.
+  Codex manages sign-in in its own `CODEX_HOME`. The fleet no longer copies, links or writes its credentials.
+  The fleet checks that the Codex code-mode host is off before submitting a prompt.
+  OpenCode runs with throwaway home, config, data, cache and temp folders and no plugins (`--pure`), and the Antigravity CLI
   (`agy`) with a throwaway home too and every file, command, web page and MCP action denied (its web search has no such
   switch: it sees only the prompt). `agy` is held to the same copy, signer (Google LLC) and admin settings-folder checks as
   `codex`, and only a PC with an agent that uses it is asked about it. A

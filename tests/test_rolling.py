@@ -6,6 +6,7 @@ from lsc4fleet.fleet import fleet
 from lsc4fleet.core import common
 from lsc4fleet.batches import claiming, commits, pull_requests, rolling_claims
 from tests import fleetparts
+import unittest.mock
 
 
 class World:
@@ -105,8 +106,11 @@ class World:
 class Rolling(unittest.TestCase):
     def setUp(t):
         t.d = tempfile.mkdtemp()
+        settings = unittest.mock.patch.object(fleet.config, 'load', return_value={'agents': [dict(name='muse')]})
+        settings.start()
+        t.addCleanup(settings.stop)
         t.keep = fleetparts.keep('sh', 'gh_body', 'build', 'claim_rows', 'base', 'git', 'save', 'log', 'doing', 'CPP_CLONE', 'RUST_CLONE', 'STATE_DIR',
-                                 'STOP', 'MAX_PRS', 'open_prs', 'flock', 'past_stop', 'time')   # what world() swaps
+                                 'STOP', 'MAX_PRS', 'open_prs', 'flock', 'past_stop', 'time', 'on_hold')   # what world() swaps
         t.backends, t.me = dict(harness.BACKENDS), list(fleet.config.ME)
         fleet.config.ME[:] = ['tester']
         harness.BACKENDS.clear()
@@ -225,7 +229,7 @@ class Rolling(unittest.TestCase):
         fleetparts.swap(sh=w.sh, gh_body=w.gh_body, build=w.build, claim_rows=w.claim_rows, base=lambda: 'b' * 40,
                         save=lambda: None, git=lambda *a, **k: '', log=lambda *a: None, doing=lambda *a: None, CPP_CLONE=t.d, RUST_CLONE=t.d,
                         STATE_DIR=t.d, STOP=t.d + '/stop', MAX_PRS=3, open_prs=w.counted, flock=lambda *a: contextlib.nullcontext(),
-                        past_stop=lambda ag: False,
+                        past_stop=lambda ag: False, on_hold=lambda: [],
                         time=types.SimpleNamespace(time=lambda: t.now[0], strftime=lambda *a: '', localtime=lambda *a: None))
         return w
 
@@ -283,6 +287,19 @@ class Rolling(unittest.TestCase):
             return [a for b in w.ag.batches if b['pr'] == n for a in b['pushed']]
         w.rows_of = rows_of
         return w
+
+    def test_pause_stops_claims_but_drain_releases_workers(t):
+        w = t.world()
+        with open(t.d + '/regular.pause', 'w'):
+            pass
+        t.assertTrue(common.regular_paused())
+        t.assertFalse(rolling_claims.may_claim(w.ag))
+        w.ag.overnight = True   # obsolete flags cannot bypass a pause
+        t.assertFalse(rolling_claims.may_claim(w.ag))
+        with open(common.STOP, 'w'):
+            pass
+        t.assertFalse(common.regular_paused())
+        t.assertFalse(rolling_claims.may_claim(w.ag))
 
     def test_keeps_slots_full(t):
         w = t.rows(t.world(jobs=64))

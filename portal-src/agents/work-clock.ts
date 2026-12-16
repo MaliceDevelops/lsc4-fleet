@@ -2,7 +2,6 @@
 // the fleet's last heartbeat, and stops where it is while the view is frozen or the fleet stops answering.
 
 import type { BatchRow } from '../shared/api-types.js';
-import { LIVE_SECONDS } from '../shared/fleet-controls.js';
 import { queryAll } from '../shared/dom.js';
 import { escapeHtml } from '../shared/text.js';
 import { page, rowId } from './state.js';
@@ -17,11 +16,11 @@ export function duration(seconds: number | null): string {
 
 /** The row's work time now: what the fleet counted, plus the time since, while the row is Active and the fleet live. */
 export function workTime(row: BatchRow): number | null {
-  const view = page.view;
-  if (row.seconds === null || row.status !== 'Active' || !view || view.heartbeat === undefined) return row.seconds;
-  const shownAt = page.frozen ? page.frozenAt : performance.now();
-  const since = view.now - view.heartbeat + (shownAt - page.receivedAt) / 1000;   // seconds since the fleet counted
-  return row.seconds + (since < LIVE_SECONDS ? Math.max(0, since) : 0);
+  if (row.sampledAt !== undefined && row.status === 'Active' && row.seconds !== null) {
+    const age = ((page.frozen ? page.frozenAt : performance.now()) - row.sampledAt) / 1000;
+    return row.seconds + Math.min(20, Math.max(0, age));
+  }
+  return row.seconds;
 }
 
 /** The row's work time as a cell; an Active row's is marked to run on (tickClocks). */
@@ -32,7 +31,7 @@ export function clockHtml(row: BatchRow): string {
 
 /** Moves every running clock on the page on to now: called each second. */
 export function tickClocks(): void {
-  if (!page.view || !page.connected || page.frozen || document.hidden) return;
+  if (!page.workers || !page.connected || page.frozen || document.hidden) return;
   const active = new Map(page.rows.filter(row => row.status === 'Active').map(row => [rowId(row), row]));
   for (const clock of queryAll('[data-clock]', HTMLElement)) {
     const row = active.get(clock.dataset.clock ?? '');

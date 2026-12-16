@@ -80,7 +80,10 @@ From Git Bash, use `curl -s -X POST -H 'X-Portal: 1' -H "X-Portal-Token: $(cat "
 
 What `GET /api/settings` returns:
 - `settings`: paths and agents. Each agent's `keys` is a list of `{name, set}`, never the values.
-- `presets`: each provider's defaults.
+- `presets` gives each provider's defaults. For a new Claude, Codex or AGY CLI agent, omit `size_bands` to
+  accept its model's [suggested sizes](ROLLING.md#suggested-sizes-for-new-cli-agents). The first matching
+  substring in `size_defaults` wins. Use an explicit array for custom sizes, including `@()` for routed work only.
+  Editing the model of a saved agent keeps its selection unless you also supply `size_bands`.
 - `me`: their GitHub login.
 - `jobs`: each job's `running` flag and `log` lines.
 - `running`: the agents whose fleet is up.
@@ -181,6 +184,43 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | A ChatGPT subscription | `codex-cli` | no key: the signed-in `codex`. Uses their plan's limits |
 | A Google AI subscription | `agy-cli` | no key: the signed-in `agy`. Uses their plan's limits |
 | The OpenCode app, and wants its free models | `opencode-free` | no key: the app's own CLI (on PATH as `opencode`, or the one the desktop app installs). Uses OpenCode's daily free limit. **Tell them first:** OpenCode serves free models only to its own agent, which can run commands and edit files on this PC. The fleet runs it in an empty folder and tells it to use no tools, but it is not sandboxed. Only add it if they say yes |
+
+**Edit existing agents.** Read the current settings first. Use `agent_updates` on the authenticated portal to
+change one or more named agents in a single save. Leave out fields you want to keep. This example assumes
+`opus` and `fable` are both configured as `claude-cli` on the same login. Replace the example names and sizes
+with the user's choices.
+
+```powershell
+$v = Invoke-RestMethod "$P/api/settings" -Headers $H
+$v.bands.PSObject.Properties.Name
+$v.presets.'claude-cli'.models
+$v.settings.agents | Select-Object name,connect,api_model,size_bands,routes
+$updated = Send-Portal /api/settings @{
+  agent_updates = @{
+    opus = @{
+      api_model = 'claude-opus-5-5'
+      size_bands = @('1-32','33-64','65-128','129-192','193-256')
+      routes = @{
+        '65-128' = @{ miss = 'fable' }
+        '193-256' = @{ first = 'fable' }
+      }
+    }
+    fable = @{ api_model = 'claude-fable-5-2' }
+  }
+}
+$updated.settings.agents | Select-Object name,api_model,size_bands,routes
+```
+
+- Use `api_model` for the provider ID. `model` changes the displayed name. You can edit the other card fields
+  too, including `enabled`, `jobs`, `batch`, `rolling`, `pr_rows`, `effort` and `helps`. Keep names and keys separate.
+  The same request can include top-level fields such as `max_prs`, `files` and `held_popups` alongside `agent_updates`.
+- `size_bands` replaces the selection. `@()` stops new claims while keeping the agent available for routed work.
+  Removing a size also clears its route. Each supplied route replaces just that size's assignments.
+  Set one to `$null` to clear it, or use `routes = @{}` to clear all of that agent's routes.
+- The order is `first`, the owner, then `miss`. Each step after the first runs only on a miss. Choose distinct,
+  enabled agents that aren't helpers. Routing applies to new claims. Restart after changing models or run settings.
+- Check the returned settings. An unknown agent or invalid route rejects the whole request.
+  Use `/api/key` for keys. Never send `agents` and `agent_updates` together.
 
 **Create the agent.** Send the whole agent list back; an agent left out is removed. Keys stay with their agent by name.
 
