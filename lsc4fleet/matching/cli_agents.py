@@ -92,7 +92,8 @@ def cli_cmd(b, work, home):
     if b['connect'] == 'claude-cli':   # --safe-mode: no CLAUDE.md, skills, plugins, hooks, MCP servers or custom agents
         return ([pinning.exe('claude'), '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
                  '--no-session-persistence', '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
-                 *(['--model=' + b['api_model']] if b['api_model'] else [])], '', dict(os.environ, DISABLE_AUTOUPDATER='1'))
+                 *(['--model=' + b['api_model']] if b['api_model'] else []), *(['--effort', b['effort']] if b.get('effort') else [])],
+                '', dict(os.environ, DISABLE_AUTOUPDATER='1'))
     return ([pinning.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--strict-config', '--ignore-rules',
              '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', work,
              *(['-c', 'model_reasoning_effort="%s"' % {'max': 'xhigh'}.get(b['effort'], b['effort'])] if b.get('effort') else []),

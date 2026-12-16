@@ -231,8 +231,10 @@ function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView):
   const claimers = view.settings.agents.filter(other => other.name && other.name !== agent.name && !other.helps)
     .map(other => other.name);
   if (agent.helps && !claimers.includes(agent.helps)) claimers.push(agent.helps);
-  const effortChoices: [string, string][] = ['', 'low', 'medium', 'high', 'max'].map(level => [level, level || 'not sent']);
-  const effort = cli && agent.connect !== 'codex-cli' ? '' : choiceHtml(agent, 'effort', 'Reasoning effort', effortChoices,
+  // claude's --effort also takes xhigh (codex takes max as its xhigh)
+  const levels = agent.connect === 'claude-cli' ? ['', 'low', 'medium', 'high', 'xhigh', 'max'] : ['', 'low', 'medium', 'high', 'max'];
+  const effortChoices: [string, string][] = levels.map(level => [level, level || 'not sent']);
+  const effort = cli && agent.connect !== 'codex-cli' && agent.connect !== 'claude-cli' ? '' : choiceHtml(agent, 'effort', 'Reasoning effort', effortChoices,
     agent.helps || cli ? '' : 'the several-variants loop asks for max on near misses and low after an unusable reply');
   const connectChoices = Object.entries(CONNECT_NAMES)
     .map(([value, name]) => `<option value="${value}" ${agent.connect === value ? 'selected' : ''}>${name}</option>`).join('');
