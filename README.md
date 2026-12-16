@@ -222,8 +222,9 @@ the fleet once you say OK. Your part:
   `exec --ephemeral --ignore-user-config`, a read-only sandbox, project instructions disabled and tools restricted.
   Codex manages sign-in in its own `CODEX_HOME`. The fleet no longer copies, links or writes its credentials.
   The fleet checks that the Codex code-mode host is off before submitting a prompt.
-  OpenCode runs with throwaway home, config, data, cache and temp folders and no plugins (`--pure`), and the Antigravity CLI
-  (`agy`) with a temporary profile linked to the CLI's saved session file. The fleet denies file, command,
+  OpenCode runs with throwaway home, config, data, cache and temp folders: OpenCode 1.x with no plugins (`--pure`), and
+  OpenCode 2.x on a private server (`--standalone`) with ordered deny-all permissions. The Antigravity CLI
+  (`agy`) runs with a temporary profile linked to the CLI's saved session file. The fleet denies file, command,
   web page and MCP actions (its web search has no such
   switch: it sees only the prompt). `agy` is held to the same copy, signer (Google LLC) and admin settings-folder checks as
   `codex`, and only a PC with an agent that uses it is asked about it. A

@@ -26,6 +26,14 @@ def opencode_permission(work):
     return json.dumps(dict({k: 'deny' for k in OPENCODE_DENY}, read={'*': 'deny', work.replace('\\', '/') + '/*': 'allow'}))
 
 
+def opencode_permissions():
+    """OpenCode 2's ordered rules: all actions denied, except read inside the run's own empty work folder. Its location is
+    that folder (the run's cwd), and the wildcard deny also denies external_directory."""
+    return json.dumps({'permissions': [
+        {'action': '*', 'resource': '*', 'effect': 'deny'},
+        {'action': 'read', 'resource': '*', 'effect': 'allow'}]})
+
+
 # Keep the CLI's native authentication store. Ignore personal configuration and project instructions.
 CODEX_CFG = ('project_root_markers=[]', 'project_doc_max_bytes=0', 'skills.include_instructions=false',
              'skills.bundled.enabled=false', 'web_search="disabled"')
@@ -83,10 +91,10 @@ def agy_env(home):
     return dict(os.environ, **own_home(home), AGY_CLI_DISABLE_AUTO_UPDATE='1')
 
 
-def cli_cmd(b, work, home):
+def cli_cmd(b, work, home, caps=None, exe=None):
     """(argv, stdin prefix, env) for one CLI run in the empty folder `work`, with its config in the throwaway folder `home`."""
     if b['connect'] == 'agy-cli':
-        return ([pinning.exe('agy'), '--disable-slash-commands', '--sandbox', '--settings', AGY_SETTINGS, '--output-format', 'json',
+        return ([exe or pinning.exe('agy'), '--disable-slash-commands', '--sandbox', '--settings', AGY_SETTINGS, '--output-format', 'json',
                  *(['--model=' + b['api_model']] if b['api_model'] else []),
                  *(['--effort', b['effort']] if b.get('effort') else [])],
                 'Answer in text only. Do not use any tools or subagents, search the web, run commands, or read or write files.\n\n', agy_env(home))
@@ -94,18 +102,28 @@ def cli_cmd(b, work, home):
         # OpenCode serves its free models only to its stock agent, which has tools: denied, and its config is an empty folder
         # (each model goes as --model=VALUE: one that starts with '-' is a value, never a switch such as --share). Its home,
         # data, cache, state and temp folders are throwaway ones too: it reads ~/.opencode as config, opencode.json merged
-        # in and plugin/*.js run as code, and other accounts may write there. --pure: no plugin, so none is installed
-        return ([pinning.exe('opencode'), 'run', '--pure', '--format', 'json', '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')],
-                'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n',
-                dict(os.environ, OPENCODE_PERMISSION=opencode_permission(work), OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_CLAUDE_CODE='1',
-                     OPENCODE_DISABLE_AUTOUPDATE='1',   # (it runs from its copy: pinning.copy_in, which an update would change)
-                     XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode', **own_home(home)))
+        # in and plugin/*.js run as code, and other accounts may write there.
+        exe, model = exe or pinning.exe('opencode'), '--model=' + (b['api_model'] or 'opencode/muse-ember-1.1-free')
+        env = dict(os.environ, OPENCODE_DISABLE_PROJECT_CONFIG='1', OPENCODE_DISABLE_CLAUDE_CODE='1',
+                   OPENCODE_DISABLE_AUTOUPDATE='1',   # (it runs from its copy: pinning.copy_in, which an update would change)
+                   XDG_CONFIG_HOME=home, OPENCODE_CONFIG_DIR=home + '/opencode', **own_home(home))
+        prompt = 'Answer in text only. Do not use any tools, run commands, or read or write files.\n\n'
+        if caps and '--standalone' in caps:
+            # OpenCode 2 dropped --pure, and run otherwise hands off to a shared background service with its own env and
+            # config. --standalone starts a private server that inherits this environment; its permissions are an ordered
+            # list set in OPENCODE_CONFIG_CONTENT (the v1 OPENCODE_PERMISSION variable is not read in v2).
+            env.pop('OPENCODE_PERMISSION', None)
+            env['OPENCODE_CONFIG_CONTENT'] = opencode_permissions()
+            return [exe, 'run', '--standalone', '--format', 'json', model], prompt, env
+        # --pure: no plugin, so none is installed
+        env['OPENCODE_PERMISSION'] = opencode_permission(work)
+        return [exe, 'run', '--pure', '--format', 'json', model], prompt, env
     if b['connect'] == 'claude-cli':   # --safe-mode: no CLAUDE.md, skills, plugins, hooks, MCP servers or custom agents
-        return ([pinning.exe('claude'), '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
+        return ([exe or pinning.exe('claude'), '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
                  '--no-session-persistence', '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
                  *(['--model=' + b['api_model']] if b['api_model'] else []), *(['--effort', b['effort']] if b.get('effort') else [])],
                 '', dict(os.environ, DISABLE_AUTOUPDATER='1'))
-    return ([pinning.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--strict-config', '--ignore-rules',
+    return ([exe or pinning.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--strict-config', '--ignore-rules',
              '--ignore-user-config', *[x for setting in CODEX_CFG for x in ('-c', setting)],
              '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', work,
              *(['-c', 'model_reasoning_effort="%s"' % {'max': 'xhigh'}.get(b['effort'], b['effort'])] if b.get('effort') else []),
@@ -395,8 +413,11 @@ def ask_cli(b, messages, usage):
             contextlib.ExitStack() as homes:
         home = homes.enter_context(cli_home(b['connect']))
         cmd, pre, env = cli_cmd(b, tmp, home)
-        prompt, connect = pre + transcript(messages), b['connect']
+        connect = b['connect']
         version, caps = cli_capabilities.probe(connect.removesuffix('-cli'), cmd[0])
+        if connect == 'opencode-cli' and '--standalone' in caps:   # OpenCode 2: private server, ordered permissions
+            cmd, pre, env = cli_cmd(b, tmp, home, caps, cmd[0])
+        prompt = pre + transcript(messages)
         metrics.update(cli_version=version, transport='headless')
         schema = b.get('schema')
         if connect == 'codex-cli':

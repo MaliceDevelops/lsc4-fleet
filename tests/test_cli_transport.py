@@ -70,6 +70,46 @@ time.sleep(10)
             self.assertTrue({'acp', '--effort', 'stream-json'} <= caps)
             self.assertEqual(run.call_count, 3)
 
+    def test_opencode_v2_uses_standalone_and_ordered_permissions(self):
+        caps = {'--standalone', '--format', '--model'}
+        b = {'connect': 'opencode-cli', 'api_model': 'opencode/muse-ember-1.1-free'}
+        with tempfile.TemporaryDirectory() as home, patch.object(cli_agents.pinning, 'exe', return_value='opencode'), \
+                patch.dict(os.environ, OPENCODE_PERMISSION='stale'):
+            cmd, _, env = cli_agents.cli_cmd(dict(b), 'W', home, caps=caps)
+            self.assertEqual(cmd[:3], ['opencode', 'run', '--standalone'])
+            self.assertNotIn('--pure', cmd)
+            self.assertIn('--format', cmd)
+            self.assertIn('--model=opencode/muse-ember-1.1-free', cmd)
+            self.assertNotIn('OPENCODE_PERMISSION', env)
+            self.assertEqual(json.loads(env['OPENCODE_CONFIG_CONTENT'])['permissions'], [
+                {'action': '*', 'resource': '*', 'effect': 'deny'},
+                {'action': 'read', 'resource': '*', 'effect': 'allow'}])
+            v1, _, v1_env = cli_agents.cli_cmd(dict(b), 'W', home, caps={'--pure'})
+            self.assertIn('--pure', v1)
+            self.assertNotIn('--standalone', v1)
+            self.assertIn('OPENCODE_PERMISSION', v1_env)
+
+    def test_opencode_v2_ask_cli(self):
+        seen = {}
+
+        def run(cmd, **kw):
+            seen.update(cmd=cmd, env=kw['env'])
+            out = ('{"type":"step_start"}\n'
+                   '{"type":"text","part":{"text":"ok"}}\n'
+                   '{"type":"step_finish","part":{"tokens":{"input":4,"output":2,"cache":{"read":3}}}}\n')
+            return subprocess.CompletedProcess(cmd, 0, out, '')
+
+        usage = [0, 0]
+        with patch.object(cli_agents.pinning, 'exe', return_value='opencode'), \
+                patch.object(cli_capabilities, 'probe', return_value=('2.5.1', {'--standalone', '--format'})), \
+                patch.object(cli_process, 'run', side_effect=run):
+            reply = cli_agents.ask_cli({'connect': 'opencode-cli', 'api_model': 'opencode/muse-ember-1.1-free'},
+                                       [{'role': 'user', 'content': 'hi'}], usage)
+        self.assertEqual((reply, usage), ('ok', [7, 2]))
+        self.assertIn('--standalone', seen['cmd'])
+        self.assertNotIn('--pure', seen['cmd'])
+        self.assertIn('OPENCODE_CONFIG_CONTENT', seen['env'])
+
     def test_tool_events(self):
         for name, event in [
             ('codex', dict(item=dict(type='command_execution'))),
