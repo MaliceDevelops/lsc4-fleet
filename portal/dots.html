@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dots dashboard | LSC4 Fleet</title>
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/dots.css">
+  <script src="/dots.js" defer></script>
+</head>
+<body>
+<header>
+  <nav aria-label="Dashboard sections">
+    <a class="brand" href="/">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M5 6h22L17 16h10L17 26H5l10-10H5Z" fill="currentColor"/>
+      </svg>
+      LSC4 <span>Dots</span>
+    </a>
+    <a href="#agents">Agents</a>
+    <a href="#targets">Targets</a>
+    <a href="#retries">Retries</a>
+    <span id="signal" class="connection" role="status">Connecting locally</span>
+  </nav>
+</header>
+<main>
+  <div class="hero">
+    <div>
+      <div class="eyebrow">LOCAL MONITOR</div>
+      <h1>Swarm status</h1>
+      <p id="headline">Claims, verification and pull request status in one read-only view.</p>
+    </div>
+    <div class="heroBadge">Read-only · localhost</div>
+  </div>
+  <p id="notice" class="notice" role="status" hidden></p>
+  <noscript><p class="notice">Enable JavaScript to view the local status snapshots.</p></noscript>
+  <div class="metrics" aria-label="Swarm totals">
+    <article><span>Verified exact</span><strong id="exact">–</strong><small id="exactBytes"></small></article>
+    <article><span>Merged exact</span><strong id="merged">–</strong><small id="mergedBytes"></small></article>
+    <article><span>Near misses improved</span><strong id="improved">–</strong><small id="unchanged"></small></article>
+    <article><span>Ready queue</span><strong id="queued">–</strong><small id="active"></small></article>
+    <article><span>Pending verification</span><strong id="pending">–</strong><small>Not counted as verified</small></article>
+  </div>
+  <div class="panels">
+    <section id="agents" aria-labelledby="agentsTitle">
+      <h2 id="agentsTitle">Agents <small id="agentsCount"></small></h2>
+      <p id="agentsEmpty" class="empty">No agent snapshots yet.</p>
+      <div id="agentGrid" class="agentGrid"></div>
+    </section>
+    <section id="retries" aria-labelledby="retriesTitle">
+      <h2 id="retriesTitle">Retry candidates <small id="retryCount"></small></h2>
+      <p class="sectionHelp">Explicitly flagged for review. Nothing here claims or starts a task.</p>
+      <p id="retryEmpty" class="empty">None flagged yet.</p>
+      <ul id="retryList" class="retryList"></ul>
+    </section>
+  </div>
+  <section id="targets" aria-labelledby="targetsTitle">
+    <div class="tableHeader">
+      <h2 id="targetsTitle">Targets <small id="targetCount"></small></h2>
+      <div class="filters">
+        <label>Find address
+          <input id="search" type="search" autocomplete="off" maxlength="8" placeholder="823B5940">
+        </label>
+        <label>Show
+          <select id="filter">
+            <option value="all">All targets</option>
+            <option value="queued">Queued</option>
+            <option value="active">Active claims</option>
+            <option value="exact">Verified exact</option>
+            <option value="miss">Verified near misses</option>
+            <option value="pending">Pending verification</option>
+            <option value="retry">Retry candidates</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="tableScroll" tabindex="0" aria-label="Target results table">
+      <table>
+        <thead><tr>
+          <th scope="col">Address</th><th scope="col">Publisher</th><th scope="col">Work &amp; claim</th>
+          <th scope="col">Result</th><th scope="col">Pull request</th>
+        </tr></thead>
+        <tbody id="targetRows"></tbody>
+      </table>
+      <p id="targetEmpty" class="empty">No target reports yet.</p>
+    </div>
+  </section>
+  <footer><span>From local worker snapshots. This page cannot run, claim or publish work.</span>
+    <span id="refreshTime">Waiting for first refresh</span>
+  </footer>
+</main>
+</body>
+</html>

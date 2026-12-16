@@ -3,6 +3,9 @@
 Your AI agents byte-match GTA IV functions for the C++ repo (`LSC4Team/large-steal-car-4-cpp`) while you do
 something else.
 
+To monitor a separate Dot swarm without running Fleet, use `python -I fleet.py --dots serve` on this computer.
+See [the Dots dashboard guide](docs/DOTS.md) for opening the local view and publishing status.
+
 - Each agent claims a batch of rows with the Rust repo's `tools/nextbatch.py --cpp` and works through it.
 - Each batch becomes one PR, with one commit per matched row.
 - With **Rolling claims** on (a switch on the agent's card), free slots get new functions while slow ones keep running: see
