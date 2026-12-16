@@ -99,7 +99,7 @@ function sizeRowHtml(size: SizeRow, all = false): string {
     `<span class="pctv">${percentOf(size.matched, size.total)}</span>` +
     `<span class="sub">${formatCount(size.total - size.matched - size.sdk)} left` +
     (size.held ? ` · <b>${formatCount(parts.open ?? 0)}</b> open to you` : '') + '</span>' +
-    `<span class="sub" title="${escapeHtml(museTitle)}">` +
+    `<span class="sub ovn" title="${escapeHtml(museTitle)}">` +
     (muse ? `Muse <b>${percentOf(muse.exact, muse.tried)}</b> of ${formatCount(muse.tried)} tried` : 'Muse: not tried') +
     '</span></div>';
 }

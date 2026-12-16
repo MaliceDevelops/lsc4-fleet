@@ -84,6 +84,7 @@ function renderHeader(view: AgentsView): void {
   const policy = view.policy;
   const live = isLive(view);
   const neverRan = view.heartbeat === undefined;   // no agent has run in Overnight mode on this PC
+  document.body.classList.toggle('noOvernight', neverRan);   // its Muse, Sonnet and Opus parts (.ovn) stay hidden
   const held = view.hold ?? [];
   const rustOnly = held.length === 1 && held[0] === 'rust';
   const rows = page.rows;
