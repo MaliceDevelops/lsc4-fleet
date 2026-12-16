@@ -99,6 +99,7 @@ def build(ag, parent, rows):
         tree = common.git('write-tree', env=env).strip()
         tip = common.git('commit-tree', tree, '-p', tip, '-m', '%s: match %s (past the table)\n\nAgent: %s' % (r['issue'], a, r.get('line') or ag.line)).strip()
         kept.append(r)
+        common.touch(ag)
     return tip, kept
 
 

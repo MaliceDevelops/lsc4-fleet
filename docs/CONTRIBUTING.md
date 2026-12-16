@@ -96,6 +96,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `pull_requests.py` | A batch's PR from opening to merged |
 | `pr_text.py` | The title and text of a PR |
 | `releases.py` | Rows handed back on the claim issue |
+| `idle_release.py` | Claims left 48 hours, released when the app is next opened |
 | `near_share.py` | Near misses shared in a PR's `near-misses/` |
 | `holds.py` | When the fleet waits for an OK (tools/ or the compiler changed on main) |
 | `tools_hold.py` | The team's `tools/` on main, run only once this PC has OK'd that exact tree |

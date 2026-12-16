@@ -3,12 +3,12 @@ stub is never set where nothing reads it. A module the fleet imports (time, say)
 import os, sys, types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet.core import common
-from lsc4fleet.batches import (checks, claiming, commits, holds, near_share, pr_text, pull_requests, releases,
-                               rolling_claims)
+from lsc4fleet.batches import (checks, claiming, commits, holds, idle_release, near_share, pr_text, pull_requests,
+                               releases, rolling_claims)
 from lsc4fleet.fleet import fleet, lifecycle, routing
 
 PARTS = [common, lifecycle, holds, routing, checks, commits, near_share, pr_text, releases, pull_requests, claiming,
-         rolling_claims, fleet]
+         rolling_claims, idle_release, fleet]
 
 
 def holders(name):

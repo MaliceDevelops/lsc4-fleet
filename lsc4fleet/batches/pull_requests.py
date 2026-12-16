@@ -33,6 +33,7 @@ def open_pr(ag, b, ex):
                        *(['--draft'] if b['draft'] else [])], pr_text.pr_body(ag, b))
     b['pr'] = int(url.rstrip('/').split('/')[-1])
     with common.LOCK:
+        common.touch(ag)
         common.save()
     common.log('%s batch %d: PR #%d with %d rows' % (ag.name, b['num'], b['pr'], len(kept)))
     return True
@@ -71,6 +72,7 @@ def publish_intent(ag,b):
         with common.LOCK:
             b.update(pr=number,tip=tip,pushed=work['addresses'],draft=work['draft'],fork=work.get('fork',''))   # (where its branch is: moved)
             del b['publish_intent']
+            common.touch(ag)
             common.save()
     common.log('Recovered PR #%d with %d verified matches' % (number, len(work['addresses'])))
     return True
@@ -175,6 +177,7 @@ def push_late(ag, b):
             if b.pop('pushing', None) is not None:   # (adopt_remote took it already when the branch was this tip)
                 b['tip'] = tip
                 b['pushed'] += [r['addr'] for r in kept if r['addr'] not in b['pushed']]
+            common.touch(ag)
             common.save()
         common.gh_body(['pr', 'edit', str(b['pr']), '-R', common.CPP], pr_text.pr_body(ag, b))
         common.log('%s batch %d: pushed %d late rows to #%d' % (ag.name, b['num'], len(kept), b['pr']))
@@ -251,6 +254,7 @@ def fix_hold(ag, b, hold, head):
         b['pushed'] = [a for a in b['pushed'] if a not in {r['addr'] for r in back}]
         for r in kept:
             b['results'][r['addr']].update(src=r['src'], sym=r['sym'], flags=r['flags'])
+        common.touch(ag)
         common.save()
     common.gh_body(['pr', 'edit', str(b['pr']), '-R', common.CPP, '--title', pr_text.pr_title(ag, b)],
                    pr_text.pr_body(ag, b))

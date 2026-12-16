@@ -88,17 +88,25 @@ def ag_note(name):
     return ag if ag and common.ACTIVITY.get(ag.name, [''])[0].startswith(name + ' on :') else None
 
 
-def running(name=None):
-    """PIDs of fleet.py runs, of one fleet when name is given (the venv launcher and its python both count)."""
+def running(name=None, strict=False):
+    """PIDs of fleet.py runs, of one fleet when name is given (the venv launcher and its python both count).
+    strict: raise when the processes can't be listed, rather than find none."""
+    def listed(cmd, **k):
+        r = subprocess.run(cmd, capture_output=True, text=True, **k)
+        if strict and r.returncode:
+            raise RuntimeError('could not list the running processes')
+        return r.stdout.splitlines()
+
     if os.name != 'nt':   # macOS/Linux: ps, from the system's own folder
-        ps = subprocess.run(['/bin/ps', '-axww', '-o', 'pid=,command='], capture_output=True, text=True).stdout.splitlines()
+        ps = listed(['/bin/ps', '-axww', '-o', 'pid=,command='])
         out = [l.strip() for l in ps if '%s/fleet.py' % config.HERE in l and re.search(r'--fleet\b', l)]
         return [int(l.split()[0]) for l in out if l and int(l.split()[0]) != os.getpid()
                 and (not name or re.search(r'--fleet\s+"?%s=' % re.escape(name), l))]
-    out = subprocess.run([pinning.exe('powershell'), '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+    out = listed([pinning.exe('powershell'), '-NoProfile', '-Command',
+                  "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
                           "? { $_.CommandLine -like '*%s/fleet.py*' -and $_.CommandLine -match '--fleet' } | "
                           "ForEach-Object { '' + $_.ProcessId + ' ' + $_.CommandLine }" % config.HERE.replace("'", "''")],
-                         capture_output=True, text=True, creationflags=config.NOWIN, env=pinning.ps_env()).stdout.splitlines()
+                 creationflags=config.NOWIN, env=pinning.ps_env())
     return [int(l.split()[0]) for l in out if l.strip() and (not name or re.search(r'--fleet\s+"?%s=' % name, l))]
 
 
