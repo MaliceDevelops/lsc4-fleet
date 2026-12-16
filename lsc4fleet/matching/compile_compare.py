@@ -1,6 +1,6 @@
 """Compiling a reply with tools/match.py and reading what came back: the verdict, the score, which words line
 up with the game's (aligned), and the feedback the model gets next."""
-import difflib, os, re, shutil, tempfile, types
+import ast, difflib, os, re, shutil, subprocess, tempfile, types
 from functools import lru_cache
 from lsc4fleet.core import config, pinning, runner, source_rules
 from lsc4fleet.matching import harness_feedback, model_calls
@@ -34,6 +34,106 @@ def score(out):
     return getattr(out, 'verdict', (0, 0, False))
 
 
+# The C++ repo's own rule (tools/match.py since 12-15, its README's "Write the function in C++"): a source with a
+# decompiler's names, any #pragma or inline asm is refused before it is compiled, but for the rows matched before the
+# rule (its lists). compile_bytes applies the same rule, so such a row never counts as EXACT here and never goes out in
+# a PR the team's checker then holds. The rules and lists are read as data from the match.py of the tools/ this PC OK'd
+# (tools_hold.tools_seen): parsed, never run, so no repo code runs that didn't before, and they change only with an OK.
+# match.py's refused() itself is copied (team_refused): its rules change, the way it applies them hasn't.
+TEAM_FIX = ("Name each thing for what it is (Sub_<address>, g_<address>, field_<offset>, or what it holds), never "
+            "with a decompiler's name (param_1, local_50, uVar3, iStack_10, FUN_<address>, DAT_<address>); write no "
+            "#pragma of any kind and no inline asm (__asm, __emit, __gregister_get/set).")
+TEAM_BAD = set()   # tools/ trees whose match.py rules could not be read (said once each)
+
+
+def rules_of(text):
+    """match.py's RULES ((label, regex, the rows it lets pass) each) from its text. Its top-level constants are
+    evaluated as data only: strings, numbers, tuples, %, names set above them, re.compile, re's flags and
+    {int(a, 16) for a in '...'.split()}. () for a match.py from before the rule; ValueError for RULES in another
+    shape."""
+    env, body = {}, ast.parse(text).body
+
+    def val(n):
+        if isinstance(n, ast.Constant) and type(n.value) in (str, int):
+            return n.value
+        if isinstance(n, ast.Name):
+            return env[n.id]
+        if isinstance(n, ast.Tuple):
+            return tuple(map(val, n.elts))
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod) and isinstance(left := val(n.left), str):
+            return left % val(n.right)
+        if (isinstance(n, ast.Attribute) and ast.unparse(n.value) == 're'
+                and isinstance(getattr(re, n.attr, None), re.RegexFlag)):
+            return getattr(re, n.attr)
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == 're.compile' and not n.keywords:
+            return re.compile(*map(val, n.args))
+        if isinstance(n, ast.SetComp) and len(n.generators) == 1 and not n.generators[0].ifs:
+            g = n.generators[0]
+            if (ast.unparse(n.elt) == 'int(%s, 16)' % ast.unparse(g.target) and isinstance(g.iter, ast.Call)
+                    and not g.iter.args and ast.unparse(g.iter.func).endswith('.split')
+                    and isinstance(g.iter.func.value, ast.Constant) and isinstance(g.iter.func.value.value, str)):
+                return frozenset(int(a, 16) for a in g.iter.func.value.value.split())
+        raise ValueError('cannot read %s' % ast.unparse(n)[:60])
+    for st in body:
+        if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+            try:
+                env[st.targets[0].id] = val(st.value)
+            except (ValueError, KeyError, TypeError, re.error):
+                env.pop(st.targets[0].id, None)   # (HERE = os.path..., and the like: never needed)
+    if 'RULES' not in env:
+        if any(isinstance(st, ast.Assign) and 'RULES' in map(ast.unparse, st.targets) for st in body):
+            raise ValueError('its RULES are not plain data')
+        return ()
+    rules = env['RULES']
+    if not (isinstance(rules, tuple) and rules and all(
+            isinstance(r, tuple) and len(r) == 3 and isinstance(r[0], str) and isinstance(r[1], re.Pattern)
+            and isinstance(r[2], frozenset) for r in rules)):
+        raise ValueError('its RULES are not (label, regex, rows) each')
+    return rules
+
+
+@lru_cache(maxsize=4)
+def _team_rules(wt, tree):
+    r = subprocess.run([pinning.exe('git'), '-C', wt, 'cat-file', 'blob', tree + ':match.py'], capture_output=True,
+                       timeout=60, creationflags=config.NOWIN)
+    if r.returncode:
+        raise ValueError('git could not read it: %s' % r.stderr.decode('utf-8', 'replace').strip()[:100])
+    return rules_of(r.stdout.decode('utf-8'))
+
+
+def team_rules(wt):
+    """rules_of() the match.py in the C++ repo's tools/ as OK'd on this PC (its tree in tools_seen), read from wt's git
+    objects; () with none OK'd or one that can't be read (said once: then only match.py's own runs refuse such a
+    source)."""
+    tree = ((tools_hold.tools_seen().get('cpp') or {}).get('tree') or '').split()[:1]
+    try:
+        return _team_rules(wt, tree[0]) if tree else ()
+    except (OSError, SyntaxError, ValueError, UnicodeDecodeError, re.error, subprocess.SubprocessError) as e:
+        if tree[0] not in TEAM_BAD:
+            TEAM_BAD.add(tree[0])
+            print("the C++ repo's tools/match.py source rules could not be read (%s): only its own runs refuse such a "
+                  "source" % e, flush=True)
+        return ()
+
+
+def team_refused(wt, src, addr):
+    """What in src, the source of the row at addr, the C++ repo's match.py refuses before compiling it, in its words
+    ('decompiler name local_58 (line 12); #pragma intrinsic(x) (line 3)'), or ''. Its refused(), on team_rules(wt)."""
+    rules = team_rules(wt)
+    if not rules:
+        return ''
+    a = int(addr, 16) if re.fullmatch(r'[0-9A-Fa-f]{8}', addr) else -1
+    text = src.replace('\r\n', '\n').replace('\r', '\n')   # (match.py reads the file with universal newlines)
+    code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'',
+                  lambda m: re.sub(r'[^\n]', ' ', m.group()), text, flags=re.S)
+    why = {}
+    for rule, pat, old in rules:
+        for m in pat.finditer(code) if a not in old else ():
+            seen = text[m.start():m.start() + len(m.group().rstrip())].strip()   # as written, no trailing comment
+            why.setdefault(rule + seen, code.count('\n', 0, m.start()) + 1)
+    return '; '.join('%s (line %d)' % kv for kv in why.items())
+
+
 def compile_check(wt, path, sym, flags):
     """The file at path (in the clone, or anywhere), compiled by compile_bytes."""
     full = path if os.path.isabs(path) else wt + '/' + path
@@ -54,6 +154,8 @@ def compile_bytes(wt, name, raw, sym, flags):
     files = {}
     if (text := source_rules.plain(raw)) is None:
         return 'error: %s is not plain UTF-8 text (a NUL byte, or UTF-16): not compiled\n' % name
+    if why := team_refused(wt, text, os.path.splitext(name)[0]):   # as the team's match.py: not compiled, never EXACT
+        return "error: REFUSED by the C++ repo's tools/match.py, not compiled: %s. %s\n" % (why, TEAM_FIX)
     bad = source_rules.repo_reach(wt, text, files=files)
     if bad:   # not compiled: its errors could quote a file from outside the repo
         return 'error: %s %s: not compiled\n' % (bad, source_rules.REPO_BAD)

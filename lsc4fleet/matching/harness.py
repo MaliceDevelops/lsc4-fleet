@@ -147,10 +147,12 @@ def work_row(args, guide, matched, row):
     n, addr, size, hint = row
     d = '%s/%s/harness' % (STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
-    if os.path.exists(done):  # matched by an earlier run that was stopped before it committed
+    note = getattr(args, 'note', '')   # the fleet's: a review comment holding this row in its PR, and its source there
+    if os.path.exists(done) and not note:  # matched by an earlier run that was stopped before it committed
         with open(done, encoding='utf-8') as f:
             r = json.load(f)
-        if not source_rules.banned(r['src']) and source_rules.includes_ok(r['src']):
+        if (not source_rules.banned(r['src']) and source_rules.includes_ok(r['src'])
+                and not compile_compare.team_refused(args.wt, r['src'], addr)):
             return r
     usage, t0, limit = [0, 0], time.time(), cap(size)
     seen = {}
@@ -181,7 +183,7 @@ def work_row(args, guide, matched, row):
         resets += int(reset)
         pass_start = best[0]
         packet_text = harness_feedback.compact_retry(first) if compact and pass_no else first
-        prompt = packet_text + harness_feedback.history_note(seen)
+        prompt = packet_text + note + harness_feedback.history_note(seen)
         if reset:
             prompt += '\nReconstruct from the game listing first. Your earlier best is retained for comparison.'
         else:
@@ -307,6 +309,9 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
                       'and no other line that says include. Each # line starts '
                       'with # and its directive (#define, #undef, #if, #ifdef, #ifndef, #elif, #else, #endif, #include, #pragma, '
                       '#error) at the very start of the line: anything else is not allowed.'), 'banned'
+    elif why := compile_compare.team_refused(args.wt, src, addr):   # no compile spent on it
+        note, what = ("The team's checker (tools/match.py) refuses this source before compiling it: %s. %s"
+                      % (why, compile_compare.TEAM_FIX)), 'banned'
     else:
         choices = [flags]
         if flags == '/O2' and int(addr, 16) >= O1_FROM:
