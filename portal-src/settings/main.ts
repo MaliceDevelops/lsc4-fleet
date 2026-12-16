@@ -17,6 +17,7 @@ import { setSizeProgress, suggestedSizes } from '../shared/routing.js';
 import { escapeHtml } from '../shared/text.js';
 import { drawAgentForms, fillTopFields, LAYOUT_FIELDS, newAgent, readForm } from './agent-forms.js';
 import { anyJobRunning, drawFleetStatus } from './fleet-status.js';
+import { showAntigravity } from './agy-sign-in.js';
 import { drawMapSignIn, setUpMapSignIn } from './map-sign-in.js';
 import { call, currentView, page } from './state.js';
 import { accessCheckFailed, drawAccess, drawWarnings, setUpWarnings } from './warnings.js';
@@ -37,6 +38,10 @@ function meHtml(view: SettingsView): string {
       ? `your fork <span class="mono">${escapeHtml(view.push)}</span>`
       : 'the C++ repo'}</span>`;
   return `<span class="dot on"></span> ${escapeHtml(view.me)}${pushTo}`;
+}
+
+function showAccount(view: SettingsView): void {
+  if (!demo) showAntigravity(view.settings.agents.some(a => a.connect === 'agy-cli' && a.enabled !== false));
 }
 
 /** Draws the whole page from a settings view, the form included. */
@@ -92,6 +97,7 @@ async function save(): Promise<SettingsView> {
   const view = await call<SettingsView>('/api/settings', settings);
   draw(view);
   setDirty(false);
+  showAccount(view);
   return view;
 }
 
@@ -289,6 +295,7 @@ async function readSettings(): Promise<void> {
     stillWaiting('settings', `Could not read your settings: ${messageOf(error)}. Trying again in 10 seconds.`);
     return;
   }
+  showAccount(view);
   if (!page.view) {
     draw(view);
     arrived('settings');
@@ -351,7 +358,7 @@ function setUp(): void {
   byId('b-kill', HTMLButtonElement).addEventListener('click', () => void killFleetProgram());
   // any typing marks the form unsaved, except a new key (which Add key saves by itself)
   query('main', HTMLElement).addEventListener('input', event => {
-    if (!(event.target instanceof Element && event.target.classList.contains('newkey'))) setDirty(true);
+    if (!(event.target instanceof Element && event.target.matches('.newkey, #agy-code'))) setDirty(true);
   });
 
   // each part shows as soon as its own read answers; both are read again every 10 s

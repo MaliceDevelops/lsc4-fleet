@@ -2,7 +2,7 @@
 the portal reads live: events.jsonl (one line per step of a row) and calls.jsonl (one per model call)."""
 import contextlib, json, random, re, threading, time, urllib.error, urllib.request
 from lsc4fleet.core import config
-from lsc4fleet.matching import cli_agents, cli_limits, compile_compare, harness, litellm_proxies, provider
+from lsc4fleet.matching import cli_agents, cli_limits, cli_process, compile_compare, harness, litellm_proxies, provider
 
 
 MAX_TOKENS = 24000  # --max-tokens; a reply that spends it all on reasoning comes back empty
@@ -46,23 +46,32 @@ def http_error(code, body):
     return '%s %s%s' % (code, body[:300], ' [reset %s]' % m.group(1) if m else '')
 
 
-def ask(worker, messages, usage, effort=None, deadline=None, test_cli=False):
+def ask(worker, messages, usage, effort=None, deadline=None, test_cli=False, *, schema=None, cancel=None):
     """The worker's reply, its tokens added to usage. effort: this call's reasoning effort, when the agent sets one."""
     b = harness.BACKENDS[worker]
     if b['connect'].endswith('-cli'):
-        t0, before = time.time(), list(usage)
+        metrics, before = {}, list(usage)
+        b = dict(b, metrics=metrics, deadline=deadline, cancel=cancel, schema=schema,
+                 effort=effort or b.get('effort', ''))
+        t0 = time.monotonic()
         log_call(worker, 'line')
         try:
             with cli_limits.request(b, test_cli):
-                if deadline and time.time() >= deadline:
-                    raise TimeoutError("the row's time is up")
+                cli_process.check(b)
+                now = time.monotonic()
+                metrics['queue_secs'] = round(now - t0, 3)
+                t0 = now
                 log_call(worker, 'ask')
                 reply = cli_agents.ask_cli(b, messages, usage)
         except Exception as e:
-            log_call(worker, 'failed', why=str(e))
+            log_call(worker, 'failed', why=str(e), secs=round(time.monotonic() - t0, 3),
+                     tok=[usage[0] - before[0], usage[1] - before[1]], **metrics)
             raise
-        log_call(worker, 'reply', secs=round(time.time() - t0, 1), tok=[usage[0] - before[0], usage[1] - before[1]])
+        log_call(worker, 'reply', secs=round(time.monotonic() - t0, 3),
+                 tok=[usage[0] - before[0], usage[1] - before[1]], **metrics)
         return reply
+    if schema is not None or cancel is not None:
+        raise ValueError('schema and cancel are supported for CLI requests only')
 
     def say(*a, **k):   # wait_for_budget's one line when it holds a call
         log_call(worker, 'hold')

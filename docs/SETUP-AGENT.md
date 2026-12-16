@@ -105,7 +105,7 @@ Check each one. Install only what's missing, and only once they say OK.
 | AWS CLI, signed in (Bedrock only) | `aws sts get-caller-identity` | `winget install Amazon.AWSCLI`, then **them**: `aws login` |
 | `claude` CLI (Claude subscription only) | `claude --version` | Claude Code, signed in |
 | `codex` CLI (ChatGPT subscription only) | `codex --version` | Codex, then `codex login` |
-| `agy` CLI (Google AI subscription only) | `agy --version` | the Antigravity CLI, then **them**: `agy login` |
+| `agy` CLI (Google AI subscription only) | `agy --version` | the Antigravity CLI, then have them choose Sign in with Google in Settings → Antigravity or run `agy login` |
 
 ## Step 2: their compiler and image
 

@@ -1,6 +1,7 @@
 """One active model request per installed CLI in this fleet, across workers and processes."""
 import contextlib, json, os, re, time
 from lsc4fleet.core import config, pinning
+from lsc4fleet.matching import cli_process
 
 
 class Refused(RuntimeError):
@@ -68,7 +69,7 @@ def paused(info, test=False):
 def request(info, test=False):
     """Check inside the lock so queued calls see a refusal before starting a new process."""
     file = path(info['connect'])
-    with pinning.locked(file, secs=2000):
+    with pinning.locked(file, secs=2000, check=lambda: cli_process.check(info)):
         if reason := paused(info, test):
             raise Paused(reason)
         try:

@@ -229,10 +229,11 @@ function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView):
   const claimers = view.settings.agents.filter(other => other.name && other.name !== agent.name && !other.helps)
     .map(other => other.name);
   if (agent.helps && !claimers.includes(agent.helps)) claimers.push(agent.helps);
-  // claude's --effort also takes xhigh (codex takes max as its xhigh)
-  const levels = agent.connect === 'claude-cli' ? ['', 'low', 'medium', 'high', 'xhigh', 'max'] : ['', 'low', 'medium', 'high', 'max'];
+  // Codex maps max to xhigh. Antigravity also supports none.
+  const levels = agent.connect === 'agy-cli' ? ['', 'none', 'low', 'medium', 'high', 'xhigh', 'max'] :
+    agent.connect === 'claude-cli' ? ['', 'low', 'medium', 'high', 'xhigh', 'max'] : ['', 'low', 'medium', 'high', 'max'];
   const effortChoices: [string, string][] = levels.map(level => [level, level || 'Default']);
-  const effort = cli && agent.connect !== 'codex-cli' && agent.connect !== 'claude-cli' ? '' :
+  const effort = cli && agent.connect === 'opencode-cli' ? '' :
     choiceHtml(agent, 'effort', 'Reasoning effort', effortChoices);
   const cliPreset = cli ? view.presets[agent.connect] : undefined;
   const suggested = suggestedSizes(cliPreset, agent.api_model);

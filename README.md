@@ -42,6 +42,13 @@ Each fleet installation sends one model request at a time per CLI, shared by all
 Parallel functions can still compile while a request runs. This limit covers only processes sharing this fleet's state folder.
 Other tools and fleet installations may use the same account independently.
 
+Save an enabled Antigravity agent and open **Settings → Antigravity**. If you already signed in from the terminal,
+select **Check connection**. Otherwise, select **Sign in with Google** or **Use a sign-in code** for remote login.
+
+The fleet checks CLI versions and supported options when you approve a replacement and on first use in a worker
+process. [CLI operation and troubleshooting](docs/CLI.md) covers Antigravity transport selection, reasoning effort,
+output limits, cancellation and call timing.
+
 A recognized account or quota refusal pauses that CLI across restarts. For a known reset or Retry-After interval,
 the fleet waits until one minute after it. Otherwise resolve the sign-in or limit in the CLI, then press **Test** in
 Settings. A successful test clears the pause. A test cannot skip a known waiting period.
@@ -208,7 +215,8 @@ the fleet once you say OK. Your part:
   Codex manages sign-in in its own `CODEX_HOME`. The fleet no longer copies, links or writes its credentials.
   The fleet checks that the Codex code-mode host is off before submitting a prompt.
   OpenCode runs with throwaway home, config, data, cache and temp folders and no plugins (`--pure`), and the Antigravity CLI
-  (`agy`) with a throwaway home too and every file, command, web page and MCP action denied (its web search has no such
+  (`agy`) with a temporary profile linked to the CLI's saved session file. The fleet denies file, command,
+  web page and MCP actions (its web search has no such
   switch: it sees only the prompt). `agy` is held to the same copy, signer (Google LLC) and admin settings-folder checks as
   `codex`, and only a PC with an agent that uses it is asked about it. A
   committed source keeps only its first comment line, and a PR's "what changed" lines can't open links or mentions. A model name is passed as `--model=NAME`, never as a switch, and

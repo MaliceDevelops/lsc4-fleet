@@ -540,6 +540,11 @@ def selftest_lockdown():
             cfg.append([cmd[i+1] for i, flag in enumerate(cmd) if flag == '-c'])
             open(h + '/new', 'wb').write(b'new sign-in'); os.replace(h + '/new', h + '/auth.json')
         return types.SimpleNamespace(stdout='{"type":"text","part":{"text":"reply"},"result":"reply","status":"SUCCESS","response":"reply"}', stderr='', returncode=0)
+    session_file = cli_agents.agy_session_file
+    cli_agents.agy_session_file = lambda: cli_agents.Path(cx_real, 'no-session')
+    run, probe = cli_agents.cli_process.run, cli_agents.cli_capabilities.probe
+    cli_agents.cli_process.run = fake
+    cli_agents.cli_capabilities.probe = lambda *a: ('1.0.0', set())
     subprocess.run, os.environ['CODEX_HOME'], ke = fake, cx_real, pinning.exe
     pinning.exe = lambda n: 'C:/run/%s-1/%s.exe' % (n, n)   # each from its checked copy (pinning.exe; its own test is config's)
     try:
@@ -553,6 +558,8 @@ def selftest_lockdown():
         except RuntimeError as e:
             assert 'code-mode host' in str(e) and len(got) == n + 1   # the features list ran, codex itself never did
     finally:
+        cli_agents.agy_session_file = session_file
+        cli_agents.cli_process.run, cli_agents.cli_capabilities.probe = run, probe
         subprocess.run, pinning.exe = keep, ke; del os.environ['CODEX_HOME']; cli_agents.CODEX_FEATURES.clear()
     (oc, oc_env), (cl, cl_env), (ft, ft_env), (cx, cx_env) = got[:4]
     assert [c[0] for c in (oc, cl, ft, cx)] == ['C:/run/%s-1/%s.exe' % (n, n) for n in ('opencode', 'claude', 'codex', 'codex')]

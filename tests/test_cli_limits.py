@@ -20,6 +20,7 @@ class Limits(unittest.TestCase):
             'other': dict(connect='claude-cli', api_model='claude-fable-5-2'),
         }))
         self.enterContext(patch.object(model_calls, 'log_call'))
+        self.enterContext(patch.object(cli_agents.cli_capabilities, 'probe', return_value=('1.0.0', set())))
 
     def ask(self, name, test=False):
         return model_calls.ask(name, [], [0, 0], test_cli=test)
@@ -80,10 +81,20 @@ class Limits(unittest.TestCase):
             self.ask('two')
         ask.assert_not_called()
 
+    def test_cancel_while_queued(self):
+        cancel = threading.Event()
+        with cli_limits.request(harness.BACKENDS['one']), concurrent.futures.ThreadPoolExecutor(1) as pool, \
+                patch.object(cli_agents, 'ask_cli') as ask:
+            future = pool.submit(model_calls.ask, 'one', [], [0, 0], cancel=cancel)
+            cancel.set()
+            with self.assertRaises(InterruptedError):
+                future.result(timeout=3)
+            ask.assert_not_called()
+
     def test_failure_before_truncation(self):
         run = SimpleNamespace(returncode=1, stdout='{"error":"usage_limit_reached"}', stderr='x'*400)
         with patch.object(cli_agents, 'cli_cmd', return_value=(['fake'], '', {})), \
-             patch.object(cli_agents, 'codex_check'), patch.object(cli_agents.subprocess, 'run', return_value=run):
+             patch.object(cli_agents, 'codex_check'), patch.object(cli_agents.cli_process, 'run', return_value=run):
             with self.assertRaises(cli_limits.Paused):
                 self.ask('one')
             self.assertTrue(cli_limits.paused(harness.BACKENDS['two']))
@@ -98,7 +109,7 @@ class Limits(unittest.TestCase):
                 self.assertFalse(Path(kw['env']['HOME'], 'auth.json').exists())
                 Path(argv[argv.index('-o')+1]).write_text('ok')
                 return SimpleNamespace(returncode=0, stdout='', stderr='')
-            with patch.object(cli_agents.subprocess, 'run', run), patch.object(os, 'link', side_effect=AssertionError):
+            with patch.object(cli_agents.cli_process, 'run', run), patch.object(os, 'link', side_effect=AssertionError):
                 Path(home, 'auth.json').write_text('fake')
                 self.assertEqual(self.ask('one'), 'ok')
                 self.assertEqual(Path(home, 'auth.json').read_text(), 'fake')

@@ -15,7 +15,7 @@ import argparse, hmac, http.server, json, os, re, threading, time
 from lsc4fleet.core import config, game_files, pinning
 from lsc4fleet.portal import batch_views, page_state, portal_build, pr_alerts
 from lsc4fleet.map import board_payload, map_pairing, report
-from lsc4fleet.portal import sessions, settings_api
+from lsc4fleet.portal import agy_auth, sessions, settings_api
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.portal import standing, usage_limits, worker_view
 
@@ -119,6 +119,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 1 << 20)) or b'{}')
             path = self.path.split('?')[0]
+            if path == '/api/agy-auth':
+                return self.send_json(agy_auth.sign_in.handle(body))
             if path == '/api/agents/routing':
                 result = settings_api.save_routing(body)
                 with worker_view.LOCK:
@@ -197,7 +199,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not pending or json.loads(json.dumps(pending)) != seen:
                     raise ValueError('the list changed since this page showed it: look at it again')
                 try:
-                    pinning.pin_ok(seen)
+                    from lsc4fleet.matching import cli_capabilities
+                    try:
+                        previous = pinning.pins()['exe']
+                    except RuntimeError:
+                        previous = {}
+                    if current := pinning.pin_ok(seen):
+                        cli_capabilities.approved(previous, current)
                 except OSError as e:
                     return self.send_json({'error': 'Could not save the approval. %s' % e}, 500)
                 return self.send_json(settings_api.acl_view(config.load()))

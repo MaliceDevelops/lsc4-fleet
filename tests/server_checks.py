@@ -494,6 +494,8 @@ def selftest():
         finally:
             map_commands.WAIT = keep_w
         import types
+        from lsc4fleet.core import common
+        common.STATE_DIR = os.path.dirname(pinning.PINS)   # never wait on or release the live fleet's Rust lock
         kw = tools_hold.tools_held, config.git, config.workers, subprocess.run   # Dry-run runs the Rust repo's nextbatch: not while its tools/ is held
         said, gits = [], []
         tools_hold.tools_held, config.git, config.workers = lambda: ['rust'], lambda *a, **k: gits.append(a) or '', lambda: {'muse': {'agent': 'muse', 'model': 'm'}}
@@ -501,7 +503,6 @@ def selftest():
         try:
             assert settings_api.dry_run('muse', said.append) is False and gits == [('fetch', '-q', 'origin', 'main')] and "OK them at the top" in said[-1], said
             # the review's race: Dry run's fetch and checkout wait while a fleet claim holds the Rust clone
-            from lsc4fleet.core import common
             said[:], gits[:] = [], []
             with common.flock('fleet-rn', 60):
                 th = threading.Thread(target=settings_api.dry_run, args=('muse', said.append))

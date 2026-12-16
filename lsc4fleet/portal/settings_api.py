@@ -271,7 +271,8 @@ def _save_settings(new):
             if b.get('stream') is not True:
                 b.pop('stream', None)
             claude_extra = b['connect'] == 'claude-cli' and b.get('effort') == 'xhigh'
-            if b.get('effort') not in ('low', 'medium', 'high', 'max') and not claude_extra:
+            agy_extra = b['connect'] == 'agy-cli' and b.get('effort') in ('none', 'xhigh')
+            if b.get('effort') not in ('low', 'medium', 'high', 'max') and not (claude_extra or agy_extra):
                 b.pop('effort', None)   # not sent
             if str(b.get('usd_per_hour', '')).strip():
                 b['usd_per_hour'] = float(b['usd_per_hour'])

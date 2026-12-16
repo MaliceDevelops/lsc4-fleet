@@ -91,6 +91,27 @@
   </div>
 </section>
 
+<section id="agy-auth" hidden>
+  <h2>Antigravity <span class="tag" id="agy-state"></span></h2>
+  <div class="body">
+    <p id="agy-detail" class="muted" role="status"></p>
+    <div id="agy-manual" hidden>
+      <a id="agy-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open Google sign-in in a new tab</a>
+      <div class="btns">
+        <input id="agy-code" type="password" autocomplete="off" spellcheck="false" aria-label="One-time authorization code"
+          placeholder="One-time authorization code">
+        <button id="agy-submit" class="primary">Submit code</button>
+      </div>
+    </div>
+    <div class="btns">
+      <button id="agy-browser" class="primary" hidden>Sign in with Google</button>
+      <button id="agy-fallback" hidden>Use a sign-in code</button>
+      <button id="agy-check">Check connection</button>
+      <button id="agy-cancel" hidden>Cancel</button>
+    </div>
+  </div>
+</section>
+
 <h2 class="group-title">Agents <small>keys stay in keys.json on this PC and are never shown again</small></h2>
 <div class="agent-grid" id="agents" data-source="settings" aria-busy="true">
   <p class="wait">Reading your agents…</p></div>
