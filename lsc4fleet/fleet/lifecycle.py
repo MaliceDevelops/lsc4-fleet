@@ -110,6 +110,13 @@ def running(name=None, strict=False):
     return [int(l.split()[0]) for l in out if l.strip() and (not name or re.search(r'--fleet\s+"?%s=' % name, l))]
 
 
+def release_idle(retry=False):
+    """Opening the app gives back claims left 48 hours (batches/idle_release.py), in a process of its own: it writes the
+    fleets' state files."""
+    return launch([common.PY, '-I', config.HERE + '/fleet.py', '--release-idle', *(['retry'] if retry else [])],
+                  config.HERE, common.STATE_DIR + '/idle.log')
+
+
 def up():
     if not fleets():
         print('no agent is set up: add one on the settings page'); return
@@ -126,6 +133,7 @@ def up():
         else:
             print('starting the %s fleet: pid %d; log state/fleet-%s.log' % (
                 name, launch([common.PY, '-I', config.HERE + '/fleet.py', *args], config.HERE, '%s/fleet-%s.log' % (common.STATE_DIR, name)), name))
+    release_idle()   # for agents with no fleet: a portal already up doesn't look again
     print('each starts its proxies that are down within 30 s (the first also the portal); python -I fleet.py --status to look')
 
 
@@ -195,7 +203,7 @@ def show_links(url, t, s):
 
 def portal(open_page=False):
     url = 'http://127.0.0.1:%d' % PORTAL[1]
-    if port_up(PORTAL[1]):
+    if already := port_up(PORTAL[1]):
         print('portal already up on ' + url)
     else:
         print('portal started (pid %d) on %s' % (start_portal(), url))
@@ -209,6 +217,8 @@ def portal(open_page=False):
         sys.exit("port %d on this PC doesn't answer as this app's own settings page: another program (maybe another account's) "
                  "has it, or the page didn't start (state/portal.log). Nothing was opened. Stop that program, or set another "
                  "portal_port in settings.json, then run start.cmd again." % PORTAL[1])
+    if already:   # opened again: a portal that is starting does this itself
+        release_idle()
     if open_page:   # the links, in the window start.cmd leaves open: never a browser opened by itself
         return show_links(url, config.portal_token(PORTAL[1]), config.load())
 

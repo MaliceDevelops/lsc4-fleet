@@ -12,7 +12,8 @@ config.token_file(): only this user can read it), takes POSTs only from its own 
 and never returns a key.
 """
 import argparse, glob, hmac, http.server, json, os, re, threading, time
-from lsc4fleet.core import config, game_files, pinning, runner
+from lsc4fleet.core import config, game_files, pinning
+from lsc4fleet.fleet import lifecycle
 from lsc4fleet.portal import batch_views, page_state, portal_build, pr_alerts
 from lsc4fleet.map import board_payload, map_pairing, report
 from lsc4fleet.portal import agy_auth, sessions, settings_api
@@ -248,18 +249,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def release_idle():
-    """Opening the app gives back claims left 48 hours (batches/idle_release.py), Start pressed or not; a release that
-    didn't get through is tried again every 10 minutes. In a process of its own: it writes the fleets' state files."""
-    cmd = [config.PY, '-I', config.HERE + '/fleet.py', '--release-idle']
-    log = page_state.STATE_DIR + '/idle.log'
-    runner.launch(cmd, config.HERE, log)
+def watch_idle():
+    """Claims left 48 hours go back as the portal starts, Start pressed or not; a release that didn't get through is tried
+    again every 10 minutes."""
+    lifecycle.release_idle()
     while True:
         time.sleep(600)
         for f in glob.glob(page_state.STATE_DIR + '/fleet-state-*.json'):
             try:
                 if page_state.read_json(f).get('_idle'):
-                    runner.launch(cmd + ['retry'], config.HERE, log)
+                    lifecycle.release_idle(retry=True)
                     break
             except (OSError, ValueError):
                 pass
@@ -281,7 +280,7 @@ def main():
                            ('sizes', 300, standing.sizes), ('report', 3, report.tick)):
         page_state.every(name, secs, fn)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
-    threading.Thread(target=release_idle, daemon=True).start()   # once the port is this portal's
+    threading.Thread(target=watch_idle, daemon=True).start()   # once the port is this portal's
     print('Agent portal on http://127.0.0.1:%d  (Ctrl+C stops it)' % args.port, flush=True)
     srv.serve_forever()
 
