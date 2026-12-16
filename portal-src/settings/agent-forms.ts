@@ -78,6 +78,18 @@ function choiceHtml(agent: AgentSettings, key: TextField, label: string, choices
     (help ? `<small>${help}</small>` : '') + '</label>';
 }
 
+/** The Model box: a drop-down when the agent's provider lists its models (the CLI's default, and an id saved before, kept as
+ *  choices), else a text box. */
+function modelHtml(agent: AgentSettings, preset: Preset | undefined, cli: boolean): string {
+  if (!preset?.models || agent.connect !== preset.connect) {
+    return fieldHtml(agent, 'api_model', 'Model id', cli ? "empty: the CLI's default" : 'exactly as the provider names it');
+  }
+  const now = agent.api_model ?? '';
+  const saved: [string, string][] = now && !preset.models.some(([id]) => id === now) ? [[now, now]] : [];
+  return choiceHtml(agent, 'api_model', 'Model', [['', "The CLI's default"], ...preset.models, ...saved],
+    "uses your plan's limits: Haiku uses the least");
+}
+
 /** Whether the agent's fleet runs, as a pill: running, stopped, or off. */
 function statePill(running: boolean, off: boolean): string {
   if (off) return '<span class="pill off">off</span>';
@@ -120,12 +132,15 @@ function claimerFields(agent: AgentSettings, cli: boolean): string {
   const rolling = agent.rolling === true;
   const overnightMuse = agent.overnight === true && agent.name === 'muse';
   return [
-    !cli && agent.adaptive === true ? '' : fieldHtml(agent, 'jobs', 'Functions at the same time',
-      keyCount > 1 ? `for each key: with your ${keyCount} keys, up to ${keyCount} times as many` : 'for each key',
+    !cli && agent.adaptive === true ? '' : fieldHtml(agent, 'jobs', 'Functions it works on at once',
+      cli ? 'each function gets its own separate session (one CLI run, no sub-agents). This many run at the same ' +
+          "time, each on a different function. All of them use your one plan's limits"
+        : keyCount > 1 ? `side by side, for each key: with your ${keyCount} keys, up to ${keyCount} times as many`
+        : 'side by side, for each key. More keys: more at once',
       'type="number" min="1" max="16"'),
     fieldHtml(agent, 'ramp', 'Ramp up on start, minutes',
-      'after a start or restart, functions at the same time rise evenly to the full number over this many minutes, ' +
-      `on every key alike${keyCount > 1 ? ` (your ${keyCount} keys each ramp their own share)` : ''}. Every function ` +
+      'after a start or restart, functions at the same time rise evenly to the full number over this many minutes' +
+      `${cli ? '' : ', on every key alike'}${keyCount > 1 ? ` (your ${keyCount} keys each ramp their own share)` : ''}. Every function ` +
       'recompiles and asks the provider at once after a restart: with many at the same time that burst alone runs ' +
       'into rate limits (429s). 0: all at once. Empty: 5', 'type="number" min="0" max="60"'),
     cli ? '' : switchHtml(agent, 'adaptive', 'As many as the provider keeps up with', agent.adaptive === true
@@ -239,7 +254,7 @@ function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView):
     fieldHtml(agent, 'name', 'Name', 'Lowercase. Names your claims, branches and PRs.'),
     `<label class="f"><span>How it connects</span><select data-k="connect">${connectChoices}</select></label>`,
     agent.connect === 'direct' ? fieldHtml(agent, 'base_url', 'API address', 'base URL, before /chat/completions') : '',
-    fieldHtml(agent, 'api_model', 'Model id', cli ? "empty: the CLI's default" : 'exactly as the provider names it'),
+    modelHtml(agent, preset, cli),
     '<label class="f"><span>Its job</span><select data-k="helps"><option value="">Claims functions of its own</option>' +
       `${helpsChoices}</select><small>${helpsNote}</small></label>`,
     agent.helps ? effort + helperFields(agent) : claimerFields(agent, cli),
