@@ -144,6 +144,13 @@ export interface WorkerRow {
   listings?: number | null;        // different listings shown to the model
   local?: number | null;           // compiler-barrier tries made without the model
   empty?: number;                  // empty replies
+  // Its batch's own facts (worker_view.batch_rows), and its result once it ends.
+  bytes?: number;
+  agent?: string;
+  worker?: string | null;
+  last?: number;                   // when its worker last logged
+  best?: [equal: number, total: number];
+  secs?: number | null;
 }
 
 /** How an agent's model answered over the last `span` seconds (worker_view.provider). */

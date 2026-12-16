@@ -29,6 +29,27 @@ const PHASES: Record<WorkerPhase, { label: string; style: string; meaning: strin
 let view: WorkersView | null = null;            // the last /api/workers answer
 const workerRows = new Map<string, WorkerRow>(); // rowId() -> that row's worker data
 
+/** A worker row's state as the batch cards and the Functions table name it. */
+const ROW_STATUS: Record<WorkerRow['state'], BatchRow['status']> = {
+  running: 'Active', queued: 'Queued', exact: 'Exact', missed: 'Miss',
+  stopped: 'Released', released: 'Released', error: 'Miss',
+};
+
+/**
+ * The fleet's current batch as batch rows, from the worker view: for a run outside Overnight mode, whose rows the
+ * Agents view (/api/agents) doesn't carry (billy 12-16: the page said "No batch" while a batch ran).
+ */
+export function workerBatchRows(): BatchRow[] {
+  const now = view?.now ?? Date.now() / 1000;
+  return (view?.rows ?? []).map(row => ({
+    batch: row.batch, addr: row.addr, size: row.bytes ?? 0, tier: 0, why: '', status: ROW_STATUS[row.state],
+    model: row.worker ?? row.agent ?? '', score: row.best ? row.best.join('/') : '', runs: row.compiles ?? 0,
+    turns: row.replies ?? 0,
+    seconds: row.secs ?? (row.start ? (row.state === 'running' ? now : row.last ?? now) - row.start : null),
+    pushed: false, pr: null, path: [], diff: [],
+  }));
+}
+
 /** A token count, short: 950, 12.3k, 4.5M, 1.20B. */
 function tokens(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';

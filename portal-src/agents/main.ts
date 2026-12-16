@@ -21,7 +21,7 @@ import { renderMatchedSoFar } from './matched-so-far.js';
 import { detailsOpen, renderDetails, setUpDetails } from './row-details.js';
 import { ago, OPEN_STATUSES, page, rowId } from './state.js';
 import { tickClocks } from './work-clock.js';
-import { pollWorkers } from './workers-now.js';
+import { pollWorkers, workerBatchRows } from './workers-now.js';
 
 const VIEW_POLL_MS = 3000;
 const HIDDEN_VIEW_POLL_MS = 14000;   // a hidden tab reads less often
@@ -55,7 +55,7 @@ function failureText(error: unknown): string {
 
 /** Sorts the view's rows for the table, and counts each row's replies and builds from every solver's attempts. */
 function prepareRows(view: AgentsView): BatchRow[] {
-  const rows = (view.rows ?? []).sort((a, b) =>
+  const rows = (view.rows?.length ? view.rows : workerBatchRows()).sort((a, b) =>
     STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || b.batch - a.batch);
   const rowsById = new Map(rows.map(row => [rowId(row), row]));
   const totals = new Map<BatchRow, { turns: number; runs: number }>();
