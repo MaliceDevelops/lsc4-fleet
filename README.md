@@ -22,6 +22,13 @@ something else.
   [Agents](http://127.0.0.1:8787/agents.html?demo) with sample data. Saved demo edits follow you between
   pages in the same tab. **Reset demo** restores the sample fleet.
 - Misses are released with the `gave up:` line JOIN.md asks for.
+- **Claims don't stay behind when you stop.** After 48 hours with no work on an agent's claims (no claim, row, commit,
+  push, PR or release; an open but idle app doesn't count), its unfinished rows are released the next time you open the
+  app, with or without **Start fleet**, also for an agent you have since disabled or removed. Matches and rows in a PR
+  stay (a disabled or removed agent's matches that have no PR wait until it runs again). If GitHub can't be reached,
+  those rows stay claimed and nothing runs on them until the release gets through. `nextbatch.py` doesn't hand a
+  released row back to you. The log says which rows went: `state/fleet-<agent>.log`, or `state/idle.log` for agents
+  that weren't running.
 - A page on your PC shows each agent, a timeline of every batch, and your PRs.
 
 It works with:

@@ -19,6 +19,8 @@ CHECKED, CHECK_LOCK, RUST_CLONE_LOCK = {}, threading.Lock(), threading.Lock()   
 CPP_CLONE = None   # the C++ clone this fleet works in: --wt, else config.CPP_CLONE (main sets it)
 ACTIVITY = {}   # agent -> [what the fleet is doing for it, since]; the portal shows it on the agent's cards
 STREAK = collections.Counter()   # key -> model calls that failed in a row
+ACTIVE = {}   # agent -> when it last worked on a claim (touch); idle_release gives back claims left too long
+IDLE = {}   # agent -> when its claims were found left too long; while here, no worker starts on them
 MAX_PRS = int(SETTINGS['max_prs'])   # open C++ PRs one person may have (JOIN.md), counting every fleet's and your own; one draft doesn't count
 
 
@@ -42,6 +44,14 @@ def doing(ag, text):
         ACTIVITY.pop(ag.name, None)
     with LOCK:
         save()
+
+
+def touch(ag):
+    """Agent ag just did work on its claims. Saved at most once a minute from here: rows end by the hundred."""
+    with LOCK:
+        last, ACTIVE[ag.name] = ACTIVE.get(ag.name, 0), time.time()
+        if STATE_FILE and not 0 <= ACTIVE[ag.name] - last < 60:
+            save()
 
 
 def git(*a, **k):
@@ -153,7 +163,8 @@ def flock(name, stale):
 def save():
     # one string, then one write: json.dump to a file encodes in Python, 1 s a save on a 55 MB state (0.33 s this way),
     # all under LOCK, so a batch's last 180 rows took 8 min to finish and the Agents page's heartbeat stalled
-    text = json.dumps(dict({a.name: a.batches for a in AGENTS}, _checked=CHECKED, _activity=ACTIVITY), indent=1)
+    text = json.dumps(dict({a.name: a.batches for a in AGENTS},
+                           _checked=CHECKED, _activity=ACTIVITY, _active=ACTIVE, _idle=IDLE), indent=1)
     with open(STATE_FILE + '.tmp', 'w', encoding='utf-8') as f:
         f.write(text)
     for _ in range(50):

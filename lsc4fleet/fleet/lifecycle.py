@@ -88,18 +88,33 @@ def ag_note(name):
     return ag if ag and common.ACTIVITY.get(ag.name, [''])[0].startswith(name + ' on :') else None
 
 
-def running(name=None):
-    """PIDs of fleet.py runs, of one fleet when name is given (the venv launcher and its python both count)."""
+def running(name=None, strict=False):
+    """PIDs of fleet.py runs, of one fleet when name is given (the venv launcher and its python both count).
+    strict: raise when the processes can't be listed, rather than find none."""
+    def listed(cmd, **k):
+        r = subprocess.run(cmd, capture_output=True, text=True, **k)
+        if strict and r.returncode:
+            raise RuntimeError('could not list the running processes')
+        return r.stdout.splitlines()
+
     if os.name != 'nt':   # macOS/Linux: ps, from the system's own folder
-        ps = subprocess.run(['/bin/ps', '-axww', '-o', 'pid=,command='], capture_output=True, text=True).stdout.splitlines()
+        ps = listed(['/bin/ps', '-axww', '-o', 'pid=,command='])
         out = [l.strip() for l in ps if '%s/fleet.py' % config.HERE in l and re.search(r'--fleet\b', l)]
         return [int(l.split()[0]) for l in out if l and int(l.split()[0]) != os.getpid()
                 and (not name or re.search(r'--fleet\s+"?%s=' % re.escape(name), l))]
-    out = subprocess.run([pinning.exe('powershell'), '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+    out = listed([pinning.exe('powershell'), '-NoProfile', '-Command',
+                  "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
                           "? { $_.CommandLine -like '*%s/fleet.py*' -and $_.CommandLine -match '--fleet' } | "
                           "ForEach-Object { '' + $_.ProcessId + ' ' + $_.CommandLine }" % config.HERE.replace("'", "''")],
-                         capture_output=True, text=True, creationflags=config.NOWIN, env=pinning.ps_env()).stdout.splitlines()
+                 creationflags=config.NOWIN, env=pinning.ps_env())
     return [int(l.split()[0]) for l in out if l.strip() and (not name or re.search(r'--fleet\s+"?%s=' % name, l))]
+
+
+def release_idle(retry=False):
+    """Opening the app gives back claims left 48 hours (batches/idle_release.py), in a process of its own: it writes the
+    fleets' state files."""
+    return launch([common.PY, '-I', config.HERE + '/fleet.py', '--release-idle', *(['retry'] if retry else [])],
+                  config.HERE, common.STATE_DIR + '/idle.log')
 
 
 def up():
@@ -118,6 +133,7 @@ def up():
         else:
             print('starting the %s fleet: pid %d; log state/fleet-%s.log' % (
                 name, launch([common.PY, '-I', config.HERE + '/fleet.py', *args], config.HERE, '%s/fleet-%s.log' % (common.STATE_DIR, name)), name))
+    release_idle()   # for agents with no fleet: a portal already up doesn't look again
     print('each starts its proxies that are down within 30 s (the first also the portal); python -I fleet.py --status to look')
 
 
@@ -187,7 +203,7 @@ def show_links(url, t, s):
 
 def portal(open_page=False):
     url = 'http://127.0.0.1:%d' % PORTAL[1]
-    if port_up(PORTAL[1]):
+    if already := port_up(PORTAL[1]):
         print('portal already up on ' + url)
     else:
         print('portal started (pid %d) on %s' % (start_portal(), url))
@@ -201,6 +217,8 @@ def portal(open_page=False):
         sys.exit("port %d on this PC doesn't answer as this app's own settings page: another program (maybe another account's) "
                  "has it, or the page didn't start (state/portal.log). Nothing was opened. Stop that program, or set another "
                  "portal_port in settings.json, then run start.cmd again." % PORTAL[1])
+    if already:   # opened again: a portal that is starting does this itself
+        release_idle()
     if open_page:   # the links, in the window start.cmd leaves open: never a browser opened by itself
         return show_links(url, config.portal_token(PORTAL[1]), config.load())
 
