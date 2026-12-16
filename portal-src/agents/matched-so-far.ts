@@ -1,6 +1,6 @@
 // The "Matched so far" card: your matches on C++ main, the whole project's matched functions and code, and every
 // function size as a bar of who holds what (matched, yours, open to you, held by others, not available), with
-// Muse's record at that size. The portal rereads these every 5 minutes (standing.py, holders.py).
+// Muse's record at that size, then every size together (all the functions left). The portal rereads these every 5 minutes (standing.py, holders.py).
 
 import type { HolderKind, PortalState, SizeRow } from '../shared/api-types.js';
 import { byId } from '../shared/dom.js';
@@ -56,8 +56,23 @@ function partsOf(size: SizeRow): Partial<Record<Part, number>> {
   };
 }
 
-/** One size's row: its bar, its share matched, what is left, and Muse's record there. */
-function sizeRowHtml(size: SizeRow): string {
+/** Every size together, for the chart's last row: the counts added up. Who holds them only once every size knows. */
+function allSizes(sizes: SizeRow[]): SizeRow {
+  const sum = (part: (size: SizeRow) => number) => sizes.reduce((n, size) => n + part(size), 0);
+  const kinds = [...new Set(sizes.flatMap(size => Object.keys(size.held ?? {})))] as HolderKind[];
+  const tried = sum(size => size.muse?.tried ?? 0);
+  return {
+    label: 'All sizes', hi: null, total: sum(size => size.total), bytes: sum(size => size.bytes),
+    matched: sum(size => size.matched), matched_bytes: sum(size => size.matched_bytes),
+    held: sizes.every(size => size.held)
+      ? Object.fromEntries(kinds.map(kind => [kind, sum(size => size.held?.[kind] ?? 0)])) : null,
+    muse: tried ? { tried, exact: sum(size => size.muse?.exact ?? 0), compiles: 0, minutes: null } : null,
+  };
+}
+
+/** One size's row: its bar, its share matched, what is left, and Muse's record there. `all`: the every-size row,
+ *  set apart, whose Muse figure has no typical compiles or minutes (they don't add up across sizes). */
+function sizeRowHtml(size: SizeRow, all = false): string {
   const parts = partsOf(size);
   const sorted = Object.values(parts).reduce((n, v) => n + v, 0);
   const rest = Math.max(0, size.total - sorted);
@@ -70,12 +85,12 @@ function sizeRowHtml(size: SizeRow): string {
     `title="${escapeHtml(`${name}: ${formatCount(count)} of ${formatCount(size.total)} (${percentOf(count, size.total)})`)}"></i>`)
     .join('');
   const muse = size.muse;
-  const museTitle = muse
+  const museTitle = muse && !all
     ? `Latest try per row: ${formatCount(muse.exact)} exact of ${formatCount(muse.tried)} tried; typical ` +
       `${muse.compiles} compiles` + (muse.minutes === null ? '' : `, ${muse.minutes} min`)
     : '';
   const label = `${size.label}: ` + segments.map(([, name, count]) => `${name} ${formatCount(count)}`).join(', ');
-  return `<div class="sizeRow"><b>${escapeHtml(size.label)}</b>` +
+  return `<div class="sizeRow${all ? ' all' : ''}"><b>${escapeHtml(size.label)}</b>` +
     `<div class="segbar" role="img" aria-label="${escapeHtml(label)}">${bar}</div>` +
     `<span class="pctv">${percentOf(size.matched, size.total)}</span>` +
     `<span class="sub">${formatCount(size.total - size.matched)} left` +
@@ -96,11 +111,8 @@ export function renderMatchedSoFar(state: PortalState): void {
     return;
   }
 
-  const total = (part: (size: SizeRow) => number) => (sizes ?? []).reduce((n, size) => n + part(size), 0);
-  const functions = total(size => size.total);
-  const matched = total(size => size.matched);
-  const code = total(size => size.bytes);
-  const matchedCode = total(size => size.matched_bytes);
+  const all = allSizes(sizes ?? []);
+  const { total: functions, matched, bytes: code, matched_bytes: matchedCode } = all;
   const holdersError = state.err['holders'];
   byId('standingAge', HTMLElement).textContent = `Sizes ${readAge(state, 'sizes')} · yours ${readAge(state, 'mycpp')}` +
     (holdersError ? ' · who holds rows could not be read: ' + holdersError.slice(0, 90) : '');
@@ -119,6 +131,7 @@ export function renderMatchedSoFar(state: PortalState): void {
 
   byId('sizeLegend', HTMLElement).innerHTML = PARTS.map(([part, name, meaning]) =>
     `<span title="${escapeHtml(meaning)}"><i class="sw s-${part}"></i>${name}</span>`).join('');
-  byId('sizeRows', HTMLElement).innerHTML = (sizes ?? []).map(sizeRowHtml).join('');
+  byId('sizeRows', HTMLElement).innerHTML = (sizes ?? []).map(size => sizeRowHtml(size)).join('') +
+    (sizes?.length ? sizeRowHtml(all, true) : '');
   showCard(card);
 }

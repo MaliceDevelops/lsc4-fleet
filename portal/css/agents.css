@@ -193,6 +193,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 #sizeRows{padding:0 20px 4px}
 .sizeRow{display:grid;grid-template-columns:88px minmax(140px,1fr) 50px 190px 160px;align-items:center;gap:12px;padding:3px 0;font-size:13px}
 .sizeRow>b{font-weight:550;white-space:nowrap}
+.sizeRow.all{border-top:1px solid var(--line);margin-top:6px;padding-top:9px}   /* every size together */
+.sizeRow.all>b,.sizeRow.all .pctv{font-weight:700}
 .segbar{display:flex;gap:2px;height:20px}
 .seg{position:relative;flex-basis:0;min-width:2px}
 .seg::before{content:'';position:absolute;inset:6px 0;background:var(--c)}
