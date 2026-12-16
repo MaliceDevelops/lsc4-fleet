@@ -1,12 +1,55 @@
 # The search loop
 
 `harness.py` has two ways to work on a row. Its own loop asks for one file per reply. `search.py` gets several compiles
-out of each reply. Switch an agent to it under **More options → Search loop** on the settings page, or with
+out of each reply. Select **Run settings → Search mode → Multiple variants per reply** in Settings, or set
 `"loop": "search"` in its `settings.json` entry, then restart the fleet. Rows already running start again from their best
 saved source.
 
 Use it when the model's replies take much longer than a compile does: a slow or reasoning model, with
 [the Docker sandbox's open containers](DOCKER.md).
+
+## Harness profiles
+
+**Settings → Agents → Harness profile** controls the information sent to a model in either loop. Save and restart the fleet
+to apply a change. Each agent and helper can have its own profile. The profile leaves the compile budget and EXACT
+check unchanged. Frontier uses more input tokens, especially when a CLI receives the conversation again on every turn.
+
+- **Auto by model** is the default. It picks Frontier when the model ID contains Astra or Fable as a separate word,
+  ignoring case. With LiteLLM it checks the upstream model. For other IDs, aliases and blank CLI defaults it picks
+  Standard. Select a profile explicitly if a provider hides the model behind an alias.
+- **Standard** includes up to two matched examples and up to 40 aligned differences.
+- **Frontier** includes up to six matched examples within 20,000 characters. It prioritizes direct callees and
+  functions that share calls or instruction sequences. It shows up to 96 aligned differences, including the tail of
+  long listings, and up to six windows of instructions around mismatches.
+- **Standard (rust retrieval)** and **Frontier (rust retrieval)** each add one Rust function as a guide to behavior.
+  Both preserve the example and feedback limits of the selected base profile. Select either explicitly.
+  The model still uses the game listing to determine C++ types, layout and calling conventions. The harness reads
+  the index, exclusions and cited source at the same locally fetched Rust `origin/main` commit. It accepts functions
+  marked `checked` or `ported` whose documentation identifies this address, skipping known stand-ins and wrong ports.
+  The excerpt is limited to 6,000 characters and 200 lines. Git may download missing files on first use. If no
+  eligible body is found or retrieval takes longer than five seconds, the row continues with its base profile.
+
+All profiles check prior agents' results, saved local sources and the team's `near-misses/<ADDRESS>.cpp` on the
+locally fetched `origin/main`. They recompile candidates with the normal source and compiler checks. A verified EXACT
+can finish the row before a model request. Otherwise the first prompt includes the best usable source, its symbol,
+flags and comparison plus up to 20 distinct prior observations when available. A worker's `.cpp.json` stores its
+symbol, flags and recent experiments alongside the saved source. A changed file invalidates that metadata.
+**Share near misses** is on by default for every model. The agent includes qualifying misses in its pull request
+at an 80% match threshold. You can change the threshold or turn sharing off under **Run settings**. Agents can
+still read shared misses when sharing is off.
+
+On a close seed or after two replies without improvement, Frontier can add up to 16 related changes from the C++ team's
+issue #428, within about 4,000 characters. The current source must match at least 80% by position or alignment.
+Treat those reports as suggestions. The fleet uses the installed GitHub CLI to refresh a shared six-hour cache in the
+background for the default C++ repository. A cold cache or an unavailable issue can leave the current request without
+these examples. The work continues.
+
+In settings JSON, set `harness_profile` to `standard`, `standard-rust`, `frontier`, `frontier-rust` or `auto`.
+For one script run, use `--harness-profile standard-rust` or `--harness-profile frontier-rust` to try retrieval.
+Seeding defaults on and `--no-seed` disables it for that run.
+The completion event records `harness_profile`, `related_fixes` and compile counts alongside the verdict.
+`rust_chars` counts the entire Rust prompt section, including its heading. Zero means no Rust was included.
+Compare exact rates and token use on similar-sized functions with the same starting scores and compile budgets.
 
 ## What it does differently
 

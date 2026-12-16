@@ -1,11 +1,10 @@
 """What every part of the fleet shares: its settings and folders, the agents and their batches, the lock that
 guards them, the log, the state file, and running git and gh. It imports no other part of the fleet, so any part may
 import it."""
-import collections, contextlib, hashlib, json, os, subprocess, tempfile, threading, time
+import collections, contextlib, json, os, subprocess, tempfile, threading, time
 from lsc4fleet.core import config
 from lsc4fleet.matching import harness, provider
 from lsc4fleet.core import pinning
-from lsc4fleet.fleet import overnight
 
 
 STATE_DIR, PY = harness.STATE_DIR, harness.PY
@@ -168,32 +167,16 @@ def save():
 HARNESS = '?'   # fleet_version() once the fleet starts (main); each row's result names it, and the guide it read, for state/muse-stats.py
 
 
-def routed(ag):
-    return getattr(ag, 'overnight', False) and ag.name == 'muse'
+def regular_paused():
+    # Finishing takes priority so a paused queue can drain.
+    return os.path.exists(STATE_DIR + '/regular.pause') and not os.path.exists(STOP)
 
 
 def gh_body(args, text):
-    marker = None
-    if args[:2]==['issue','comment'] and any(routed(ag) for ag in AGENTS):
-        marker=hashlib.sha256((str(args)+text).encode()).hexdigest()
-        prior=overnight.read('post:'+marker)
-        if prior:
-            if prior!='pending':
-                return prior
-            hits=sh(['gh','api','--paginate',f'repos/{CPP}/issues/{args[2]}/comments?per_page=100',
-                     '--jq',f'.[]|select(.user.login=="{config.me()}" and (.body|contains("{marker}")))|.html_url'])
-            if hits.strip():
-                overnight.setval('post:'+marker,hits.strip().splitlines()[0])
-                return hits.strip().splitlines()[0]
-        overnight.setval('post:'+marker,'pending')
-        # Lowercase separators prevent the claim parser reading addresses in the marker.
-        text=text.replace('\nAgent: ',f'\n<!-- fleet-{marker} -->\nAgent: ')
     f = tempfile.NamedTemporaryFile('w', suffix='.md', delete=False, encoding='utf-8')
     f.write(config.scrub(config.paths(text))); f.close()   # nothing that looks like a key, nor a path on this PC, reaches GitHub
     try:
         url=sh(['gh', *map(config.scrub, args), '--body-file', f.name]).strip()
-        if marker:
-            overnight.setval('post:'+marker,url)
         return url
     finally:
         os.remove(f.name)

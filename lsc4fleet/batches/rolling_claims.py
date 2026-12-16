@@ -1,8 +1,8 @@
 """Rolling claims (the agent's "rolling" setting, off by default): a batch's PR opens with the rows done
 so far and the rest go on in the next one, so a claim never waits on its slowest rows."""
 import os, time
-from lsc4fleet.matching import harness
-from lsc4fleet.core import common
+from lsc4fleet.matching import cli_limits, harness
+from lsc4fleet.core import common, function_sizes
 from lsc4fleet.batches import claiming, pull_requests, releases
 
 
@@ -12,9 +12,8 @@ SWEEP_SECS = 900   # but none waits longer than this
 
 
 def rolling(ag):
-    """The agent's `rolling` setting: one batch that takes new rows as slots free up (advance), not a claim at a time.
-    Never for an overnight agent: refill_capacity claims for it."""
-    return not common.routed(ag) and bool(harness.BACKENDS.get(ag.keys[0], {}).get('rolling'))
+    """The agent's `rolling` setting: one batch that takes new rows as slots free up (advance)."""
+    return bool(harness.BACKENDS.get(ag.keys[0], {}).get('rolling'))
 
 
 def pr_rows(ag):
@@ -25,7 +24,7 @@ def one_batch(ag):
     """Whether advance runs the agent's batch: `rolling`, or `pr_rows` alone. That one claims as a plain batch does (`batch`
     rows, with the queue empty and half the slots free), but its matches go for review pr_rows at a time and one draft
     names all its slow rows: a draft per batch held finished matches back and filled the open-PR limit."""
-    return not common.routed(ag) and (rolling(ag) or bool(harness.BACKENDS.get(ag.keys[0], {}).get('pr_rows')))
+    return rolling(ag) or bool(harness.BACKENDS.get(ag.keys[0], {}).get('pr_rows'))
 
 
 def free_slots(ag):
@@ -42,7 +41,13 @@ def refill(ag):
 
 
 def may_claim(ag):
-    return not os.path.exists(common.STOP) and time.time() >= ag.wait_until and not claiming.past_stop(ag)
+    agent = function_sizes.for_agent(ag.name)
+    sizes = function_sizes.ranges(agent) if agent.get('enabled', True) and not agent.get('helps') else ()
+    if getattr(ag, 'last_sizes', sizes) != sizes:
+        ag.wait_until = 0
+    ag.last_sizes = sizes
+    return (bool(sizes) and not os.path.exists(common.STOP) and time.time() >= ag.wait_until and not claiming.past_stop(ag)
+            and not common.regular_paused() and not cli_limits.paused(agent))
 
 
 def split(ag, b, new=()):
@@ -64,6 +69,10 @@ def split(ag, b, new=()):
                                       'draft', 'fork') if k in nxt},
                  check=nxt.get('check'), rows=[r for r in b['rows'] if r[1] not in gone],
                  results={a: r for a, r in b['results'].items() if a not in gone})
+        for field in ('routes', 'visits', 'route_results'):
+            if field in b:
+                done[field] = {k: v for k, v in b[field].items() if k in gone}
+                b[field] = {k: v for k, v in b[field].items() if k not in gone}
         ag.batches.insert(next(i for i, x in enumerate(ag.batches) if x is b), done)
         common.save()
     common.log('%s batch %d: %d rows still running go on as batch %d%s' % (
@@ -110,7 +119,7 @@ def advance(ag, b):
         releases.release(ag, b, [r for r in new if r['addr'] not in b['pushed'] and r['addr'] in b['results']])   # left out of the PR (build says why)
     if b['pr']:
         pull_requests.tell(ag, b)
-        if room:
+        if room and may_claim(ag):
             with common.LOCK:   # misses that ended while this ran (a push takes a minute or two): nextbatch refuses a claim over one
                 since = [r for r in b['results'].values() if not r['exact'] and r['addr'] not in b['released']]
             releases.release(ag, b, since)

@@ -537,9 +537,14 @@ def selftest_lockdown():
         if '-o' in cmd:   # codex: writes its reply, and renews its sign-in by replacing the file
             open(cmd[cmd.index('-o') + 1], 'w').write('reply')
             h = k['env']['CODEX_HOME']
-            cfg.append(open(h + '/config.toml', encoding='utf-8').read())
+            cfg.append([cmd[i+1] for i, flag in enumerate(cmd) if flag == '-c'])
             open(h + '/new', 'wb').write(b'new sign-in'); os.replace(h + '/new', h + '/auth.json')
         return types.SimpleNamespace(stdout='{"type":"text","part":{"text":"reply"},"result":"reply","status":"SUCCESS","response":"reply"}', stderr='', returncode=0)
+    session_file = cli_agents.agy_session_file
+    cli_agents.agy_session_file = lambda: cli_agents.Path(cx_real, 'no-session')
+    run, probe = cli_agents.cli_process.run, cli_agents.cli_capabilities.probe
+    cli_agents.cli_process.run = fake
+    cli_agents.cli_capabilities.probe = lambda *a: ('1.0.0', set())
     subprocess.run, os.environ['CODEX_HOME'], ke = fake, cx_real, pinning.exe
     pinning.exe = lambda n: 'C:/run/%s-1/%s.exe' % (n, n)   # each from its checked copy (pinning.exe; its own test is config's)
     try:
@@ -553,6 +558,8 @@ def selftest_lockdown():
         except RuntimeError as e:
             assert 'code-mode host' in str(e) and len(got) == n + 1   # the features list ran, codex itself never did
     finally:
+        cli_agents.agy_session_file = session_file
+        cli_agents.cli_process.run, cli_agents.cli_capabilities.probe = run, probe
         subprocess.run, pinning.exe = keep, ke; del os.environ['CODEX_HOME']; cli_agents.CODEX_FEATURES.clear()
     (oc, oc_env), (cl, cl_env), (ft, ft_env), (cx, cx_env) = got[:4]
     assert [c[0] for c in (oc, cl, ft, cx)] == ['C:/run/%s-1/%s.exe' % (n, n) for n in ('opencode', 'claude', 'codex', 'codex')]
@@ -582,8 +589,10 @@ def selftest_lockdown():
     assert cli_agents.codex_windows({'primary': {'usedPercent': 87, 'windowDurationMins': 300, 'resetsAt': 9}, 'secondary': None}) == dict(five=13, week=100, resets=9, week_resets=0)
     for mins, want in ((43200, (100, 5)), (None, (5, 5)), (60, (5, 100))):
         assert tuple(cli_agents.codex_windows({'primary': {'usedPercent': 95, 'windowDurationMins': mins}})[k] for k in ('five', 'week')) == want, mins
-    assert 'model_reasoning_effort="xhigh"' in cli_agents.cli_cmd({'connect': 'codex-cli', 'api_model': '', 'effort': 'max'}, 'W', 'H')[0] and not any(
-        'effort' in x for x in cli_agents.cli_cmd({'connect': 'codex-cli', 'api_model': ''}, 'W', 'H')[0])
+    with tempfile.TemporaryDirectory() as home:
+        argv = cli_agents.cli_cmd({'connect': 'codex-cli', 'api_model': '', 'effort': 'max'}, 'W', home)[0]
+        assert 'model_reasoning_effort="xhigh"' in argv
+        assert not any('effort' in x for x in cli_agents.cli_cmd({'connect': 'codex-cli', 'api_model': ''}, 'W', home)[0])
     assert cli_agents.cli_cmd({'connect': 'claude-cli', 'api_model': '', 'effort': 'xhigh'}, 'W', 'H')[0][-2:] == ['--effort', 'xhigh'] and \
         '--effort' not in cli_agents.cli_cmd({'connect': 'claude-cli', 'api_model': ''}, 'W', 'H')[0]
     for c in ('opencode-cli', 'claude-cli', 'codex-cli', 'agy-cli'):   # the review's case: a model that starts with '-' stays a value
@@ -601,10 +610,11 @@ def selftest_lockdown():
     assert '--pure' in oc and all(os.path.normcase(os.path.abspath(oc_env[k])).startswith(hn + os.sep) for k in (
         'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'TMP', 'TEMP')), oc_env
     assert '--safe-mode' in cl and cl[cl.index('--setting-sources') + 1] == '' and cl[cl.index('--tools') + 1] == ''
-    assert cfg[0] == cli_agents.CODEX_CFG == ('project_root_markers = []\nproject_doc_max_bytes = 0\n[skills]\ninclude_instructions = false\n'
-                                   '[skills.bundled]\nenabled = false\n') and '--strict-config' in cx and '--ignore-user-config' not in cx   # its config: ours only
+    assert cfg[0] == list(cli_agents.CODEX_CFG) and '--strict-config' in cx and '--ignore-user-config' in cx
+    assert 'project_doc_max_bytes=0' in cfg[0] and 'skills.include_instructions=false' in cfg[0]
     assert 'features' in ft and all(cx[cx.index(f) - 1] == '--disable' for f in ('shell_tool', 'code_mode_host', 'apps', 'plugins'))
-    assert ft_env['CODEX_HOME'] == cx_env['CODEX_HOME'] != cx_real and not os.path.exists(cx_env['CODEX_HOME'])
+    assert ft_env['CODEX_HOME'] != cx_real and not os.path.exists(ft_env['CODEX_HOME'])
+    assert cx_env['CODEX_HOME'] == cx_real and not os.path.exists(cx_env['HOME'])
     assert open(cx_real + '/auth.json', 'rb').read() == b'new sign-in' and '--dangerously-bypass-approvals-and-sandbox' not in cx
     shutil.rmtree(cx_real)
     assert row_commit.strip_comments('// 0x82000000: adds\n/* AGENTS.md says */int f() { return 1; } // sk\nconst char *s = "a//b", c = \'/\';\n') == \

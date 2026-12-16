@@ -3,34 +3,15 @@ filters for this fleet), and the batch a claim becomes."""
 import csv, glob, json, os, re, subprocess, time
 from lsc4fleet.core import config
 from lsc4fleet.matching import harness
-from lsc4fleet.core import runner
+from lsc4fleet.core import function_sizes
 from lsc4fleet.batches import tools_hold
-from lsc4fleet.fleet import overnight
 from lsc4fleet.core import common
 from lsc4fleet.batches import holds, rolling_claims
-from lsc4fleet.fleet import night_routes
-
-
-def refill_capacity(ag):
-    """Admit one new claim alongside a published batch. nextbatch checks live PR coverage."""
-    with common.LOCK:
-        pending=[b for b in ag.batches if not b['settled']]
-        if not pending:
-            return ag.count
-        for b in pending:   # each published, its PR naming its last rows, and none running: one batch at a time left 400
-                            # slots idle behind 13 rows, and a claim made after settle waits on its near-miss push, up to 10 min
-            if not b['final'] or not b.get('pr') or b['queue'] or common.late(b):
-                return 0
-            if any(not r['exact'] and a not in b['released'] for a,r in b['results'].items()):
-                return 0
-        capacity=sum(common.slots(ag,k) for k in ag.keys)
-        free=sum(max(0,common.slots(ag,k)-ag.busy[k]) for k in ag.keys)
-        return min(free,ag.count) if 2*free>=capacity else 0
 
 
 def claim(ag):
-    count = refill_capacity(ag) if common.routed(ag) else claim_size(ag)
-    if not count:
+    count = claim_size(ag)
+    if not count or not function_sizes.ranges(function_sizes.for_agent(ag.name)):
         return
     common.doing(ag, 'claiming %d rows: nextbatch reads every open C++ issue (about a minute)' % count)
     try:
@@ -63,7 +44,7 @@ SKIP_SYSTEMS = ('network', 'kernel imports')   # never claimed: network by JOIN.
 HANDOUT_BYTES = 64   # PVCPC's OK: rows up to 64 B in other managers' hand-outs are ours to take; PVCPC wants them all matched
 
 
-MAX_BYTES = 256   # Muse matches 2 of 3 rows up to here and far fewer above; hand-out #5180 says the same cut. An agent's `max_bytes` replaces it
+MAX_BYTES = function_sizes.DEFAULT_MAX
 
 
 def max_bytes(ag):
@@ -92,16 +73,15 @@ def retry_rank(paths, full=10 ** 9):
     return rank
 
 
-def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYTES, strict=False):
+def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYTES, strict=False, ranges=None):
     """The fleet's copy of nextbatch.py: (source, whether the small-first patch applied). Its last check reads every
     open issue once instead of once per picked row (7 s each, 23 min for 200 rows). It hands out the smallest rows
-    first across your systems and systems no hand-out names (other people's after them), none over `biggest` bytes;
-    rows functions.csv doesn't list are kept. Rows you gave up on come back last, after every row never tried (JOIN.md:
+    first across your systems and systems no hand-out names (other people's after them), only within the requested size ranges.
+    Without explicit ranges the legacy byte cap also keeps unlisted rows. Rows you gave up on come back last, after every row never tried (JOIN.md:
     the tool won't hand them back unless you claim them by hand): ones that used up their tries last, else fewest tries,
     then closest (`rank`, retry_rank's), then smallest; ones functions.csv doesn't list after all of those (mostly other
     agents' cause-not-found rows). `first` (rows the user wants done now) go before every row past the table, tried or
-    not. `strict` (an overnight agent's
-    claim: its router turns the rest away): only rows the index gives a system (not SKIP_SYSTEMS) that are code and a
+    not. `strict` also limits picks to rows the index gives a system (not SKIP_SYSTEMS) that are code and a
     multiple of 4 bytes, unlisted ones never; and after `first`, rows up to HANDOUT_BYTES in other managers' hand-outs. A claim stops
     at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
     slow = '    if clash := [x for x in got if x in everyone(listing())]:'
@@ -143,8 +123,12 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
             'def small_handouts(rows):   # lsc4-fleet: those rows, smallest first\n'
             '    return sorted((a for a in rows if small(a) and size(a) <= HANDOUT_BYTES), key=lambda a: (size(a), a))\n\n' % HANDOUT_BYTES
             if strict else ''))
+    if ranges is not None:
+        # Apply the same test to hand-outs, retries, requested addresses and the index scan, before count and budget.
+        size = ('\n_RANGES = %r\n\ndef allowed(n):\n    return any(lo <= n and (hi is None or n <= hi) for lo, hi in _RANGES)\n'
+                % (ranges,) + size.replace('0 < size(a) <= MAX_BYTES', 'allowed(size(a))').replace('size(a) <= MAX_BYTES', 'allowed(size(a))'))
     src = src.replace(index.group(0), index.group(0) + size, 1)
-    src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if int(f['size'] or 0) <= MAX_BYTES else None")
+    src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if small(a) else None")
     src = src.replace(later, later.replace('skip)', 'skip) + again(%s)' % back)
                       .replace('todo + ', 'todo + _FIRST + ' + 'small_handouts(others - nothing - gone) + ' * strict))
     return src.replace(pick, '    return fit([a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text '
@@ -174,29 +158,22 @@ def claim_rows(ag):
             row_pin = tools_hold.pin_rows(revs)
             wish = common.STATE_DIR + '/%s-first.txt' % ag.name   # rows the user wants in the next claim, first; one claim, then it is removed
             first = open(wish, encoding='utf-8').read().split() if os.path.exists(wish) else []
+            stamp = settings_stamp()
+            agent = function_sizes.for_agent(ag.name)
+            ranges = function_sizes.ranges(agent)
+            if not ranges or not rolling_claims.may_claim(ag):
+                return
             src, capped = picker_source(open(root + '/tools/nextbatch.py', encoding='utf-8').read(),
                                         retry_rank(glob.glob(common.STATE_DIR + '/fleet-state-*.json'), full_tries(ag)),
-                                        claim_budget(ag), first, max_bytes(ag), strict=common.routed(ag))
-            if common.routed(ag) and capped:
-                with common.LOCK:   # rows missed under the current guide are retried too (no skip), fewest tries first
-                    held_here={r[1] for b in ag.batches if not b['settled'] for r in b['rows']}
-                policy=overnight.policy()
-                if not policy['tiers'] or policy['mode']!='run' or not policy['muse']:
-                    return
-                src=guard_picker(src,held_here)
-                src=tier_picker(src, policy, runner.image(), overnight.database(), common.STOP)
+                                        claim_budget(ag), first, ranges=ranges)
+            src = guard_claim(src, stamp) if capped else None
+            if not src:
+                ag.wait_until = time.time() + 600
+                return common.doing(ag, "Claim paused: upstream picker changed. Review the size filters.")
             tool = 'tools/.nextbatch-fleet.py'
-            open(root + '/' + tool, 'x', encoding='utf-8', newline='\n').write(src)
-            if not capped:
-                if common.routed(ag):   # an overnight claim never runs without its size and system filters
-                    ag.wait_until = time.time() + 600
-                    return common.doing(ag, "Claim paused: upstream picker changed. Review the size and system filters.")
-                common.log('%s claim error: the picker source changed, so this claim uses the repo order with no %d-byte cap' % (ag.name, max_bytes(ag)))
-            count = min(refill_capacity(ag), 2*claim_budget(ag)[1]+1) if common.routed(ag) else claim_size(ag)
-            if count<=0:
-                return
-            if common.routed(ag) and (overnight.policy()!=policy or os.path.exists(common.STOP)):
-                return
+            with open(root + '/' + tool, 'x', encoding='utf-8', newline='\n') as f:
+                f.write(src)
+            count = claim_size(ag)
             p = subprocess.run([common.PY, '-I', root + '/' + tool, '--cpp', '--count', str(count), '--agent', ag.name,   # (from this app's folder)
                                 '--model=' + ag.model], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS,
                                env=env)   # (it runs gh and git by name: PATH holds only theirs and Windows' folders)
@@ -204,34 +181,21 @@ def claim_rows(ag):
     m, iss = re.search(r'^claim: \S+ \(\S+\) (.+)$', out, re.M), re.search(r'from #(\d+)', out)
     held = re.search(r'still holds \d+ claimed row\(s\) on C\+\+ #(\d+) .*?\(([0-9A-F]{8})', out)
     stuck = re.search(r'in no open pull request of yours \(([0-9A-F ]+)', out)
-    if stuck and not common.routed(ag) and rolling_claims.drop_tail(ag, stuck.group(1).split()):
+    if stuck and rolling_claims.drop_tail(ag, stuck.group(1).split()):
         return claim_rows(ag)   # handed back: claim again now (drop_tail is False the second time, so this runs once)
     if held and adopt(ag, held.group(1), held.group(2),row_pin):
         return
     # Use only the survivors of nextbatch's post-claim conflict check.
     accepted=re.search(r'^CLAIMED (\d+) rows on C\+\+ #(\d+): ([0-9A-F ]+)$',out,re.M)
-    if 'CLAIMED' not in out or not m or (common.routed(ag) and not accepted):
-        if common.routed(ag) and (overnight.policy()!=policy or 'Fleet controls changed' in out):
-            ag.empty_scans=0
+    if 'CLAIMED' not in out or not m:
+        if 'Fleet controls changed' in out:
             return
-        if common.routed(ag) and 'nothing free for ' in out and 'in C++ right now' in out and all(b['settled'] for b in ag.batches):
-            ag.empty_scans=getattr(ag,'empty_scans',0)+1
-            if ag.empty_scans>=2:
-                with overnight.db(True) as c:
-                    if overnight.current_policy(c)!=policy:
-                        return
-                    overnight.put(c,'policy',dict(policy,mode='complete',revision=policy['revision']+1))
-                return common.doing(ag,'Complete · no eligible rows after two scans')
-            ag.wait_until=time.time()+60
-            return common.doing(ag,'No eligible rows · checking again in one minute')
-        ag.empty_scans=0
         ag.wait_until = time.time() + claim_wait(out)
         common.doing(ag, 'no claim; trying again at %s: %s' % (time.strftime('%H:%M', time.localtime(ag.wait_until)),
                                                        out.strip().splitlines()[-1][:200] if out.strip() else 'no output'))
         return
-    ag.empty_scans=0
     picked=accepted[3].split() if accepted else m.group(1).split()
-    new_batch(ag, accepted[2] if accepted else iss.group(1), picked, None,row_pin)
+    new_batch(ag, accepted[2] if accepted else iss.group(1), picked, None, row_pin, agent.get('routes', {}))
     if first:
         os.remove(wish)
         common.log('%s: %d of the %d rows in %s went first in this claim (the rest were taken or matched meanwhile); file removed'
@@ -254,23 +218,25 @@ def adopt(ag, issue, first, row_pin=None):
     return True
 
 
-def new_batch(ag, issue, addrs, url, row_pin=None):
+def new_batch(ag, issue, addrs, url, row_pin=None, routes=None):
     # the batch's pinned function index (the claim's), else the Rust clone's
     with (tools_hold.batch_index(row_pin) if row_pin
           else open(common.RUST_CLONE + '/rust/docs/function-index/functions.csv', encoding='utf-8', newline='')) as index:
         fn = {r['address'].upper(): int(r['size'] or 0) for r in csv.DictReader(index)}
     for a in addrs:
         if not fn.get(a):
-            if common.routed(ag):
-                fn[a] = 0   # prepare_routes turns it away
-            else:   # shortcut: a row missing from functions.csv gets 64 bytes of words, enough for most; read it if one shows up
-                common.log('%s has no size in functions.csv; using 64' % a); fn[a] = 64
+            # Recovery of a legacy claim without an indexed size.
+            common.log('%s has no size in functions.csv; using 64' % a)
+            fn[a] = 64
     if not url:
         me = common.sh(['gh', 'api', 'user', '-q', '.login']).strip()
         urls = common.sh(['gh', 'api', '--paginate', 'repos/%s/issues/%s/comments?per_page=100' % (common.CPP, issue), '-q',
                    '.[] | select(.user.login=="%s" and (.body|startswith("claim: %s/%s "))) | .html_url' % (me, me, ag.name)]).split()
         url = urls[-1] if urls else 'https://github.com/%s/issues/%s' % (common.CPP, issue)
     ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.CPP_CLONE + '/matches.csv').read().splitlines()[1:]}
+    if routes is None:
+        routes = function_sizes.for_agent(ag.name).get('routes', {})
+    plans = {a: routes[band] for a in addrs if (band := function_sizes.band(fn[a])) in routes}
     cur = ag.cur()   # only a batch that goes on (one_batch) claims while it runs
     if cur and cur['issue'] == issue:
         with common.LOCK:   # (a row it gave up on and got again starts afresh)
@@ -278,6 +244,10 @@ def new_batch(ag, issue, addrs, url, row_pin=None):
             cur['results'] = {a: r for a, r in cur['results'].items() if a not in addrs}
             cur['released'] = [a for a in cur['released'] if a not in addrs]
             cur['claims'] = (cur.get('claims') or [cur['claim']]) + [url]
+            for a in addrs:
+                for key in ('routes', 'visits', 'route_results', 'used', 'carry', 'fails'):
+                    cur.get(key, {}).pop(a, None)
+            cur.setdefault('routes', {}).update(plans)
             cur['queue'] += addrs
             common.save()
             common.LOCK.notify_all()
@@ -288,10 +258,8 @@ def new_batch(ag, issue, addrs, url, row_pin=None):
         if cur:   # its rows are on another hand-out issue: they end there, named in its PR
             cur['final'] = True
         ag.batches.append(dict(num=num, issue=issue, claim=url, started=time.time(), row_pin=row_pin, rows=[['-', a, fn[a], ''] for a in addrs],
-                               queue=list(addrs), running={}, results={}, final=False, settled=False, pr=None,
+                               routes=plans, queue=list(addrs), running={}, results={}, final=False, settled=False, pr=None,
                                branch=None, tip=None, base=None, pushed=[], released=[]))
-        if common.routed(ag):
-            night_routes.prepare_routes(ag,ag.batches[-1])
         common.save()
         common.LOCK.notify_all()
     common.log('%s batch %d: claimed %d rows of %d-%d bytes on #%s' % (ag.name, num, len(addrs), min(fn[a] for a in addrs),
@@ -306,72 +274,23 @@ def past_stop(ag):
 
 
 def claim_next(ag):
-    if common.routed(ag):
-        p=overnight.policy()
-        if getattr(ag,'last_tiers',None)!=p['tiers']:
-            ag.empty_scans=0
-            ag.last_tiers=p['tiers']
-            ag.wait_until=0
-        if p['mode']!='run' or not p['muse'] or not p['tiers'] or (any(not x['settled'] for x in ag.batches) and not refill_capacity(ag)):
-            return
     if not ag.cur() and rolling_claims.may_claim(ag) and (not rolling_claims.rolling(ag) or rolling_claims.free_slots(ag) >= rolling_claims.refill(ag)):
         claim(ag)
 
 
-def tier_picker(src, policy, image, db, stop):
-    """Filter before posting a claim. Reuse the dispatch classifier in the isolated picker."""
-    import inspect
-    fit='    for a in rows[:count]:\n        if len(out) >= LEAST'
-    post="    run('gh', 'issue', 'comment', n, '-R', CPP, '--body', comment)"
-    if src.count(fit)!=1 or src.count(post)!=1:
-        raise ValueError('Upstream picker changed. Check the tier and pre-claim gates.')
-    code = inspect.getsource(overnight.classify)+'\n'+inspect.getsource(overnight.classify_words)
-    code += '''
-import functools as _cache
-_enabled = %r
-_image = %r
-_reader = None
+def settings_stamp():
+    return os.stat(config.SETTINGS_FILE).st_mtime_ns if os.path.exists(config.SETTINGS_FILE) else None
 
-@_cache.lru_cache(maxsize=None)
-def _allowed(addr):
-    global _reader
-    if not _enabled:
-        return False
-    n=size(addr)
-    floor=1+(n>64)+(n>100)+(n>200)
-    if floor>max(_enabled):
-        return False
-    if all(k in _enabled for k in range(floor,5)):
-        return True
-    if _reader is None:
-        import capstone
-        _reader=(capstone.Cs(capstone.CS_ARCH_PPC,capstone.CS_MODE_32|capstone.CS_MODE_BIG_ENDIAN),open(_image,'rb'))
-    return classify_words(*_reader,addr,n)[0] in _enabled
 
-def _check_control():
-    import sqlite3, os, json
-    db = sqlite3.connect(%r,uri=True,timeout=8)
-    try:
-        row=db.execute("SELECT body FROM kv WHERE name='policy'").fetchone()
-    finally:
-        db.close()
-    p=json.loads(row[0]) if row else {}
-    if (p.get('revision',0)!=%d or p.get('mode','run')!='run' or not p.get('muse',True)
-        or p.get('tiers',[1,2,3,4])!=_enabled or os.path.exists(%r)):
+def guard_claim(src, stamp):
+    """A scan can run for minutes. Discard it if settings, pause or finish changed before the actual post."""
+    post = "    run('gh', 'issue', 'comment', n, '-R', CPP, '--body', comment)"
+    if src.count(post) != 1:
+        return None
+    check = """    import os as _os
+    _settings = %r
+    _stamp = _os.stat(_settings).st_mtime_ns if _os.path.exists(_settings) else None
+    if _stamp != %r or _os.path.exists(%r) or _os.path.exists(%r):
         raise SystemExit('Fleet controls changed before claim')
-
-''' % (policy['tiers'],str(image),db.resolve().as_uri()+'?mode=ro',policy['revision'],str(stop))
-    src=src.replace('def fit(rows, count):',code+'\ndef fit(rows, count):',1)
-    src=src.replace(fit,'    for a in rows:\n        if len(out)>=count: break\n'
-                    '        if not _allowed(a): continue\n        if len(out) >= LEAST')
-    return src.replace(post,"    _check_control()\n"+post)
-
-
-def guard_picker(src, skip):
-    old='def small(a):\n    return 0 < size(a) <= MAX_BYTES and size(a) % 4 == 0'
-    if src.count(old)!=1:
-        raise ValueError('Picker filter changed. Claims stopped.')
-    return src.replace(old, '_TRIED = set(%r)\n' % sorted(skip)+
-        'def small(a):\n    return (a not in _TRIED and len(a)==8 and a.startswith("8") and '
-        'all(c in "0123456789ABCDEF" for c in a) and int(a,16)%4==0 and '
-        '0 < size(a) <= MAX_BYTES and size(a) % 4 == 0)')
+""" % (config.SETTINGS_FILE, stamp, common.STOP, common.STATE_DIR + '/regular.pause')
+    return src.replace(post, check + post)

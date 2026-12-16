@@ -1,6 +1,6 @@
 """Folder permissions: who besides you may change what the fleet runs or keeps secret (guarded), and the
-machine-wide settings folders of the Codex, OpenCode and Antigravity CLIs. An open folder waits for your OK."""
-import json, os, re, subprocess, sys, time
+machine-wide settings folders of the Codex, OpenCode and Antigravity CLIs."""
+import os, sys
 from lsc4fleet.core import config, pinning
 from lsc4fleet.matching import litellm_proxies
 
@@ -23,7 +23,6 @@ OPENCODE_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('
 AGY_POLICY = (os.environ.get('ProgramData') or 'C:\\ProgramData').replace('\\', '/') + '/Antigravity'   # the Antigravity CLI's
 # admin_settings.json: over the settings the fleet gives it (cli_agents.cli_cmd), and any account may make the folder
 CLAUDE_POLICY = (os.environ.get('ProgramFiles') or 'C:\\Program Files').replace('\\', '/') + '/ClaudeCode/managed-settings.json'
-ACL_OK = config.STATE + '/acl_ok.json'   # you OK'd running the fleet from a folder others can change (once)
 
 
 def programs():
@@ -54,7 +53,7 @@ def guarded():
     # obey over their own: one that isn't there counts when other accounts may make it)
     return ([config.HERE, config.HERE + '/lsc4fleet', config.HERE + '/portal', config.KEYS_FILE, config.SETTINGS_FILE, config.STATE,
              pinning.RUN]
-            + [config.STATE + '/' + f for f in ('map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json', 'acl_ok.json')]
+            + [config.STATE + '/' + f for f in ('map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json')]
             + [d + s for d in (config.CPP_CLONE, config.RUST_CLONE) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')]
             + sorted(p.replace('\\', '/') for g in ('*.py', 'lsc4fleet/*.py', 'lsc4fleet/*/*.py', '*.cmd', '*.sh',
                                                     'scripts/*', 'sandbox/*', 'requirements.txt', 'portal/*',
@@ -148,11 +147,7 @@ def who_may(p, mask, fine):
 
 
 def acl_open(paths=None):
-    """[(path, [who])]: those of guarded() that someone besides you may change (Everyone, Users, Authenticated Users,
-    INTERACTIVE, LOCAL or any other account: other(), and an owner that's one of those), so they could change what the
-    fleet runs, or read your keys; each folder above them that such an account may rename or delete (ABOVE); one that
-    isn't there, where such an account may make it (MAKE: then it's theirs); and each program or compiler file whose hash
-    changed since you OK'd it (changed()). It only reads the permissions: changing them is yours to do."""
+    """List guarded paths other accounts may change or create, and ancestors they may replace."""
     if os.name != 'nt':
         return []
     out, me, done = [], my_sid(), set()
@@ -172,73 +167,7 @@ def acl_open(paths=None):
         who = [w + " (may make it: it isn't there)" for w in who_may(q, MAKE, fine) or []] if top else who_may(p, mask, fine) or []
         if who:
             out.append(((top or p).replace('\\', '/'), who))
-    return out + (pinning.changed() if paths is None else [])
-
-
-
-# Fix it for me (the settings page): each path's other accounts' rights taken away, inherited ones too (the path
-# then keeps its own copy of the rest), and you made its owner where another account owns it. Windows PowerShell's
-# own permission calls, not icacls: icacls can't name an account that's gone (an old PC's SID), and most of these
-# are. Path and accounts come in the environment, never in the script's text.
-FIX_PS = r"""$ErrorActionPreference = 'Stop'
-$T = [Security.Principal.SecurityIdentifier]   # (PowerShell's names ignore case: not $SID beside $sid)
-$sid = { param($x)
-  if ($x -like 'S-1-*') { [Security.Principal.SecurityIdentifier]$x }
-  else { ([Security.Principal.NTAccount]$x).Translate($T) } }
-$i = Get-Item -LiteralPath $env:LSC4_PATH -Force
-if ($env:LSC4_OWNER) {
-  $a = $i.GetAccessControl('Owner'); $a.SetOwner([Security.Principal.SecurityIdentifier]$env:LSC4_OWNER)
-  $i.SetAccessControl($a) }
-if ($env:LSC4_WHO) {
-  $a = $i.GetAccessControl('Access'); $a.SetAccessRuleProtection($true, $true); $i.SetAccessControl($a)
-  $a = $i.GetAccessControl('Access')
-  foreach ($w in $env:LSC4_WHO.Split('|')) { $s = & $sid $w
-    foreach ($r in @($a.GetAccessRules($true, $false, $T))) {
-      if ($r.IdentityReference -eq $s -and $r.AccessControlType -eq 'Allow') {
-        [void]$a.RemoveAccessRuleSpecific($r) } } }
-  $i.SetAccessControl($a) }"""
-
-
-def acl_plan(seen):
-    """[(path, owner SID or '', [accounts], what it does in words)] for Fix it for me: on each path the page showed
-    (acl_open). Folders that aren't there and programs whose hash changed are left out: those want your OK, not a
-    fix."""
-    sid, out = {v: k for k, v in WIDE.items()}, []
-    for p, who in seen:
-        if any(w.startswith('(') or 'may make it' in w for w in who):
-            continue
-        own = [w[:-8] for w in who if w.endswith(' (owner)')]
-        rest = [w for w in who if not w.endswith(' (owner)')]
-        why = ((['make you the owner instead of %s' % own[0]] if own else [])
-               + (['take write access away from %s' % ', '.join(rest)] if rest else []))
-        out.append((p, my_sid() if own else '', [sid.get(w, w) for w in rest], ' and '.join(why)))
     return out
-
-
-def acl_fix(seen, apply=False):
-    """Fix it for me: the plan (acl_plan) for the list as the page showed it, in words; with apply, each path's
-    permissions saved to state/acl-backup first (icacls <its folder> /restore <file> undoes it), then FIX_PS on it. One
-    Windows refuses (an admin's folder) is said and skipped; the page's list then shows what's left."""
-    if json.loads(json.dumps(acl_open())) != seen:
-        raise ValueError('the list changed since this page showed it: look at it again')
-    plan = acl_plan(seen)
-    if not apply:
-        return ['%s: %s' % (p.replace('/', '\\'), why) for p, _, _, why in plan]
-    keep = config.STATE + '/acl-backup/%d' % time.time()
-    os.makedirs(keep, exist_ok=True)
-    done = []
-    for i, (p, owner, who, why) in enumerate(plan):
-        win = p.replace('/', '\\')
-        subprocess.run([config.WINDIR + '\\System32\\icacls.exe', win, '/save', '%s/%d.txt' % (keep, i)],
-                       capture_output=True, creationflags=config.NOWIN)
-        r = subprocess.run([pinning.exe('powershell'), '-NoProfile', '-NonInteractive', '-Command', FIX_PS],
-                           capture_output=True, text=True, errors='replace', creationflags=config.NOWIN,
-                           env=dict(os.environ, LSC4_PATH=win, LSC4_OWNER=owner, LSC4_WHO='|'.join(who)))
-        last = (r.stderr or r.stdout).strip().splitlines()[-1:] or ['?']
-        done.append('done %s: %s' % (win, why) if not r.returncode else "couldn't %s (%s): %s" % (win, why, last[0]))
-    done.append('%d of %d changed; the permissions as they were are saved in %s'
-                % (sum(d.startswith('done') for d in done), len(done), keep.replace('/', '\\')))
-    return done
 
 
 NAMES = {'codex': 'Codex', 'opencode': 'OpenCode', 'agy': 'The Antigravity CLI'}
@@ -298,26 +227,3 @@ def policy(n):
                 "admin wrote them, OK them at the top of this page. If not, someone else did, perhaps before the folder was an "
                 "admin's: don't OK them.\n%s" % (NAMES[n], d, ', '.join('%s, sha256 %s' % (f, x or "can't be read") for f, x in fs), FIX))
     return ''
-
-
-def acl_ok(cur=None):
-    """You OK'd running with these open (cur, else acl_open()): an OK covers only what it showed, not what opens later. Each
-    account on a path counts as shown when the OK showed it there or on a folder above it, owner or "may make it" alike:
-    whoever may change, rename or make a folder can put their own files anywhere in it. So a file this app makes later in a
-    folder the OK showed (acl_ok.json itself, map_wait.json, the clones) doesn't take the OK back; another account, or a
-    path outside, does. A program or compiler file that changed counts only as the OK showed it."""
-    try:
-        was = json.load(open(ACL_OK, encoding='utf-8')).get('open') or []
-    except (OSError, ValueError, AttributeError):
-        return False
-    key, who = lambda p: os.path.normcase(os.path.abspath(p)), lambda w: re.sub(r' \((owner|may make it: .*)\)$', '', w)
-    ok = {(key(p), who(w)) for p, ws in was for w in ws}
-
-    def shown(p, w):
-        p, w = key(p), w if w.startswith('(') else who(w)
-        while (p, w) not in ok:
-            if w.startswith('(') or os.path.dirname(p) == p:
-                return False
-            p = os.path.dirname(p)
-        return True
-    return all(shown(p, w) for p, ws in json.loads(json.dumps(acl_open() if cur is None else cur)) for w in ws)

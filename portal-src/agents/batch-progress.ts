@@ -1,11 +1,12 @@
 // The Agents page's batch cards: for each batch the fleet holds, how far it got, its outcomes (each opens those rows
 // in the Functions table), its PR, and its details on demand.
 
-import type { AgentsView, BatchRow } from '../shared/api-types.js';
+import type { BatchRow } from '../shared/api-types.js';
 import { byId, eventTarget, focusedData, refocus, setHtml } from '../shared/dom.js';
 import { escapeHtml, formatClock, formatCount } from '../shared/text.js';
 import { setBatchChoices, switchTab } from './function-table.js';
-import { inTab, OPEN_STATUSES, page, prUrl, TABS, type Tab } from './state.js';
+import { batchId, inTab, OPEN_STATUSES, page, prUrl, TABS, type Tab } from './state.js';
+import { demo } from '../shared/portal-api.js';
 import { duration } from './work-clock.js';
 
 /** The outcome buttons of a card: the tab each opens, and its name there. */
@@ -20,7 +21,7 @@ const OUTCOMES: [tab: Tab, label: string][] = [
 const SHOWN_ONLY_WHEN_SOME: readonly Tab[] = ['Miss', 'Excluded'];
 
 const cards = byId('progress', HTMLElement);
-const expanded = new Set<number>();   // batches whose details are open
+const expanded = new Set<string>();   // batches whose details are open
 
 /** "part of whole" as a percent with one decimal, never rounded up to 100% (nor down to 0%) before it is. */
 function progressPercent(part: number, whole: number): string {
@@ -35,9 +36,12 @@ function totalBytes(rows: BatchRow[]): number {
 }
 
 /** One batch's card. */
-function cardHtml(batch: number, view: AgentsView): string {
-  const rows = page.rows.filter(row => row.batch === batch);
-  const phase = view.phases?.[String(batch)];
+function cardHtml(key: string): string {
+  const rows = page.rows.filter(row => batchId(row) === key);
+  const first = rows[0]!;
+  const batch = escapeHtml(key);
+  const agent = page.workers?.agents.find(a => a.name === first.agent);
+  const phase = first;
   const pick = (tab: Tab) => rows.filter(row => inTab(row, tab));
   const exact = pick('Exact');
   const left = pick('Remaining');
@@ -58,7 +62,8 @@ function cardHtml(batch: number, view: AgentsView): string {
     ['Avg. work time', timed.length ? duration(timedSeconds / timed.length) : '—'],
     ['Batch started', phase?.started ? formatClock(phase.started, true) : 'Unrecorded'],
   ];
-  const state = phase?.settled ? 'Settled'
+  const state = agent && !agent.up ? 'Last snapshot'
+    : phase?.settled ? 'Settled'
     : !left.length ? 'Finishing publication'
     : phase?.final ? 'Finishing last functions'
     : 'In progress';
@@ -68,10 +73,26 @@ function cardHtml(batch: number, view: AgentsView): string {
     return `<button class="outcome o${tab}" data-focus="${batch}${tab}" data-scope="${batch}" data-group="${tab}">` +
       `<span>${label}</span><b>${formatCount(subset.length)}</b><small>${formatCount(totalBytes(subset))} B</small></button>`;
   }).join('');
-  const open = expanded.has(batch);
+  const open = expanded.has(key);
+  const slots = agent?.slots ?? 0;
+  const free = Math.max(0, slots - page.rows.filter(r => r.agent === first.agent && r.status === 'Active').length);
+  const refill = Math.max(1, Math.min(Math.floor(slots / 2), Math.max(20, Math.floor(slots / 6))));
+  const routed = rows.filter(r => r.path.some(name => name !== r.agent)).length;
+  const notes = [
+    routed ? `${routed} routed to another agent` : '',
+    agent?.mode === 'Rolling' && agent.up && !first.final && slots ? `${free} of ${slots} slots free · refill threshold ${refill}` : '',
+    agent?.prRows ? `${rows.filter(r => r.pushed).length} pushed · target ${agent.prRows} matches per PR` : '',
+  ].filter(Boolean);
+  const sizeCount = agent?.rules.size_bands.length ?? 0;
+  const label = agent ? `${escapeHtml(agent.name)} · ${agent.mode}` : escapeHtml(first.agent);
   return '<section class="batchCard">' +
-    `<div class="batchTitle"><h2>Batch ${batch}</h2><span>${state}</span>` +
-    (pr ? `<a class="link" target="_blank" rel="noopener" href="${prUrl(pr)}">PR #${pr} ↗</a>` : '') + '</div>' +
+    `<div class="batchTitle"><h2>${label} · Batch ${first.batch}</h2><span>${state}</span>` +
+    `<button class="routeLink" data-route-agent="${escapeHtml(first.agent)}" aria-label="Work routing for ${escapeHtml(first.agent)}">` +
+    (sizeCount ? `${sizeCount} ${sizeCount === 1 ? 'size' : 'sizes'}` : 'Claims off') + ' ↗</button>' +
+    (pr && demo ? `<span>${first.draft ? 'Draft ' : ''}PR #${Number(pr)}</span>`
+      : pr ? `<a class="link" target="_blank" rel="noopener" href="${prUrl(pr)}">` +
+        `${first.draft ? 'Draft ' : ''}PR #${Number(pr)} ↗</a>` : '') + '</div>' +
+    (notes.length ? `<p class="refill">${notes.join(' · ')}</p>` : '') +
     '<div class="scales">' +
     `<div class="total"><b>${formatCount(done)}</b> of ${formatCount(rows.length)} functions processed` +
     `<strong>${escapeHtml(progressPercent(done, rows.length))}</strong></div>` +
@@ -88,12 +109,10 @@ function cardHtml(batch: number, view: AgentsView): string {
 
 /** Redraws the batch cards, newest batch first. */
 export function renderProgress(): void {
-  const view = page.view;
-  if (!view) return;
-  const batches = [...new Set(page.rows.map(row => row.batch))].sort((a, b) => b - a);
+  const batches = [...new Set([...page.rows].sort((a, b) => b.batch - a.batch).map(batchId))];
   setBatchChoices(batches);
   const focused = focusedData('focus');
-  setHtml(cards, batches.map(batch => cardHtml(batch, view)).join('') ||
+  setHtml(cards, batches.map(batch => cardHtml(batch)).join('') ||
     '<section class="noBatch">No batch to display yet. New claims will appear here.</section>');
   refocus('focus', focused);
 }
@@ -104,14 +123,14 @@ export function setUpProgress(): void {
     const button = eventTarget(event, 'button', HTMLButtonElement);
     if (!button) return;
     if (button.dataset.stats) {
-      const batch = Number(button.dataset.stats);
+      const batch = button.dataset.stats;
       if (expanded.has(batch)) expanded.delete(batch);
       else expanded.add(batch);
       renderProgress();
     }
     const tab = TABS.find(t => t === button.dataset.group);
     if (button.dataset.scope && tab) {
-      switchTab(tab, Number(button.dataset.scope));
+      switchTab(tab, button.dataset.scope);
       byId('functions', HTMLElement).scrollIntoView({ block: 'nearest' });
       const pressedTab = document.querySelector('#tabs [aria-pressed=true]');
       if (pressedTab instanceof HTMLElement) pressedTab.focus({ preventScroll: true });

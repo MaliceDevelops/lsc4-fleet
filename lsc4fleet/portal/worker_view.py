@@ -8,7 +8,7 @@ with the first call after the fleet got it). server.py serves view() as /api/wor
 Tests: python -I tests/worker_view_checks.py"""
 import collections, ctypes, glob, json, os, re, statistics, sys, threading, time
 
-from lsc4fleet.core import config
+from lsc4fleet.core import config, function_sizes
 from lsc4fleet.portal import page_state
 
 SPAN = 300      # seconds the provider line looks back
@@ -96,9 +96,10 @@ def batch_rows(agent, b, tries, born, now):
             ran[a].append((r['start'], w, r))
     for _, a, size, *_ in b['rows']:
         res, key = b['results'].get(a), b['running'].get(a)
-        mine = [x for x in ran[a] if res and x[1] == res.get('key')] or ran[a]
+        actor = (res or {}).get('helper') or (res or {}).get('key') or key
+        mine = [x for x in ran[a] if x[1] == actor] or ran[a]
         w, r = max(mine, key=lambda x: x[0])[1:] if mine else (None, None)
-        row = dict({'addr': a, 'bytes': size, 'agent': agent, 'worker': (res or {}).get('key') or w,
+        row = dict({'addr': a, 'bytes': size, 'agent': agent, 'worker': (res or {}).get('helper') or (res or {}).get('key') or w,
                     'issue': b.get('issue'), 'batch': b['num']}, **(r or {}))
         if res:
             eq, tot = (res.get('score') or '0/0').split('/')
@@ -194,6 +195,10 @@ def machine():
 LOGS, LOCK, SEEN = {}, threading.Lock(), [0, None]
 
 
+def dashboard_mode(a):
+    return 'Rolling' if a.get('rolling') else 'Standard'
+
+
 def view(running, state=None, settings=None, now=None):
     """The page's data. running: agent -> when its fleet process started, for those that run."""
     with LOCK:   # several open pages share one read
@@ -213,24 +218,52 @@ def view(running, state=None, settings=None, now=None):
         workers, agents, rows = config.workers(s), [], []
         for a in s['agents']:
             name = a['name']
-            ws = [w for w, i in workers.items() if name in (i['agent'], i.get('helps'))]
-            if name not in whole:
-                if name in running:
-                    agents.append(dict(name=name, model=a.get('api_model'), up=True, activity=None))
+            if a.get('helps'):
                 continue
-            batches, activity = whole[name]
-            b = next((b for b in batches if not b['final']), batches[-1])
-            ws = sorted({*ws, *(v for v in b['running'].values()), *(r['key'] for r in b['results'].values() if r.get('key'))})
+            mode = dashboard_mode(a)
+            rules = function_sizes.rules(a)
+            slots = (per_key(a, state) or 0) * max(len(a.get('keys') or []), 1)
+            if not a.get('enabled', True) and name not in running:
+                continue
+            ws = [w for w, i in workers.items() if name in (i['agent'], i.get('helps'))]
+            own_workers = set(ws)
+            batches, activity = whole.get(name, ([], None))
+            b = next((b for b in batches if not b['final']), batches[-1] if batches else {})
+            current = [x for x in batches if not x.get('settled')] or batches[-1:]
+            for batch in current:
+                ws.extend(batch['running'].values())
+                ws.extend(r['helper'] for r in batch['results'].values() if r.get('helper'))
+                ws.extend(r['key'] for r in batch['results'].values() if r.get('key'))
+            ws = sorted(set(ws))
             logs = {w: (read(w, 'events'), read(w, 'calls')) for w in ws}
             up = name in running
-            mine = batch_rows(name, b, {w: fold(*l) for w, l in logs.items()}, running.get(name), t)
-            rows += mine
+            tries = {w: fold(*l) for w, l in logs.items()}
+            for batch in current:
+                mine = batch_rows(name, batch, tries, running.get(name), t)
+                for row in mine:
+                    addr = row['addr']
+                    res = batch['results'].get(addr, {})
+                    progress = batch.get('route_results', {}).get(addr)
+                    if progress and not res and row['state'] == 'queued':
+                        row['state'] = 'handoff'
+                    actor = workers.get(row.get('worker'), {}).get('agent')
+                    row.update(actor=actor, path=res.get('path') or batch.get('visits', {}).get(addr, []),
+                               route=batch.get('routes', {}).get(addr, {}), started=batch.get('started'),
+                               pr=batch.get('pr'), pushed=addr in batch.get('pushed', []), draft=batch.get('draft', False),
+                               settled=batch.get('settled', False), final=batch['final'], returned=addr in batch.get('released', []))
+                rows += mine
+            own_logs = [logs[w] for w in own_workers]
             agents.append(dict(
-                name=name, model=a.get('api_model'), up=up, batch=b['num'], issue=b.get('issue'), pr=b.get('pr'), loop=a.get('loop') or 'rounds',
-                slots=(per_key(a, state) or 0) * max(len(a.get('keys') or []), 1), pace=paces(a, state) if up else None, activity=activity if up else None,
+                name=name, connect=a.get('connect'), model=a.get('api_model'), up=up, batch=b.get('num'), issue=b.get('issue'), pr=b.get('pr'),
+                loop=a.get('loop') or 'rounds', suggested=function_sizes.suggested(a),
+                slots=slots, mode=mode, rules=rules, pace=paces(a, state) if up else None, activity=activity if up else None,
+                prRows=a.get('pr_rows') or (20 if mode == 'Rolling' else None),
                 spending=spending(name, len(a.get('keys') or []), float(a.get('usd_per_hour') or 0), state, t),
-                provider=provider([c for _, c in logs.values() for c in c], [e for e, _ in logs.values() for e in e], t)))
-        out = {'now': t, 'agents': agents, 'rows': rows, 'machine': machine(), 'span': SPAN}
+                provider=provider([c for _, c in own_logs for c in c], [e for e, _ in own_logs for e in e], t)))
+        out = {'bands': function_sizes.BANDS, 'repo': s.get('cpp_repo'),
+               'targets': function_sizes.targets(s['agents']),
+               'paused': os.path.exists(state + '/regular.pause'), 'draining': os.path.exists(state + '/fleet.stop'),
+               'now': t, 'agents': agents, 'rows': rows, 'machine': machine(), 'span': SPAN}
         if now is None:
             SEEN[:] = [time.time(), out]
         return out

@@ -80,7 +80,10 @@ From Git Bash, use `curl -s -X POST -H 'X-Portal: 1' -H "X-Portal-Token: $(cat "
 
 What `GET /api/settings` returns:
 - `settings`: paths and agents. Each agent's `keys` is a list of `{name, set}`, never the values.
-- `presets`: each provider's defaults.
+- `presets` gives each provider's defaults. For a new Claude, Codex or AGY CLI agent, omit `size_bands` to
+  accept its model's [suggested sizes](ROLLING.md#suggested-sizes-for-new-cli-agents). The first matching
+  substring in `size_defaults` wins. Use an explicit array for custom sizes, including `@()` for routed work only.
+  Editing the model of a saved agent keeps its selection unless you also supply `size_bands`.
 - `me`: their GitHub login.
 - `jobs`: each job's `running` flag and `log` lines.
 - `running`: the agents whose fleet is up.
@@ -102,7 +105,7 @@ Check each one. Install only what's missing, and only once they say OK.
 | AWS CLI, signed in (Bedrock only) | `aws sts get-caller-identity` | `winget install Amazon.AWSCLI`, then **them**: `aws login` |
 | `claude` CLI (Claude subscription only) | `claude --version` | Claude Code, signed in |
 | `codex` CLI (ChatGPT subscription only) | `codex --version` | Codex, then `codex login` |
-| `agy` CLI (Google AI subscription only) | `agy --version` | the Antigravity CLI, then **them**: `agy login` |
+| `agy` CLI (Google AI subscription only) | `agy --version` | the Antigravity CLI, then have them choose Sign in with Google in Settings → Antigravity or run `agy login` |
 
 ## Step 2: their compiler and image
 
@@ -119,20 +122,21 @@ You can't download these. Both come from things they own, and neither may be sha
 ## Step 3: start the portal and fill in the paths
 
 0. If the app's folder isn't under their own profile (`C:\Users\<them>\...`), tell them other accounts on the PC may be
-   able to change it, and offer to move it there first (with their OK). The settings page says so too, and Start waits
-   until it's fixed or they OK it there once. It also lists their XDK, game image and the programs the fleet starts from
+   able to change it, and offer to move it there first (with their OK). The settings page shows this as an advisory.
+   It also lists their XDK, game image and the programs the fleet starts from
    PATH (git, gh, claude, codex, opencode) when other accounts can change those, each folder above them that other
-   accounts may rename, and any of git, gh, powershell, taskkill, the fleet's copies of claude, codex and opencode,
+   accounts may rename. **Review program changes** lists any of git, gh, powershell, taskkill, the fleet's copies of
+   claude, codex and opencode,
    or the copy of the XDK compiler and headers, that changed since they OK'd it (until then the fleet won't run that
    one), and each of those whose installed files aren't what they OK'd, or that's installed but not OK'd yet. Their OK
    takes only what the page listed, as it showed it (one that changed again since is shown again first), so after they
-   update or install Git, Claude Code, Codex, OpenCode or the XDK, tell them to press OK at the top of the settings
-   page. Claude Code, Codex and OpenCode must be signed by their publishers: one the page says isn't signed so, its OK
-   won't take; tell them to reinstall it from its publisher. If the page says Codex or OpenCode won't run until an
+   update or install Git, Claude Code, Codex, OpenCode or the XDK, tell them to use **Approve program changes** on the
+   settings page. Claude Code, Codex and OpenCode must be signed by their publishers. If verification fails, tell
+   them to reinstall the program from its publisher. If the page says Codex or OpenCode won't run until an
    admin does a step, tell them about `lock-ai-settings.cmd` in `scripts/`: they read it, then right-click it > Run as
    administrator; never run it yourself, it's theirs to decide. If it says files in Codex's or OpenCode's
-   settings folder aren't OK'd, ask them whether they or their admin wrote them; only then may they OK them on the page. Never change any
-   permissions yourself: that's theirs to decide.
+   settings folder aren't OK'd, ask whether they or their administrator wrote them. If they did, they can use
+   **Approve CLI settings** on the settings page. Never change permissions yourself: that's theirs to decide.
 1. Run `start.cmd` in the app's folder. It makes `.venv`, installs `requirements.txt` (uv among it, which LiteLLM's
    install uses), starts the portal with no window,
    and opens http://127.0.0.1:8787/settings.html in their browser.
@@ -172,14 +176,49 @@ Ask what they have. Each API key runs as its own worker, so two keys work twice 
 | Any other OpenAI-compatible key | `custom` | that provider's site. Set `base_url` and `api_model` |
 | An OpenRouter key with no credit | `openrouter` | openrouter.ai/keys. Only `:free` models work: set `api_model` to the biggest (e.g. `nvidia/nemotron-3-ultra-550b-a55b:free`). It gets 50 requests a day (1000 once the account has bought $10 of credit, ever; `GET https://openrouter.ai/api/v1/key` shows `free_model_daily_requests`), so make it a helper: `helps` = their main agent's name (below) |
 | OpenCode Console credit or a Go plan | `opencode` | opencode.ai/console. Set `api_model` to a paid model id. Its free models (`*-free`, `big-pickle`) don't work with a key |
-| An invite code for Mikus's proxy | `mikus` | from him. Copy `$pre.defaults` into the agent too; read docs/MIKUS-PROXY.md first |
-| Any other OpenAI-compatible API | `custom` | set `base_url` and `api_model` |
 | A Claude API key | `anthropic` | platform.claude.com, API keys |
 | AWS credits | `bedrock` | no key: **them**, `aws login` |
 | A Claude subscription | `claude-cli` | no key: the signed-in `claude`. Uses their plan's limits |
 | A ChatGPT subscription | `codex-cli` | no key: the signed-in `codex`. Uses their plan's limits |
 | A Google AI subscription | `agy-cli` | no key: the signed-in `agy`. Uses their plan's limits |
 | The OpenCode app, and wants its free models | `opencode-free` | no key: the app's own CLI (on PATH as `opencode`, or the one the desktop app installs). Uses OpenCode's daily free limit. **Tell them first:** OpenCode serves free models only to its own agent, which can run commands and edit files on this PC. The fleet runs it in an empty folder and tells it to use no tools, but it is not sandboxed. Only add it if they say yes |
+
+**Edit existing agents.** Read the current settings first. Use `agent_updates` on the authenticated portal to
+change one or more named agents in a single save. Leave out fields you want to keep. This example assumes
+`opus` and `fable` are both configured as `claude-cli` on the same login. Replace the example names and sizes
+with the user's choices.
+
+```powershell
+$v = Invoke-RestMethod "$P/api/settings" -Headers $H
+$v.bands.PSObject.Properties.Name
+$v.presets.'claude-cli'.models
+$v.settings.agents | Select-Object name,connect,api_model,size_bands,routes
+$updated = Send-Portal /api/settings @{
+  agent_updates = @{
+    opus = @{
+      api_model = 'claude-opus-5-5'
+      size_bands = @('1-32','33-64','65-128','129-192','193-256')
+      routes = @{
+        '65-128' = @{ miss = 'fable' }
+        '193-256' = @{ first = 'fable' }
+      }
+    }
+    fable = @{ api_model = 'claude-fable-5-2' }
+  }
+}
+$updated.settings.agents | Select-Object name,api_model,size_bands,routes
+```
+
+- Use `api_model` for the provider ID. `model` changes the displayed name. You can edit the other card fields
+  too, including `enabled`, `jobs`, `batch`, `rolling`, `pr_rows`, `effort` and `helps`. Keep names and keys separate.
+  The same request can include top-level fields such as `max_prs`, `files` and `held_popups` alongside `agent_updates`.
+- `size_bands` replaces the selection. `@()` stops new claims while keeping the agent available for routed work.
+  Removing a size also clears its route. Each supplied route replaces just that size's assignments.
+  Set one to `$null` to clear it, or use `routes = @{}` to clear all of that agent's routes.
+- The order is `first`, the owner, then `miss`. Each step after the first runs only on a miss. Choose distinct,
+  enabled agents that aren't helpers. Routing applies to new claims. Restart after changing models or run settings.
+- Check the returned settings. An unknown agent or invalid route rejects the whole request.
+  Use `/api/key` for keys. Never send `agents` and `agent_updates` together.
 
 **Create the agent.** Send the whole agent list back; an agent left out is removed. Keys stay with their agent by name.
 

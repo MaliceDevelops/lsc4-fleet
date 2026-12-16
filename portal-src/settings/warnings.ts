@@ -1,8 +1,7 @@
-// The warning boxes at the settings page's top. Each needs your OK on this page, which the LSC4 map can't give:
+// The warning boxes and approvals on the settings page:
 //   - what the map asked this PC to do that could send the work elsewhere or run something here (map asks);
 //   - the team's changed tools/ (or compiler flags), which the fleet runs on this PC (tools);
-//   - folders, code or keys of this app that other accounts on this PC can change, and the AI CLIs whose
-//     machine-wide settings others could change (access).
+//   - folder permissions, program changes, and machine-wide CLI settings (access).
 // Each OK carries what the box showed: the server refuses it if that changed since, so an OK never covers more.
 // The access box has its own read (/api/acl), which takes seconds the first time; a line under the page's title says
 // what it found, or that it is still checking.
@@ -21,7 +20,6 @@ const mapBox = byId('mapwait', HTMLElement);
 const toolsBox = byId('toolswait', HTMLElement);
 const accessBox = byId('aclwarn', HTMLElement);
 const accessLine = byId('accessCheck', HTMLElement);
-const fixLog = byId('aclfix-log', HTMLElement);
 
 // The line's "see the note below": the access box sits below the first cards (it comes seconds after them, so it
 // doesn't push them down). The link scrolls there without changing the page's address, whose # is the portal's pass.
@@ -176,7 +174,7 @@ function drawTools(tools: SettingsView['tools']): void {
 const POLICY_NAMES: Record<string, string> = { codex: 'Codex', opencode: 'OpenCode', agy: 'The Antigravity CLI' };
 
 let accessShown = '';
-let accessListShown: AclView['open'] = [];       // what an OK is for: the server refuses it if the list changed since
+let approvalsShown: Pick<AclView, 'programs' | 'policy_changes'> = { programs: [], policy_changes: [] };
 let boxKeys: Record<string, string> = {};        // what each box said, as shown: Hide and Show go with it
 
 /** A hidden box, folded to one line with its Show link. */
@@ -187,9 +185,13 @@ function foldedHtml(box: string, text: string): string {
 /** A CLI that won't run while others could change its machine-wide settings: why, and the fix. */
 function policyHtml(cli: string, said: string, hidden: Set<string>): string {
   const name = POLICY_NAMES[cli] ?? cli;
-  if (hidden.has(cli)) return foldedHtml(cli, `${escapeHtml(name)} stays off on this PC until an admin runs lock-ai-settings.cmd.`);
   const [why = '', ...fix] = said.split('\n');
-  const reason = /haven't OK'd/.test(why)
+  const needsApproval = /haven't OK'd/.test(why);
+  if (hidden.has(cli)) {
+    return foldedHtml(cli, needsApproval ? `${escapeHtml(name)} is waiting for settings approval.`
+      : `${escapeHtml(name)} is waiting for an administrator to secure its settings.`);
+  }
+  const reason = needsApproval
     ? "its machine-wide settings folder holds files you haven't OK'd."
     : 'other accounts on this PC could change the settings it obeys.';
   return '<div class="warn mapwait">\n' +
@@ -199,57 +201,39 @@ function policyHtml(cli: string, said: string, hidden: Set<string>): string {
     `<span class="btns"><button data-hide="${escapeHtml(cli)}">Hide</button></span></div>`;
 }
 
-/** The paths other accounts can change, who can, and what to do about it. */
-function openPathsHtml(access: AclView, hidden: Set<string>): string {
-  const open = access.open;
-  // the accounts named (a changed file's hash shows as "(changed ...)" instead of an account)
-  const others = [...new Set(open.flatMap(([, who]) => who)
-    .filter(who => !who.startsWith('('))
-    .map(who => who.replace(/ \((owner|may make it: .*)\)$/, '')))];
-  const changed = open.some(([, who]) => who.some(w => w.startsWith('(')));   // a program or compiler file's hash changed
-  if (hidden.has('acl')) {
-    return foldedHtml('acl', others.length ? "You OK'd running while other accounts can change this app." : "You OK'd the changed programs.");
-  }
-  const title = (others.length ? 'Other accounts on this PC can change this app' : 'A program the fleet runs changed') +
-    (access.ok ? ''
-      : others.length ? ": the fleet won't start or run checks until that's fixed or you OK it"
-      : ": the fleet won't run it, or compile, until you OK it");
-  const fix = others.length
-    ? '<b>Fix:</b> press <b>Fix it for me</b>. It shows what it will change and asks first, then takes write ' +
-      `access to these away from ${escapeHtml(others.join(' and '))} and makes you the owner where another account ` +
-      'is. The permissions as they were are saved first, so they can be put back.\n' +
-      '<details class="fix"><summary>Or by hand</summary><p>Move this app\'s folder under your own profile, for ' +
-      `example ${mono(access.home + '\\lsc4-fleet')}, and run start.cmd from there; for the rest, in each ` +
-      "folder's Properties &gt; Security, take Modify and Write away from those accounts, and make yourself the " +
-      'owner where an owner is listed.</p></details>'
-    : '';
-  const changedNote = changed
-    ? 'A program or compiler file marked changed: if you updated it yourself, OK it, and the fleet runs it as it is now.'
-    : '';
-  const buttons = access.ok
-    ? '<span class="muted">You OK\'d starting anyway.</span> <span class="btns"><button data-hide="acl">Hide</button></span>'
-    : `<span class="btns">${others.length ? '<button data-aclfix class="primary">Fix it for me</button>' : ''}` +
-      '<button data-acl>OK, start anyway (asks once)</button></span>';
-  return `<div class="warn mapwait"><b>${title}.</b>\n` +
-    'Anyone who signs in to this PC could then change what the fleet runs, read your keys, or change what it goes by ' +
-    "(settings, state/, the Python it runs on, the XDK's compiler and headers, the game image, the programs it starts " +
-    'from PATH). A folder above one counts too: whoever may rename it can put a folder of their own, with their own ' +
-    `files, in its place. Every one, and who may change it${access.ok ? '' : ' (the OK is for these)'}:\n` +
-    '<ul class="oddrows">' + open.map(([path, who]) => `<li>${mono(path)}: ${escapeHtml(who.join(', '))}</li>`).join('') +
-    `</ul>\n${fix}\n${changedNote} This page checks again by itself.\n${buttons}</div>`;
+function accessRows(rows: AclView['open']): string {
+  return '<ul class="oddrows">' + rows.map(([path, details]) =>
+    `<li>${mono(path)} · ${escapeHtml(details.join(', '))}</li>`).join('') + '</ul>';
 }
 
-/** The folder check's result, in one line under the page's title. */
+/** The paths other accounts can change, and who may change them. */
+function openPathsHtml(open: AclView['open'], hidden: Set<string>): string {
+  if (hidden.has('acl')) return foldedHtml('acl', 'Folder permission advisory');
+  return '<div class="warn mapwait"><b>Folder permission advisory</b>\n' +
+    'Other accounts on this PC may be able to change these paths or replace a parent folder. ' +
+    'Review these permissions before leaving the fleet unattended.\n' + accessRows(open) +
+    '<span class="btns"><button data-hide="acl">Hide</button></span></div>';
+}
+
+function approvalHtml(kind: 'programs' | 'policy_changes', rows: AclView['programs']): string {
+  const programs = kind === 'programs';
+  const title = programs ? 'Review program changes' : 'Review machine-wide CLI settings';
+  const detail = programs
+    ? 'Approve these program or compiler changes only if you recognize them.'
+    : 'Approve these settings only if you or your administrator added them.';
+  const button = programs ? 'Approve program changes' : 'Approve CLI settings';
+  return `<div class="warn mapwait"><b>${title}</b>\n${detail}\n${accessRows(rows)}` +
+    `<span class="btns"><button class="primary" data-approve="${kind}">${button}</button></span></div>`;
+}
+
 function drawAccessLine(access: AclView): void {
-  if (!access.open.length && !Object.keys(access.policy).length) {
-    accessLine.className = 'ok muted';
-    accessLine.textContent = "Only your account can change the fleet's folders and the programs it runs.";
-  } else if (access.open.length && access.ok) {
-    accessLine.className = 'muted';
-    accessLine.textContent = "You OK'd running with what the folder check found.";
-  } else {
+  if (access.open.length || access.programs.length || access.policy_changes.length ||
+      Object.keys(access.policy).length) {
     accessLine.className = 'mid';
-    accessLine.replaceChildren('The folder check found something to look at: ', toAccessBox, '.');
+    accessLine.replaceChildren('Permissions and approvals need review. ', toAccessBox);
+  } else {
+    accessLine.className = 'ok muted';
+    accessLine.textContent = 'No permission warnings or pending approvals.';
   }
 }
 
@@ -259,13 +243,15 @@ export function drawAccess(access: AclView): void {
   const now = JSON.stringify(access);
   if (now === accessShown) return;
   accessShown = now;
-  accessListShown = access.open;
+  approvalsShown = access;
   boxKeys = access.keys;
   const hidden = new Set(access.hidden);
   const policies = Object.entries(access.policy);   // each only while an enabled agent uses that CLI
-  accessBox.hidden = !access.open.length && !policies.length;
-  accessBox.innerHTML = policies.map(([cli, said]) => policyHtml(cli, said, hidden)).join('') +
-    (access.open.length ? openPathsHtml(access, hidden) : '');
+  accessBox.innerHTML = (access.programs.length ? approvalHtml('programs', access.programs) : '') +
+    policies.map(([cli, said]) => policyHtml(cli, said, hidden)).join('') +
+    (access.policy_changes.length ? approvalHtml('policy_changes', access.policy_changes) : '') +
+    (access.open.length ? openPathsHtml(access.open, hidden) : '');
+  accessBox.hidden = !accessBox.innerHTML;
 }
 
 /** The folder check didn't answer: until it has once, the line under the title says why. */
@@ -299,23 +285,12 @@ export function setUpWarnings(redraw: Redraw): void {
         .then(drawAccess).catch(() => undefined);   // refused: its error shows at the page's top
       return;
     }
-    const fixing = Boolean(eventTarget(event, 'button[data-aclfix]', HTMLButtonElement));
-    if (!fixing && !eventTarget(event, 'button[data-acl]', HTMLButtonElement)) return;
+    const kind = eventTarget(event, 'button[data-approve]', HTMLButtonElement)?.dataset.approve;
+    if (kind !== 'programs' && kind !== 'policy_changes') return;
+    const path = kind === 'programs' ? '/api/programs-ok' : '/api/cli-settings-ok';
     void (async () => {
       try {
-        if (fixing) {   // the plan first, in words; the fix only on your OK to it
-          const plan = (await call<AclView>('/api/acl-fix', { seen: accessListShown })).fix ?? [];
-          if (!plan.length) {
-            throw new Error('Nothing here that Fix it for me can change: what is left needs OK, start anyway.');
-          }
-          if (!confirm('Fix it for me will change these (the permissions as they are now are saved first):\n\n' +
-            plan.join('\n'))) return;
-          const access = await call<AclView>('/api/acl-fix', { seen: accessListShown, apply: true });
-          fixLog.textContent = (access.fix ?? []).join('\n');
-          drawAccess(access);
-          return;
-        }
-        drawAccess(await call<AclView>('/api/acl-ok', { seen: accessListShown }));
+        drawAccess(await call<AclView>(path, { seen: approvalsShown[kind] }));
       } catch (error) {
         // refused: the list changed since it was shown. Show the list as it is now, with why, to look at again
         const access = await call<AclView>('/api/acl').catch(() => null);

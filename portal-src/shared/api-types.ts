@@ -1,31 +1,32 @@
 // What each /api route of the portal answers, as server.py and the Python behind it send it. Each type names the
 // function that builds it: change the two together. Times are Unix seconds unless a name says otherwise.
 
-// ---- /api/agents: the Agents page (overnight.snapshot, the fleet's view from night_routes.watch_night) ----
-
-/** What the Agents page's buttons set (overnight.current_policy). */
-export interface Policy {
-  /** run: claims and works; pause: no new requests; drain: finishes what it holds, then stops; complete: the run ended. */
-  mode: 'run' | 'pause' | 'drain' | 'complete';
-  muse: boolean;     // Muse may work
-  claude: boolean;   // Sonnet may work (and Opus, if `opus` too)
-  opus: boolean;
-  /** Bumped by every change: a change sent with an older revision is refused, so two pages can't overwrite each other. */
-  revision: number;
-  /** The tiers new claims may pick from, 1 to 4, ascending; empty: no new claims. */
-  tiers: number[];
+/** The exact rows from the progress table, keyed by a stable size range in settings. */
+export type Bands = Record<string, [min: number, max: number | null, label: string]>;
+export interface Route { first?: string; miss?: string }
+export interface Routing {
+  size_bands: string[];
+  routes: Record<string, Route>;
+  min_bytes?: number | null;
+  max_bytes?: number | null;
 }
 
-/** A row's place in its batch (night_routes.batch_view). */
-export type RowStatus = 'Active' | 'Queued' | 'Handoff' | 'Exact' | 'Miss' | 'Excluded' | 'Released';
+export type RowStatus = 'Active' | 'Queued' | 'Handoff' | 'Retry' | 'Stopped'
+  | 'Exact' | 'Miss' | 'Excluded' | 'Released';
 
-/** One function of a batch the fleet holds (night_routes.batch_view). */
+/** One function of a batch the fleet holds. */
 export interface BatchRow {
+  workerRow: WorkerRow;    // keep the original log counters, including missing values
+  agent: string;
+  started?: number | null;
+  sampledAt?: number;
+  draft?: boolean;
+  settled?: boolean;
+  final?: boolean;
   batch: number;
   addr: string;            // the function's address: 8 hex digits
   size: number;            // its code in bytes; 0 when unknown
-  tier: number;            // 1 to 4; 0 when not sorted into one
-  why: string;             // why it has its tier
+  why: string;
   status: RowStatus;
   model: string;           // the worker on it now, or the solver of its best candidate ('' when none)
   score: string;           // its best: "equal words/target words"; '' when none yet
@@ -38,87 +39,12 @@ export interface BatchRow {
   diff: string[];          // the first lines of its best candidate's differences from the game's code
 }
 
-/** A batch's progress (night_routes.watch_night's `phases`). */
-export interface BatchPhase {
-  settled: boolean;         // finished: matches published, misses returned
-  started: number | null;
-  final: boolean;           // its last rows are being finished
-}
-
-/** A solver's best try at a row, as the attempts table keeps it. Empty before the first build. */
-export interface AttemptBest {
-  score?: string;
-  ledger?: string[];   // what the solver was told after each build
-  diff?: string[];     // candidate | target lines
-}
-
-/** One solver's try at one row: batch, address, solver, replies, builds, its best (overnight._snapshot). */
-export type Attempt = [batch: number, addr: string, model: string, turns: number, builds: number, best: AttemptBest];
-
 /** One line of the fleet's activity log: time, batch (0: none), address ('' : none), solver ('' : none), message. */
 export type FleetEvent = [time: number, batch: number, addr: string, model: string, message: string];
-
-/** A Claude usage window as last read (overnight.observe); null before the first reading. */
-export interface UsageWindow {
-  pct: number;            // percent used, 0 to 100
-  reset: number | null;   // when it starts again
-  at: number;             // when it was read
-  source: string;         // what it was read from
-}
-
-/** Why a Claude model can't take work now, and until when (0: until something changes); '' when it can. */
-export type Gate = [reason: string, until: number];
-
-/** Is a worker alive (overnight.health). */
-export interface WorkerHealth {
-  state: 'working' | 'ready' | 'slow' | 'failing' | 'dead' | 'blocked' | 'unknown';
-  why: string | null;      // what failed or blocks it
-  ok: number | null;       // its last good reply
-  busy: number;            // rows it works on now
-  calls: number;           // requests waiting for an answer
-  oldest: number | null;   // when the oldest of those was sent
-}
-
-/** The last 12 hours: exact matches, and each solver's replies and builds. */
-export interface RecentTotals {
-  wins: number;
-  counts: [model: string, turns: number, builds: number][];
-}
-
-/**
- * /api/agents. The fields the fleet writes (rows to slots) are missing until an agent has run in Overnight mode on
- * this PC; the rest the portal always reads from the fleet's database.
- */
-export interface AgentsView {
-  now: number;
-  heartbeat?: number;   // the fleet's last write: a fleet that wrote in the last 25 s is live
-  delayed?: boolean;    // the database was busy: this is the last snapshot read
-  rows?: BatchRow[];
-  phases?: Record<string, BatchPhase>;   // by batch number
-  slots?: number;                         // Muse rows worked on at once
-  /** Muse's [replies, builds] at most per row: tiers 1-2, then tiers 3-4. */
-  museLimits?: [[number, number], [number, number]];
-  note?: string;     // the fleet's own latest status line
-  hold?: string[];   // the repos ('cpp', 'rust') whose new tools wait for your OK on the settings page
-  policy: Policy;
-  plan: string;      // the Claude plan this PC's Claude Code is signed in to
-  windows: [fiveHour: UsageWindow | null, week: UsageWindow | null];
-  solvers: { sonnet: { gate: Gate }; opus: { gate: Gate } };
-  health: Record<string, WorkerHealth>;   // by worker: Muse's keys (muse, muse2 ...), sonnet, opus
-  summary: RecentTotals;
-  events: FleetEvent[];      // newest first
-  attempts: Attempt[];       // newest first
-  repo: string;              // the C++ repo, for PR links
-}
 
 /** /api/agents/source/<address>: the candidates its solvers saved last, newest first. */
 export interface SavedSources {
   sources: { model: string; source: string; at: number }[];
-}
-
-/** /api/agents/confirm: the Claude plan the OK was given for. */
-export interface ConfirmAnswer {
-  plan: string;
 }
 
 // ---- /api/workers: the live worker view (worker_view.view) ----
@@ -128,12 +54,29 @@ export type WorkerPhase = '' | 'ask' | 'reply' | 'failed' | 'line' | 'hold' | 'q
 
 /** One row of an agent's current batch, from its workers' own logs (worker_view.batch_rows). */
 export interface WorkerRow {
+  issue?: string | number | null;
+  agent: string;
+  bytes: number;
+  route?: Route;
+  path?: string[];
+  started?: number | null;
+  worker?: string | null;
+  actor?: string | null;
+  pr?: number | null;
+  best?: [number, number] | null;
+  secs?: number | null;
+  pushed: boolean;
+  draft: boolean;
+  settled: boolean;
+  final: boolean;
+  returned: boolean;
   addr: string;
   batch: number;
-  state: 'running' | 'queued' | 'exact' | 'missed' | 'stopped' | 'released' | 'error';
+  state: 'running' | 'queued' | 'handoff' | 'exact' | 'missed' | 'stopped' | 'released' | 'error';
   // The rest come from the worker's log of its latest try, so a row no worker has touched yet has none of them.
   phase?: WorkerPhase;
   since?: number;                  // when its phase began
+  last?: number;
   start?: number;                  // when this try began
   failed?: number | null;          // failed calls; null when its worker keeps no call log yet
   why?: string;                    // the last failed call's error
@@ -173,10 +116,15 @@ export interface Spending {
 
 /** One agent (worker_view.view). An agent without a batch yet has only name, model, up and activity. */
 export interface AgentNow {
+  connect?: Connect;
+  mode: 'Standard' | 'Rolling';
+  rules: Routing;
+  suggested?: string[] | null;
+  prRows?: number | null;
   name: string;
   model: string | null;
   up: boolean;
-  activity: string[] | null;   // its latest status lines, newest first
+  activity: [string, number] | null;   // its latest status lines, newest first
   batch?: number;
   loop?: string;               // 'search': several variants per reply; 'rounds': one file per reply
   slots?: number;
@@ -187,6 +135,11 @@ export interface AgentNow {
 
 /** /api/workers. */
 export interface WorkersView {
+  bands: Bands;
+  targets: string[];
+  repo: string;
+  paused: boolean;
+  draining: boolean;
   now: number;
   agents: AgentNow[];
   rows: WorkerRow[];
@@ -197,7 +150,8 @@ export interface WorkersView {
 // ---- /api/state: what the portal's collectors read (page_state.LATEST) ----
 
 /** Who holds the unmatched functions of a size (holders.py's kinds). */
-export type HolderKind = 'yours' | 'open' | 'handout' | 'claimed' | 'network' | 'pr' | 'not_out';
+export type HolderKind = 'yours' | 'open' | 'handout' | 'claimed' | 'pr'
+  | 'network' | 'not_out';   // older portal snapshots only
 
 /** Every function of one size range (standing.by_size). */
 export interface SizeRow {
@@ -264,6 +218,8 @@ export type Connect = 'direct' | 'litellm' | 'claude-cli' | 'codex-cli' | 'openc
  * page reads its form (settings_api turns that text back into numbers).
  */
 export interface AgentSettings {
+  followModel?: boolean;  // unsaved cards only, until the first manual routing change
+  demoId?: string;   // ties renamed sample agents to their original mock batches
   name: string;
   connect: Connect;
   preset?: string;
@@ -276,9 +232,12 @@ export interface AgentSettings {
   model?: string;
   helps?: string;
   loop?: string;
+  harness_profile?: string;
   effort?: string;
   share_near?: boolean;
-  overnight?: boolean;
+  size_bands?: string[];
+  routes?: Record<string, Route>;
+  min_bytes?: number | string;
   stream?: boolean;
   adaptive?: boolean;
   rolling?: boolean;
@@ -292,6 +251,7 @@ export interface AgentSettings {
   early_stop?: number | string;
   near_pct?: number | string;
   usd_per_hour?: number | string;
+  metered?: boolean;   // a saved provider can still report spending after its preset is retired
   max_tokens?: number | string;
   jobs?: number | string;
   ramp?: number | string;
@@ -325,6 +285,7 @@ export interface Preset {
   logo?: string;        // a file name in portal/logos/ (the map board gets the bare name too)
   usage_url?: string;   // where it tells what the account spent: offers a spending limit
   nokey?: boolean;      // signs in another way
+  size_defaults?: [match: string, bands: string[]][];
   models?: [string, string][];   // the models it offers, each id and its name: the Model box becomes a drop-down
   defaults?: Partial<AgentSettings>;
 }
@@ -370,16 +331,15 @@ export interface ToolsChange {
 
 /**
  * The warning boxes about what other accounts on this PC could change (settings_api.acl_view): /api/acl, read on its
- * own because it takes seconds the first time, and the answer of /api/acl-ok and /api/hide.
+ * own because it takes seconds the first time, and returned by the approval and Hide endpoints.
  */
 export interface AclView {
   open: [path: string, who: string[]][];   // what others may change, and who
-  ok: boolean;                              // you OK'd running anyway
-  home: string;                             // your profile folder, where the fix moves the app
+  programs: [path: string, reasons: string[]][];       // pending program and compiler approvals
+  policy_changes: [path: string, reasons: string[]][]; // pending machine-wide CLI settings approvals
   policy: Record<string, string>;           // a CLI's machine-wide settings that block it: why, then the fix
   keys: Record<string, string>;             // each box's key: what Hide hides is the box as it says now
   hidden: string[];                         // the boxes you hid
-  fix?: string[];                           // Fix it for me (/api/acl-fix): its plan in words, or what it did
 }
 
 /** This PC's sign-in to the LSC4 map (map_pairing.map_state): never its token. */
@@ -393,6 +353,8 @@ export interface MapState {
 
 /** /api/settings, and the answer of every settings POST. */
 export interface SettingsView {
+  bands: Bands;
+  sizes?: SizeRow[];
   settings: Settings;
   presets: Record<string, Preset>;
   me: string | null;      // the GitHub account gh is signed in to

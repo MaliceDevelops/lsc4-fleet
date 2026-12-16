@@ -82,7 +82,8 @@ def selftest_r10():
         pinning.pin_ok(mine('lsc4probe'))   # the settings page's OK: as it is now
         assert pinning.exe('lsc4probe') == p and mine('lsc4probe') == []
         open(d + '/lsc4probe.exe', 'ab').write(b'again')
-        assert (p, [new % pinning.set_of([(os.path.basename(p), pinning.sha(p))])]) in acls.acl_open()   # what the settings page lists, with its OK
+        row = (p, [new % pinning.set_of([(os.path.basename(p), pinning.sha(p))])])
+        assert row in pinning.pending()[0] and row not in acls.acl_open()
         pinning.pin_ok(mine('lsc4probe'))
         try:   # the review's missing-at-the-OK case: after an OK, a program the record doesn't have isn't looked for
             pinning.exe('git'); assert False
@@ -339,7 +340,10 @@ def selftest_r12():
         assert 'may be changed by' in acls.policy('codex'), acls.policy('codex')
         acls.CODEX_POLICY = cfg.WINDIR.replace('\\', '/') + '/System32/drivers/etc'   # an admin's, with an admin's folder above it, and
         assert 'holds settings it must obey (hosts, sha256 ' in acls.policy('codex')   # files in it: once OK'd, Codex runs
-        pinning.pin_ok(mine(pinning.SETTINGS['codex']))
+        codex_settings = mine(pinning.SETTINGS['codex'])
+        programs, policy_changes = pinning.pending()
+        assert codex_settings and codex_settings[0] in policy_changes and codex_settings[0] not in programs
+        pinning.pin_ok(codex_settings)
         assert acls.policy('codex') == '' and pinning.exe('codex').startswith(pinning.RUN + '/codex-')
         assert acls.CODEX_POLICY + '/requirements.toml' in acls.guarded()   # (and its settings file, once there, is checked as the rest)
         acls.CODEX_POLICY = kc
@@ -762,35 +766,16 @@ def selftest():
         assert me.startswith('S-1-5-21-')
         assert [acls.other(s, me) for s in (me, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4', 'S-1-5-80-956008885-1')] == [False] * 6
         assert all(acls.other(s, me) for s in ('S-1-5-4', 'S-1-2-0', 'S-1-1-0', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-21-1-2-3-1001', 'S-1-5-19', 'S-1-5-21-9'))
-        keep = acls.ACL_OK, acls.acl_open
-        acls.ACL_OK = tempfile.mkdtemp() + '/acl_ok.json'
-        try:   # an OK covers what it showed only
-            assert not acls.acl_ok([('C:/a', ['Users'])])
-            cfg.write(acls.ACL_OK, {'at': 1, 'open': [('C:/a', ['Users'])]})
-            assert acls.acl_ok([('C:/a', ['Users'])]) and acls.acl_ok([]) and not acls.acl_ok([('C:/a', ['Users', 'INTERACTIVE'])]) and not acls.acl_ok([('C:/b', ['Users'])])
-            assert acls.acl_ok([('C:/a/state/x.json', ['Users'])]) and not acls.acl_ok([('C:/a/x', ["(changed since you OK'd it)"])])
-            # alice's case: the app's folder where Authenticated Users may write (D:/lsc4-fleet). The OK writes acl_ok.json
-            # into a folder on its own list, and the app makes map_wait.json and its clones there later: each was shown ("may
-            # make it", or a folder above it) for the same account, so the OK holds; another account there takes it back
-            d = tempfile.mkdtemp().replace('\\', '/') + '/lsc4-fleet'
-            os.makedirs(d + '/state')
-            icacls = lambda p, g: subprocess.run([cfg.WINDIR + '\\System32\\icacls.exe', p, '/grant', g, '/Q'], capture_output=True, creationflags=cfg.NOWIN).returncode
-            ps = [d, d + '/state', d + '/state/acl_ok.json', d + '/state/map_wait.json'] + [d + '/state/cpp' + s for s in ('', '/.git', '/tools')]
-            acls.ACL_OK = d + '/state/acl_ok.json'
-            try:
-                assert icacls(d, '*S-1-5-11:(OI)(CI)M') == 0
-                seen = json.loads(json.dumps(acls.acl_open(ps)))
-                assert [d + '/state/acl_ok.json', ["Authenticated Users (may make it: it isn't there)"]] in seen, seen
-                cfg.write(acls.ACL_OK, {'at': 1, 'open': seen})   # the OK, as the settings page's /api/acl-ok writes it
-                assert acls.acl_open(ps) != seen and acls.acl_ok(acls.acl_open(ps)), acls.acl_open(ps)   # (acl_ok.json is there now)
-                cfg.write(d + '/state/map_wait.json', {}); os.makedirs(d + '/state/cpp/.git'); os.makedirs(d + '/state/cpp/tools')
-                assert acls.acl_ok(acls.acl_open(ps)), acls.acl_open(ps)
-                assert icacls(d + '/state/cpp/tools', '*S-1-5-4:(OI)(CI)M') == 0   # INTERACTIVE: not what the OK showed
-                assert not acls.acl_ok(acls.acl_open(ps))
-            finally:
-                shutil.rmtree(os.path.dirname(d))
-        finally:
-            acls.ACL_OK, acls.acl_open = keep
+        # Inherited Modify applies to existing paths and lets the same account create a guarded path.
+        with tempfile.TemporaryDirectory() as td:
+            d = td.replace('\\', '/') + '/lsc4-fleet'
+            os.makedirs(d)
+            subprocess.run([cfg.WINDIR + '\\System32\\icacls.exe', d, '/grant', '*S-1-5-11:(OI)(CI)M', '/Q'],
+                           capture_output=True, creationflags=cfg.NOWIN, check=True)
+            state = d + '/state'
+            assert "Authenticated Users (may make it: it isn't there)" in dict(acls.acl_open([state]))[state]
+            os.mkdir(state)
+            assert 'Authenticated Users' in dict(acls.acl_open([state]))[state]
     # matches.csv flags match.py would put on cl's command line: only /O1, /O2 and /O2 /GR pass, read as match.py reads it
     A, B, C = '82000000', '82000010', '82000020'
     rows = lambda *r: tools_hold.odd_rows(('address,symbol,flags\n' + '\n'.join(r) + '\n').encode())
@@ -873,8 +858,14 @@ def selftest():
         assert ws['muse']['url'] == 'https://api.meta.ai/v1/chat/completions' and ws['muse']['key'] == 'sk-a'
         assert ws['muse2']['key'] == 'sk-env' and ws['muse2']['of'] == 2
         assert not ws['muse']['stream'] and not ws['muse']['effort'] and not ws['muse']['usd_per_hour']   # only for who sets them
-        ags = [dict(name=n, preset='mikus', connect='direct', base_url=u) for n, u in (('mk', cfg.PRESETS['mikus']['base_url']), ('mk', 'https://x.example/v1'))]
-        assert [cfg.workers(dict(cfg.DEFAULTS, agents=[x]))['mk']['usage_url'] for x in ags] == [cfg.PRESETS['mikus']['usage_url'], None]   # the key goes nowhere else
+        assert 'mikus' not in cfg.PRESETS
+        legacy = dict(name='mk', preset='mikus', connect='direct', base_url='https://llm.cappu.ch/v1/',
+                      api_model='saved-model', usd_per_hour=13)
+        worker = cfg.workers(dict(cfg.DEFAULTS, agents=[legacy]))['mk']
+        assert worker['url'] == 'https://llm.cappu.ch/v1/chat/completions' and worker['api_model'] == 'saved-model'
+        assert worker['usage_url'] == 'https://llm.cappu.ch/api/usage' and worker['usd_per_hour'] == 13
+        assert cfg.usage_url(dict(legacy, base_url='https://x.example/v1')) is None
+        assert cfg.usage_url(dict(legacy, preset='custom')) is None
         assert ws['ergo']['port'] == 4100 and ws['ergo']['key'] == '' and ws['cc']['url'] is None
         p = ws['ergo']['litellm']['model_list'][0]['litellm_params']
         assert p == {'model': 'bedrock/converse/global.amazon.ergo-1.0', 'aws_profile_name': 'default', 'aws_region_name': 'us-east-1'}

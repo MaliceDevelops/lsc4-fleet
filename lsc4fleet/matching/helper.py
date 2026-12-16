@@ -12,8 +12,8 @@ them resting; waiting longer than WAIT; a batch that has nothing else left to wa
 fleet.py starts one run() per helper worker.   Tests: python -m unittest tests.test_helper"""
 import concurrent.futures as cf, json, os, re, sys, time, types
 from lsc4fleet.core import config
-from lsc4fleet.matching import cli_agents, compile_compare, harness, harness_feedback, model_calls
-from lsc4fleet.matching import search
+from lsc4fleet.matching import cli_agents, compile_compare, harness, model_calls
+from lsc4fleet.matching import cli_limits, search, seeds, tricks
 from lsc4fleet.core import common   # the running fleet's lock, log and state
 from lsc4fleet.batches import holds
 
@@ -170,6 +170,8 @@ def too_little(w):
         try:
             q = cli_agents.quota(i)
             break
+        except cli_limits.Paused as e:
+            return time.time() + 30, str(e)
         except Exception as e:
             common.log('%s: its quota could not be read (%d): %s' % (w, go + 1, config.scrub(config.paths(str(e)))[:200]))
             if go == 2:
@@ -212,18 +214,24 @@ class Row:
         s.n, s.a, s.size, s.hint = row
         s.x, s.r, s.exact, s.talk = x, x['r'], None, []
         s.args = types.SimpleNamespace(worker=w, issue=issue)
-        s.packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', harness.packet(wt, s.n, s.a, s.size, s.hint, matched))
-        if why := harness_feedback.cannot_match(s.packet):   # (a miss that waited from before the harness knew to skip it)
+        s.profile = config.harness_profile(harness.BACKENDS.get(w, {}))
+        frontier = s.profile in config.FRONTIER_PROFILES
+        packet, why, s.rust_chars = harness.profile_packet(wt, row, matched, None, s.profile)
+        s.packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', packet)
+        if why:
             raise RuntimeError('%s: not tried: %s' % (s.a, why))
-        s.s, flags = search.Search({}), s.r.get('flags') or '/O2'
+        s.s, flags = search.Search({}, frontier), s.r.get('flags') or '/O2'
         s.s.add(s.r['src'], s.r['sym'], flags, "the earlier model's best", compile_compare.compile_text(wt, s.r['src'], s.a, s.r['sym'], flags), counts=False)
         if not s.s.best:
             raise RuntimeError('%s: its best source gave no listing' % s.a)
         if compile_compare.score(s.s.best.out)[2]:
             s.exact = s.s.best
-        tried = s.r.get('tried') or []
-        s.text = '### %s\n%s\n\n%s%s' % (s.a, s.packet, search.shown(s.s.best, 'The best source so far'),
-                                         "\n\nThe earlier model's last experiments, none EXACT:\n" + '\n'.join('- ' + t for t in tried) if tried else '')
+        tried = seeds.attempts(s.r.get('tried'), seeds.near_shared(wt, s.a)[3])
+        s.hints = tricks.Hints(frontier)
+        b = s.s.best
+        fixes = s.hints.before_reply(s.a, (b.rank, b.src, b.sym, b.flags, b.out))
+        s.text = '### %s\n%s\n\n%s%s%s' % (s.a, s.packet, search.shown(b, 'The best source so far', frontier, s.packet),
+                                           tried, fixes)
         s.event('start')
 
     def event(s, what, turn=0, usage=(0, 0), **more):
@@ -249,7 +257,8 @@ class Row:
             else:
                 notes.append('Run %d, %s: %s' % (t.n, t.why, 'same listing as run %d' % same if same is not None else s.s.short(t)))
         if top:
-            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, compile_compare.feedback(top.out, s.packet)))
+            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why,
+                         compile_compare.feedback(top.out, s.packet, frontier=s.s.frontier)))
         if top is not s.s.best:
             notes.append('The best so far is still run %d (%s), %s.' % (s.s.best.n, s.s.best.why, s.s.short(s.s.best)))
         return '\n'.join(n for n in notes if n)
@@ -273,6 +282,9 @@ class Row:
                        diff=[l for l in b.out.splitlines() if l.startswith('**')][:3])
         if exact:
             out.update(helper=w, line=config.line(w, i), before=r['src'])   # its commit carries the helper's own Agent line
+        else:
+            out['tried'] = ((r.get('tried') or []) + s.s.ledger[1:])[-12:]
+            seeds.save_miss('%s/%s/harness' % (harness.STATE_DIR, w), out)
         return out
 
     @property
@@ -293,7 +305,7 @@ def ask(w, msgs, usage):
         return model_calls.ask(w, msgs, usage)
     except Exception as e:
         common.log('%s: a call failed: %s' % (w, config.scrub(config.paths(str(e)))[:200]))
-        if LIMIT.search(str(e)):
+        if isinstance(e, cli_limits.Paused) or LIMIT.search(str(e)):
             raise
     time.sleep(30)
     return model_calls.ask(w, msgs, usage)
@@ -334,6 +346,9 @@ def talk(w, wt, picked, guide, matched, won):
             notes = dict(zip([x.a for x in open_], ex.map(
                 lambda x: x.trial(wt, got[x.a]) if x.a in got else 'Your reply had no section for this function.', open_)))
             for x in open_:
+                if not x.exact and turn < i['turns']:
+                    best = x.s.best
+                    notes[x.a] += x.hints.before_reply(x.a, (best.rank, best.src, best.sym, best.flags, best.out))
                 x.talk += [{'role': 'assistant', 'content': got.get(x.a, '')}, {'role': 'user', 'content': notes[x.a]}]
                 x.event('compile' if x.s.runs > was[x.a][1] else 'format', turn, share(), builds=x.s.runs - was[x.a][1], loop='search')
                 if x.exact or x.s.best.rank > was[x.a][0]:
@@ -349,7 +364,8 @@ def talk(w, wt, picked, guide, matched, won):
                  'Next round, for: %s. A whole file and up to %d variants each; new explanations, not repeats.' % (' '.join(x.a for x in now), SOURCES - 1)])}]
         for x in xs:
             x.usage = share()
-            x.event('done', 0, x.usage, runs=x.s.runs, replies=len(x.talk) // 2, loop='search')
+            x.event('done', 0, x.usage, runs=x.s.runs, replies=len(x.talk) // 2, loop='search',
+                    harness_profile=x.profile, related_fixes=x.hints.picked, rust_chars=x.rust_chars)
             with open('%s/%s/harness/%s.json' % (harness.STATE_DIR, w, x.a), 'w', encoding='utf-8') as f:
                 json.dump(x.talk, f, indent=1)
     return xs, why
@@ -376,6 +392,9 @@ def step(ag, w):
         note(w, 'waiting for a close miss of %s' % ag.name.capitalize())
     if holds.on_hold() or not pick(ag, w, take=False):
         return 15
+    if pause := cli_limits.paused(harness.BACKENDS[w]):
+        note(w, pause)
+        return 30
     if low := too_little(w):
         rest(w, *low)
         return 5
@@ -406,7 +425,7 @@ def step(ag, w):
         m, until = re.search(r'\[reset (\d{10,13})\]', why), 0
         if m:
             until = int(m[1]) / (1000 if len(m[1]) == 13 else 1) + 60
-        elif LIMIT.search(why):
+        elif LIMIT.search(why) and not cli_limits.paused(harness.BACKENDS[w]):
             try:
                 until = ((cli_agents.quota(harness.BACKENDS[w]) or {}).get('resets') or 0) + 60
             except Exception:
@@ -432,4 +451,4 @@ def look(ag, w):
 
 def run(ag, w):
     while True:
-        time.sleep(look(ag, w))
+        time.sleep(5 if common.regular_paused() else look(ag, w))

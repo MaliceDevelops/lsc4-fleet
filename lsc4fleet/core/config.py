@@ -57,13 +57,15 @@ MOVED = {'supersloppers/large-steal-car-4-cpp': DEFAULTS['cpp_repo'], 'superslop
 # What the settings page offers. connect: direct (OpenAI-format chat completions, key sent to base_url), litellm (a local
 # LiteLLM proxy translates; for providers that don't speak that format), claude-cli / codex-cli (your subscription),
 # opencode-cli (OpenCode's free models, through the OpenCode app), agy-cli (your Google AI subscription).
+# The first matching model name fragment wins. The last entry covers custom IDs and the CLI's own default.
+# These are initial selections, never limits on which bands a user may choose.
+_SMALL = ['1-32', '33-64', '65-128', '129-192', '193-256', '257-512']
+_MEDIUM = ['513-1024']
+_LARGE = ['1025-2048']
+_LARGEST = ['2049-4096', '4097+']
 PRESETS = {
     'muse': dict(label='Meta Muse', connect='direct', base_url='https://api.meta.ai/v1', api_model='muse-ember-1.1', logo='meta.svg'),
     'deepseek': dict(label='DeepSeek', connect='direct', base_url='https://api.deepseek.com/v1', api_model='deepseek-chat'),
-    # Mikus's proxy, for who has an invite code from him: docs/MIKUS-PROXY.md. defaults: the new agent's other settings.
-    'mikus': dict(label='Mikus proxy (DeepSeek V4.1 Flash)', connect='direct', base_url='https://llm.cappu.ch/v1',
-                  api_model='deepseek-v4-1-flash-1017', usage_url='https://llm.cappu.ch/api/usage',
-                  defaults=dict(loop='search', adaptive=True, jobs=10, batch=60, max_tokens=48000, stream=True, effort='high', usd_per_hour=13)),
     'openai': dict(label='OpenAI API', connect='direct', base_url='https://api.openai.com/v1', api_model='', logo='openai.svg'),
     'gemini': dict(label='Google Gemini', connect='direct', base_url='https://generativelanguage.googleapis.com/v1beta/openai', api_model=''),
     'openrouter': dict(label='OpenRouter', connect='direct', base_url='https://openrouter.ai/api/v1', api_model=''),
@@ -80,11 +82,19 @@ PRESETS = {
     # OpenCode's free models, through the OpenCode app's CLI: they answer only its stock agent, which can use tools on this PC.
     'opencode-free': dict(label='OpenCode free models (OpenCode app, no key)', connect='opencode-cli',
                           api_model='opencode/muse-ember-1.1-free', nokey=True),
-    'claude-cli': dict(label='Claude subscription (claude CLI)', connect='claude-cli', api_model='claude-opus-5-5', nokey=True,
-                       logo='claude-code.svg', models=[('claude-haiku-5-5', 'Haiku 5.5 (cheapest on your limits)'),
-                       ('claude-sonnet-5-5', 'Sonnet 5.5'), ('claude-opus-5-5', 'Opus 5.5'), ('claude-fable-5-2', 'Fable 5.2 (strongest)')]),
-    'codex-cli': dict(label='ChatGPT subscription (codex CLI)', connect='codex-cli', api_model='', nokey=True, logo='openai.svg'),
-    'agy-cli': dict(label='Google AI subscription (Antigravity CLI)', connect='agy-cli', api_model='gemini-4-neon-high', nokey=True),
+    'claude-cli': dict(label='Claude CLI', connect='claude-cli', api_model='claude-opus-5-5', nokey=True, logo='claude-code.svg',
+                       models=[('claude-haiku-5-5', 'Haiku 5.5'), ('claude-sonnet-5-5', 'Sonnet 5.5'),
+                               ('claude-opus-5-5', 'Opus 5.5'), ('claude-fable-5-2', 'Fable 5.2')],
+                       size_defaults=[('haiku', _SMALL), ('sonnet', _MEDIUM), ('opus', _LARGE), ('fable', _LARGEST), ('', _MEDIUM)]),
+    'codex-cli': dict(label='Codex CLI', connect='codex-cli', api_model='', nokey=True, logo='openai.svg',
+                      models=[('gpt-' + v, 'GPT-' + v.replace('-', ' ').title()) for v in (
+                          '6.3-astra', '6.2-astra', '6.2-sol', '6.1-terra', '6.1-sol', '6-astra', '6-sol', '6-luna', '5.6-luna')],
+                      size_defaults=[('luna', _SMALL), ('terra', _SMALL), ('sol', _MEDIUM), ('6-astra', _LARGE),
+                                     ('6.2-astra', _LARGE), ('astra', _LARGEST), ('', _MEDIUM)]),
+    'agy-cli': dict(label='Antigravity CLI', connect='agy-cli', api_model='gemini-4-neon-high', nokey=True, logo='antigravity.svg',
+                    models=[('gemini-4-neon-high', 'Gemini 4 Neon High')],
+                    size_defaults=[('lite', _SMALL), ('low', _SMALL), ('flash', _SMALL), ('high', _LARGEST),
+                                   ('pro', _LARGE), ('neon', _LARGE), ('', _MEDIUM)]),
 }
 
 
@@ -293,6 +303,31 @@ def can_push(repo):
     return PUSH[repo]
 
 
+FRONTIER_PROFILES = ('frontier', 'frontier-rust')
+RUST_PROFILES = ('standard-rust', 'frontier-rust')
+HARNESS_PROFILES = ('auto', 'standard', 'frontier', *RUST_PROFILES)
+
+
+def harness_profile(agent):
+    """Resolve Auto against the actual model ID, independently of the loop and display name."""
+    choice = agent.get('harness_profile')
+    if choice in HARNESS_PROFILES and choice != 'auto':
+        return choice
+    model = (agent.get('litellm_model') if agent.get('connect') == 'litellm' else '') or agent.get('api_model', '')
+    return 'frontier' if re.search(r'(?<![a-z0-9])(?:astra|fable)(?![a-z0-9])', model or '', re.I) else 'standard'
+
+
+def usage_url(agent):
+    """Keep existing spend limits working only at the original provider address."""
+    if agent.get('connect') != 'direct':
+        return None
+    base = agent.get('base_url', '').rstrip('/')
+    if agent.get('preset') == 'mikus' and base == 'https://llm.cappu.ch/v1':
+        return 'https://llm.cappu.ch/api/usage'
+    preset = PRESETS.get(agent.get('preset'), {})
+    return preset.get('usage_url') if base == preset.get('base_url') else None
+
+
 def workers(s=None):
     """Every enabled agent's workers, one per API key (one for key-less connects), in settings order:
     {worker: dict(agent, model, connect, url, key, api_model, port, line, logo, litellm)}."""
@@ -310,18 +345,17 @@ def workers(s=None):
             model = plain(a.get('model') or a.get('api_model') or a['connect'])   # shown in PRs and claims
             d = dict(agent=a['name'], model=model, connect=a['connect'], api_model=a.get('api_model', ''), port=None,
                      key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), loop=a.get('loop', ''),
+                     harness_profile=harness_profile(a), litellm_model=a.get('litellm_model', ''),
                      runs=int(a.get('runs') or 0), early_stop=int(a.get('early_stop') or 0), local_tries=int(a.get('local_tries', 0)),
                      rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # rolling_claims.advance
                      ramp=int(a['ramp']) if str(a.get('ramp', '')).strip() else RAMP,   # fleet.ramp_slots: minutes; 0 off
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
-                     share_near=a.get('share_near') is True, near_pct=int(a.get('near_pct') or 0),   # near_share.share; near_pct 0: near_share.NEAR (80)
-                     overnight=a.get('overnight') is True,   # common.routed: a muse agent's overnight mode (overnight.py, the Agents page)
+                     share_near=a.get('share_near', True) is True, near_pct=int(a.get('near_pct') or 0),   # near_share.share; near_pct 0: near_share.NEAR (80)
                      close=int(a.get('close') or 0), close_pct=int(a.get('close_pct', 95)),   # helper.py (PCT)
                      group=int(a.get('group') or 5), turns=int(a.get('turns') or 10),
                      keep=int(a.get('keep', 20)), keep_week=int(a.get('keep_week', 10)),
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
-                     # (asked with the key, so only while the calls go to the preset's own address)
-                     usage_url=p.get('usage_url') if a.get('base_url', '').rstrip('/') == p.get('base_url') else None,
+                     usage_url=usage_url(a),
                      line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
             if a['connect'] == 'direct':
                 d['url'] = a.get('base_url', '').rstrip('/') + '/chat/completions'

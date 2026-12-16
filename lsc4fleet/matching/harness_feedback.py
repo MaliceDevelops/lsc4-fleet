@@ -366,7 +366,7 @@ def excerpt(src, addr, anchors):
     return '\n'.join(('// ...\n' if i and i-1 not in take else '') + lines[i] for i in sorted(take))
 
 
-def examples(wt, matched, addr, calls, words, image):
+def examples(wt, matched, addr, calls, words, image, frontier=False):
     """Prefer a real callee, then a nearby sibling sharing a call or opcode sequence."""
     def read(key):
         try:
@@ -380,7 +380,8 @@ def examples(wt, matched, addr, calls, words, image):
     for key in targets:
         if key in matched and (src := read(key)):
             choices[key] = 'direct callee', src
-            break
+            if len(choices) >= (4 if frontier else 1):
+                break
     near = []
     ops = [int(line.split()[1], 16) >> 26 for line in words]
     windows = set(zip(ops, ops[1:], ops[2:], ops[3:]))
@@ -404,13 +405,42 @@ def examples(wt, matched, addr, calls, words, image):
         near.append((key, src, shared, similarity))
         if len(near) >= 12:
             break
-    if near:
-        key, src, shared, sim = max(near, key=lambda r: (r[2], r[3]))
+    limit = 6 if frontier else 2
+    for key, src, shared, sim in sorted(near, key=lambda r: (r[2], r[3]), reverse=True):
         if shared or sim >= .45:
             choices[key] = ('shared call' if shared else 'similar instructions'), src
+        if not frontier or len(choices) >= limit:
+            break
     for key, src, _, _ in near:
-        if len(choices) == 2:
+        if len(choices) >= 2:
             break
         choices.setdefault(key, ('nearby', src))
-    return ''.join('\n--- src/%s.cpp (matched, %s, %s) ---\n%s\n' %
-                   (a, matched[a], why, excerpt(src, a, anchors)) for a, (why, src) in choices.items())
+    parts, left = [], 20000
+    for a, (why, src) in choices.items():
+        body = src if frontier and len(src) <= 3600 else excerpt(src, a, anchors)
+        block = '\n--- src/%s.cpp (matched, %s, %s) ---\n%s\n' % (a, matched[a], why, body)
+        if frontier and len(block) > min(4800, left):
+            if left < 300:
+                break
+            block = block[:min(4800, left)-10] + '\n// ...\n'
+        parts.append(block)
+        left -= len(block)
+    return ''.join(parts)
+
+
+def neighborhoods(rows, marks):
+    """Keep positional context around separate mismatches, including unchanged instructions."""
+    centers = []
+    for off, _, _ in marks:
+        i = off // 4
+        if not centers or i - centers[-1] > 4:
+            centers.append(i)
+    if not centers:
+        return ''
+    selected = centers[:4] + (centers[-2:] if len(centers) > 6 else centers[4:])
+    lines = ['By position, ** marks a mismatch (offset, yours | game):']
+    for i in selected:
+        for j in range(max(0, i-2), min(len(rows), i+3)):
+            line = rows[j]
+            lines.append('%s +0x%X %s' % (line[:2], 4*j, line[13:].rstrip()))
+    return '\n'.join(lines)[:3600]

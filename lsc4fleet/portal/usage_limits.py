@@ -4,6 +4,7 @@ import json, os, subprocess, threading, time
 from datetime import datetime, timezone
 from lsc4fleet.core import config, pinning
 from lsc4fleet.portal import page_state, sessions
+from lsc4fleet.matching import cli_limits
 
 
 MUSE_FREE_UNTIL = datetime(2026, 12, 16, 7, 59, tzinfo=timezone.utc).timestamp()  # muse-ember-1.1 free until 2026-12-15 23:59 PT
@@ -83,7 +84,8 @@ def usage():
         if not os.path.exists(home + '/auth.json'):
             continue   # not used on this PC
         try:
-            u[name] = codex_limits(home)
+            hold = cli_limits.paused({'connect': 'codex-cli'})
+            u[name] = {'err': hold} if hold else codex_limits(home)
         except Exception as e:
             u[name] = {'err': str(e)}
     for name, (home, cfg) in sessions.CLAUDE_HOMES.items():

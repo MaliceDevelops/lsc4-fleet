@@ -3,150 +3,121 @@
 
 import type { BatchRow } from '../shared/api-types.js';
 import { byId, eventTarget, focusedData, query, queryAll, refocus, setHtml } from '../shared/dom.js';
-import { capitalize, escapeHtml, formatCount, scoreFraction } from '../shared/text.js';
-import { inTab, page, rowId, TABS, type Tab } from './state.js';
-import { clockHtml, workTime } from './work-clock.js';
-import { workerStatus, workerTokens } from './workers-now.js';
+import { escapeHtml, formatCount } from '../shared/text.js';
+import { batchId, inTab, page, TABS, type Tab } from './state.js';
+import { columns, rowHtml, sortRows, type Sort } from './worker-display.js';
+
+const LABELS: Record<Tab, string> = {
+  Active: 'Running', Queued: 'Queue', Exact: 'Exact', Miss: 'Missed', Retry: 'Failed, will retry',
+  Released: 'Handed back', Handoff: 'Handoff', Excluded: 'Excluded', Remaining: 'Remaining', All: 'All',
+};
 
 /** What each tab shows: the line under the tabs. */
 const TAB_NOTES: Record<Tab, string> = {
-  Remaining: 'Includes active, queued and handoff work. Select an address for details.',
+  Remaining: 'All unfinished functions, including retries and handoffs.',
   All: 'All claimed functions, including results recovered from earlier runs.',
-  Active: 'A solver is working on the row, including time waiting for its reply.',
+  Active: 'Running and interrupted attempts. Select a row for details or a column to sort.',
   Queued: 'Claimed and waiting for a worker or for the fleet to resume.',
-  Handoff: 'Muse saved a candidate and queued it for Claude to review.',
+  Retry: 'The worker failed. The batch will try again.',
+  Handoff: 'The next agent in the route is taking over.',
   Exact: 'Every instruction matched in the row check. Publication is tracked separately.',
-  Miss: 'The search ended without an exact match. The release is pending.',
+  Miss: 'The worker finished without an exact match. The release is pending.',
   Excluded: 'The row failed eligibility checks and will be returned without a search.',
-  Released: 'Returned to the issue without a match. Some functions were returned untried.',
+  Released: 'Returned to the issue, including misses and untried functions.',
 };
 
 /** The guide's other words. */
 const GUIDE: Record<string, string> = {
-  'T1–T4': 'Simple, standard, complex and expert. Open an address for the classification reasons. A dash means unavailable.',
-  'Work time': 'Total solver time across visits in this batch. Waiting in the queue and between solvers is excluded. ' +
-    'Older rows show recorded time when available.',
-  Best: 'Equal instruction words / target words. Only Exact passes verification.',
-  'Turns / Builds': 'Model requests and compiled candidates. A turn can produce several builds.',
-  Solver: 'Current worker or best candidate’s solver. Muse numbers identify workers. Sonnet and Opus share one slot.',
-  Processed: 'Every row outside Active, Queued and Handoff. Includes returns. Bytes measure the original functions.',
+  Worker: 'The worker key, or the assigned agent when no key is logged. Open a row for its route and batch.',
+  Now: 'The latest step and how long it has been in progress.',
+  'Best match': 'Equal instruction words / target words. Only Exact passes verification.',
+  Compiles: 'Candidates compiled. One reply can produce several candidates.',
+  Replies: 'Model replies received for this function.',
+  'Failed calls': 'Unsuccessful calls during the latest attempt. A dash means no count was recorded.',
+  Tokens: 'Input and output tokens combined. Open the row for the breakdown.',
+  Time: 'Elapsed work time. The details show hours, minutes and seconds.',
+  'Last step': 'Time since the worker last logged activity on this function.',
+  Processed: 'Finished functions, including those returned to the issue.',
   Pushed: 'Rows recorded as pushed to the batch branch. A PR link alone does not mean the PR merged.',
   'Live / Frozen': 'Live follows the service heartbeat. Freeze holds this screen while workers continue.',
   'Paused / Finishing': 'Pause checkpoints work after outstanding requests. ' +
     'Finish completes existing claims within budget and stops.',
-  'Claims off / Complete': 'No tiers selected, or the picker finished its run. ' +
-    'Enable tiers or resume to start picking again.',
+  'Claims off': 'No sizes selected. Current work can finish. Choose sizes in Work routing to take new claims.',
   'Approval needed / Offline': 'Tools need review in Settings, or the worker heartbeat is stale.',
 };
 
 /** Tabs hidden while they would be empty. */
-const HIDDEN_WHEN_EMPTY: readonly Tab[] = ['Handoff', 'Miss', 'Excluded'];
-
-/** The filter boxes, by id: the search box and the five choices. */
-const FILTER_IDS = ['filter', 'batchFilter', 'tierFilter', 'solverFilter', 'sizeFilter', 'sort'] as const;
+const HIDDEN_WHEN_EMPTY: readonly Tab[] = ['Handoff', 'Retry', 'Excluded'];
+const FILTER_IDS = ['filter', 'batchFilter', 'solverFilter', 'sizeFilter'] as const;
 type FilterId = typeof FILTER_IDS[number];
 type Filters = Record<FilterId, string>;
 
-/** What the sort box offers; '' keeps the queue's order. */
-type SortKey = 'age' | 'score' | 'size' | 'runs' | 'turns';
-const SORT_KEYS: readonly string[] = ['age', 'score', 'size', 'runs', 'turns'] satisfies SortKey[];
-
+const defaultSort: Sort = { column: columns.find(c => c.label === 'Compiles')!, ascending: false };
+const sorts: Partial<Record<Tab, Sort | null>> = { Active: defaultSort };
+const head = byId('jobHead', HTMLTableRowElement);
 const filterBoxes: Record<FilterId, HTMLInputElement | HTMLSelectElement> = {
   filter: byId('filter', HTMLInputElement),
   batchFilter: byId('batchFilter', HTMLSelectElement),
-  tierFilter: byId('tierFilter', HTMLSelectElement),
   solverFilter: byId('solverFilter', HTMLSelectElement),
   sizeFilter: byId('sizeFilter', HTMLSelectElement),
-  sort: byId('sort', HTMLSelectElement),
 };
 const batchChoice = byId('batchFilter', HTMLSelectElement);
 const tabsBar = byId('tabs', HTMLElement);
 const body = byId('jobs', HTMLTableSectionElement);
 const empty = byId('empty', HTMLElement);
-const scroller = query('.scroll', HTMLElement);
-
-/** Each tab's filters as last left there: switching back brings them back. */
-const filtersByTab: Partial<Record<Tab, Filters>> = {};
+const scroller = query('#functions .scroll', HTMLElement);
 
 function currentFilters(): Filters {
   return {
     filter: filterBoxes.filter.value,
     batchFilter: filterBoxes.batchFilter.value,
-    tierFilter: filterBoxes.tierFilter.value,
     solverFilter: filterBoxes.solverFilter.value,
     sizeFilter: filterBoxes.sizeFilter.value,
-    sort: filterBoxes.sort.value,
   };
 }
 
-function setFilters(values: Partial<Filters>): void {
-  for (const id of FILTER_IDS) filterBoxes[id].value = values[id] ?? '';
+function resetFilters(): void {
+  for (const id of FILTER_IDS) filterBoxes[id].value = '';
 }
 
-function isSortKey(value: string): value is SortKey {
-  return SORT_KEYS.includes(value);
+function sizeClass(bytes: number): string | undefined {
+  return Object.entries(page.workers?.bands ?? {}).find(([, [lo, hi]]) => bytes >= lo && (hi === null || bytes <= hi))?.[0];
 }
 
-/** The size filter's classes: 1–64 B, 65–128 B, 129–256 B, 257 B and up. */
-function sizeClass(bytes: number): number {
-  return bytes <= 64 ? 1 : bytes <= 128 ? 2 : bytes <= 256 ? 3 : 4;
-}
-
-/** What a row is sorted by: the larger first. */
-function sortValue(row: BatchRow, key: SortKey): number {
-  switch (key) {
-    case 'age': return workTime(row) ?? -1;
-    case 'score': return scoreFraction(row.score);
-    case 'size': return row.size;
-    case 'runs': return row.runs;
-    case 'turns': return row.turns;
-  }
-}
-
-/** The rows the tab and the filters let through, sorted as chosen. */
-function shownRows(filters: Filters): BatchRow[] {
+// Keep filters across tabs so the counts describe exactly what opening each tab will show.
+function filteredRows(filters: Filters): BatchRow[] {
   const search = filters.filter.trim().toLowerCase().replace(/^0x/, '');
-  const rows = page.rows.filter(row =>
-    inTab(row, page.tab)
-    && (!filters.batchFilter || Number(filters.batchFilter) === row.batch)
-    && (!filters.tierFilter || Number(filters.tierFilter) === row.tier)   // ('0' is a choice too: unrated)
-    && (!filters.solverFilter || row.model.toLowerCase().startsWith(filters.solverFilter))
-    && (!filters.sizeFilter || (row.size > 0 && Number(filters.sizeFilter) === sizeClass(row.size)))
-    && [row.addr, row.model, row.why].join(' ').toLowerCase().includes(search));
-  const sort = filters.sort;
-  if (isSortKey(sort)) rows.sort((a, b) => sortValue(b, sort) - sortValue(a, sort));
-  return rows;
+  return page.rows.filter(row =>
+    (!filters.batchFilter || filters.batchFilter === batchId(row))
+    && (!filters.solverFilter || [row.agent, row.model, ...row.path].includes(filters.solverFilter))
+    && (!filters.sizeFilter || (row.size > 0 && filters.sizeFilter === sizeClass(row.size)))
+    && (!search || [row.addr, row.workerRow.worker, row.agent, row.model, ...row.path, row.why]
+      .join(' ').toLowerCase().includes(search)));
 }
 
-/** One row of the table. */
-function rowHtml(row: BatchRow): string {
-  const fraction = scoreFraction(row.score);
-  const score = fraction < 0 ? '—'
-    : `<span class="score">${escapeHtml(row.score)}</span>` +
-      `<span class="track"><i style="width:${Math.min(fraction * 100, 100)}%"></i></span>`;
-  const rowTokens = workerTokens(row);
-  const status = (row.status === 'Active' && workerStatus(row)) ||
-    `<span class="status s${escapeHtml(row.status)}">${escapeHtml(row.status === 'Released' ? 'Returned' : row.status)}</span>`;
-  return '<tr>' +
-    `<td><button data-row="${escapeHtml(rowId(row))}">${escapeHtml(row.addr)}</button>` +
-    `<small>${row.tier ? `T${row.tier} · ` : ''}${formatCount(row.size)} B · #${formatCount(row.batch)}</small></td>` +
-    `<td>${escapeHtml(capitalize(row.model))}</td>` +
-    `<td>${clockHtml(row)}</td>` +
-    `<td title="Equal words / target words">${score}</td>` +
-    `<td>${formatCount(row.runs)}<small>${formatCount(row.turns)} turns${rowTokens ? ' · ' + rowTokens : ''}</small></td>` +
-    `<td>${status}</td></tr>`;
+function showSort(sort: Sort | null | undefined): void {
+  for (const [i, th] of Array.from(head.cells).entries()) {
+    const active = sort && sort.column === columns[i];
+    th.setAttribute('aria-sort', active ? sort.ascending ? 'ascending' : 'descending' : 'none');
+  }
+  byId('queueOrder', HTMLButtonElement).setAttribute('aria-pressed', String(!sort));
 }
 
 /** Redraws the table, its tabs and its counts. */
 export function renderTable(): void {
   const filters = currentFilters();
-  const rows = shownRows(filters);
+  const matches = filteredRows(filters);
+  const rows = matches.filter(row => inTab(row, page.tab));
+  const sort = sorts[page.tab];
+  if (sort) sortRows(rows, sort);
+  showSort(sort);
   const bytes = rows.reduce((n, row) => n + row.size, 0);
   const filtersSet = FILTER_IDS.filter(id => filters[id]).length;
   byId('tabNote', HTMLElement).textContent = TAB_NOTES[page.tab];
   byId('shown', HTMLElement).textContent = `${formatCount(rows.length)} shown · ${formatCount(bytes)} B`;
   byId('filterToggle', HTMLButtonElement).textContent = 'Filters' + (filtersSet ? ` (${filtersSet})` : '');
   empty.textContent = filtersSet ? 'No functions match these filters.'
+    : !page.rows.length ? 'Functions will appear when an agent claims work.'
     : page.tab === 'Remaining' ? 'No functions left in this batch. Select All to see the results.'
     : 'No functions in this view.';
   empty.hidden = rows.length > 0;
@@ -154,61 +125,92 @@ export function renderTable(): void {
   for (const button of queryAll('button[data-tab]', HTMLButtonElement, tabsBar)) {
     const tab = TABS.find(t => t === button.dataset.tab);
     if (!tab) continue;
-    const total = page.rows.filter(row => inTab(row, tab)).length;
+    const total = matches.filter(row => inTab(row, tab)).length;
     button.setAttribute('aria-pressed', String(tab === page.tab));
     button.hidden = !total && tab !== page.tab && HIDDEN_WHEN_EMPTY.includes(tab);
-    setHtml(button, `${tab === 'Released' ? 'Returned' : tab} <span>${formatCount(total)}</span>`);
+    setHtml(button, `${LABELS[tab]} <span>${formatCount(total)}</span>`);
   }
 
   const focused = focusedData('row');
-  const html = rows.map(rowHtml).join('');
-  if (body.innerHTML !== html) {
-    body.innerHTML = html;
-    refocus('row', focused);
-  }
+  // Live time cells change every poll. Skip serializing thousands of old cells before replacing them.
+  body.innerHTML = rows.map(rowHtml).join('');
+  refocus('row', focused);
 }
 
-/** Shows a tab: with its own filters as last left, or, from a batch card, with only that batch's rows. */
-export function switchTab(next: Tab, batch?: number): void {
-  filtersByTab[page.tab] = currentFilters();
+export function switchTab(next: Tab, batch?: string): void {
   page.tab = next;
-  setFilters(batch === undefined ? filtersByTab[next] ?? {} : {});
-  // (with one batch only, "All batches" already is that batch)
-  if (batch !== undefined && batchChoice.options.length > 2) batchChoice.value = String(batch);
+  if (batch !== undefined) {
+    resetFilters();
+    if (batchChoice.options.length > 2) batchChoice.value = batch;
+  }
   renderTable();
   scroller.scrollTop = 0;
 }
 
 /** Offers each batch the rows come from in the batch filter, newest first, keeping the choice made if it's still there. */
-export function setBatchChoices(batches: number[]): void {
+export function setBatchChoices(batches: string[]): void {
+  const sizes = filterBoxes.sizeFilter;
+  const ranges = '<option value="">All sizes</option>' + Object.entries(page.workers?.bands ?? {}).map(([id, [, , label]]) =>
+    `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`).join('');
+  if (sizes.innerHTML !== ranges) {
+    const selected = sizes.value;
+    sizes.innerHTML = ranges;
+    sizes.value = selected;
+  }
+  const solver = filterBoxes.solverFilter;
+  const previous = solver.value;
+  const names = [...new Set(page.rows.flatMap(row => [row.agent, row.model, ...row.path]).filter(Boolean))].sort();
+  const choices = '<option value="">All agents</option>' +
+    names.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
+  if (solver.innerHTML !== choices) {
+    solver.innerHTML = choices;
+    solver.value = names.includes(previous) ? previous : '';
+  }
   const chosen = batchChoice.value;
   const options = '<option value="">All batches</option>' +
-    batches.map(n => `<option value="${Number(n)}">Batch ${Number(n)}</option>`).join('');
+    batches.map(n =>
+      `<option value="${escapeHtml(n)}">${escapeHtml(n.replace(/-(?=\d+$)/, ' · Batch '))}</option>`).join('');
   if (batchChoice.innerHTML !== options) {
     batchChoice.innerHTML = options;
-    batchChoice.value = batches.includes(Number(chosen)) ? chosen : '';
+    batchChoice.value = batches.includes(chosen) ? chosen : '';
   }
 }
 
 /** Draws the tabs and the guide, and makes the tabs and filters work. */
 export function setUpTable(): void {
   tabsBar.innerHTML = TABS.map(tab => `<button data-tab="${tab}">${tab}</button>`).join('');
-  const words = { ...TAB_NOTES, ...GUIDE };
+  const words = { ...Object.fromEntries(TABS.map(tab => [LABELS[tab], TAB_NOTES[tab]])), ...GUIDE };
   byId('definitions', HTMLElement).innerHTML = Object.entries(words)
-    .map(([word, meaning]) => `<dt>${escapeHtml(word === 'Released' ? 'Returned' : word)}</dt><dd>${escapeHtml(meaning)}</dd>`)
+    .map(([word, meaning]) => `<dt>${escapeHtml(word)}</dt><dd>${escapeHtml(meaning)}</dd>`)
     .join('');
 
   tabsBar.addEventListener('click', event => {
     const tab = TABS.find(t => t === eventTarget(event, '[data-tab]', HTMLElement)?.dataset.tab);
     if (tab) switchTab(tab);
   });
-  byId('facets', HTMLElement).addEventListener('input', () => {
+  head.innerHTML = columns.map((c, i) =>
+    `<th scope="col"${c.text ? ' class="left"' : ''}><button data-sort="${i}">${c.label}</button></th>`).join('');
+  function redraw(): void {
     renderTable();
     scroller.scrollTop = 0;
+  }
+  head.addEventListener('click', event => {
+    const button = eventTarget(event, '[data-sort]', HTMLButtonElement);
+    const column = columns[Number(button?.dataset.sort)];
+    if (!column) return;
+    const old = sorts[page.tab];
+    const ascending = old?.column === column ? !old.ascending : !!column.text && column.label !== 'Best match';
+    sorts[page.tab] = { column, ascending };
+    redraw();
+  });
+  for (const box of Object.values(filterBoxes)) box.addEventListener('input', redraw);
+  byId('queueOrder', HTMLButtonElement).addEventListener('click', () => {
+    sorts[page.tab] = null;
+    redraw();
   });
   byId('reset', HTMLButtonElement).addEventListener('click', () => {
-    setFilters({});
-    renderTable();
-    scroller.scrollTop = 0;
+    resetFilters();
+    sorts[page.tab] = page.tab === 'Active' ? defaultSort : null;
+    redraw();
   });
 }

@@ -328,7 +328,7 @@ def decoded(out):
     return r
 
 
-def feedback(out, packet_text='', repeated=False):
+def feedback(out, packet_text='', repeated=False, frontier=False):
     """What the model is told of a compile (the only way a compile's output reaches it), with every path on this PC and
     anything shaped like a key blanked: cl quotes file names, and a model can make it print more."""
     out = decoded(out)
@@ -359,7 +359,15 @@ def feedback(out, packet_text='', repeated=False):
             extra += harness_feedback.moved(shown, ' '.join(extra))
         if not diff and not exact:
             shown = [l for l in rows if l.startswith('**')] or ['No differing words printed. Check size and symbol.']
-        more = '\n(%d more not shown)' % (len(shown) - 40) if len(shown) > 40 else ''
+        limit = 96 if frontier else 40
+        more = '\n(%d more not shown)' % (len(shown) - limit) if len(shown) > limit else ''
+        if frontier and more:
+            shown = shown[:72] + [more.strip()] + shown[-24:]
+            more = ''
+        else:
+            shown = shown[:limit]
+        if frontier and not exact and marks and not repeated:
+            extra.append(harness_feedback.neighborhoods(rows, marks))
         text = '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (
-            summ[-1], a, at, '\n'.join(regs + shown[:40] + extra), more)
+            summ[-1], a, at, '\n'.join(regs + shown + extra), more)
     return config.scrub(config.paths(text))

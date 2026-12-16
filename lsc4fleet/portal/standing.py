@@ -2,6 +2,7 @@
 whom (sizes, from holders.py)."""
 import collections, csv, glob, io, json, os, re, statistics, time
 from lsc4fleet.core import config
+from lsc4fleet.core.function_sizes import SIZES
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.portal import page_state
 
@@ -23,10 +24,6 @@ def my_cpp_code():
     matched = {l.split(',')[0].upper() for l in page_state.run(['git', '-C', config.CPP_CLONE, 'show', 'origin/main:matches.csv']).splitlines()[1:]}
     addrs = {a.upper() for a in added} & matched
     return {'fns': len(addrs), 'bytes': sum(sizes.get(a, 0) for a in addrs), 'unsized': sum(a not in sizes for a in addrs)}
-
-
-SIZES = [(0, 32, 'up to 32 B'), (33, 64, '33-64 B'), (65, 128, '65-128 B'), (129, 192, '129-192 B'), (193, 256, '193-256 B'),
-         (257, 512, '257-512 B'), (513, 1024, '513 B-1 KB'), (1025, 2048, '1-2 KB'), (2049, 4096, '2-4 KB'), (4097, None, 'over 4 KB')]
 
 
 def by_size(index, matched, results, spans, held=None, sdk=frozenset()):

@@ -376,7 +376,8 @@ def selftest_wait():
         assert board_payload.dest(ags[0]) == 'litellm  openrouter/x' and board_payload.dest(dict(ags[0], connect='direct')) == 'direct  ' and \
             board_payload.dest({'connect': 'direct', 'litellm_model': 'z'}) == 'direct  z'   # unchanged for an agent off LiteLLM
         ags[:] = [{'name': 'b', 'connect': 'direct', 'base_url': '', 'keys': []}]
-        new = map_commands.add_agent(ags, config.PRESETS, 'mikus')[0][-1]   # a preset's own settings come with it
+        preset = dict(connect='direct', defaults=dict(loop='search', jobs=10, usd_per_hour=13, stream=True))
+        new = map_commands.add_agent(ags, {'example': preset}, 'example')[0][-1]
         assert (new['loop'], new['jobs'], new['usd_per_hour'], new['stream']) == ('search', 10, 13, True), new
         assert map_commands.add_agent(ags, P, 'opencode-free')[1] == 'opencodefree' and map_commands.add_agent(ags, P, 'opencode-free')[0][-1]['connect'] == 'opencode-cli'
         # paths: typed on the map they wait; the board learns only that one waits, never the path
