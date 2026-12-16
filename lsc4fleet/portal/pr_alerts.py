@@ -1,5 +1,5 @@
 """Pull requests: the fleet's open and recent PRs on both repos (the prs collector), and a desktop alert when
-one is merged, closed, or held by a comment the agents never read."""
+one is merged or closed. A comment that holds one shows in full on the Agents page, with no alert."""
 import json, os, re, subprocess, sys, time
 from lsc4fleet.core import config, pinning
 from lsc4fleet.portal import page_state
@@ -28,13 +28,13 @@ def pr_changes(seen, key, prs):
 
 def held(p, me):
     """The newest comment on an open PR from someone else since its last commit, or None: the checker's hold or a
-    reviewer's question, which the agents never read, so the page and a toast tell you."""
+    reviewer's question, which the agents never read, so the Agents page shows it in full."""
     since = max((c.get('committedDate') or '' for c in p.get('commits') or []), default='')
     later = [c for c in p.get('comments') or [] if (c.get('author') or {}).get('login') != me and c['createdAt'] > since]
     if not later:
         return None
     c = later[-1]
-    return {'by': c['author']['login'], 'text': c['body'].strip().split('\n')[0][:300], 'url': c.get('url') or p.get('url')}
+    return {'text': c['body'].strip()[:3000], 'url': c.get('url') or p.get('url')}
 
 
 TOAST = r'''
@@ -68,7 +68,7 @@ def alert(kind, repo, title, n=None, url=None):
         page_state.LATEST['alerts'].append({'id': NEXT_ID[0], 'kind': kind, 'repo': repo, 'n': n, 'title': title, 'url': url,
                             't': time.time()})
         del page_state.LATEST['alerts'][:-30]
-    head = {'merged': 'PR merged', 'closed': 'PR closed without merging', 'held': 'PR held: read the comment'}.get(kind, kind)
+    head = {'merged': 'PR merged', 'closed': 'PR closed without merging'}.get(kind, kind)
     toast('%s: %s #%s' % (head, repo, n) if n else head, title)
 
 
@@ -90,10 +90,7 @@ def prs():
         mine = {p['number']: p for p in json.loads(page_state.run(['gh', 'pr', 'list', '-R', repo, '--author', ME, '--state', 'open',
                                                         '--limit', '30', '--json', 'number,url,comments,commits']))}
         for r in rows:
-            h = r['held'] = held(mine[r['number']], ME) if r['number'] in mine else None
-            if h and 'held:' + h['url'] not in SEEN:   # once per comment (again after a restart: it still waits on you)
-                SEEN['held:' + h['url']] = 1
-                alert('held', key, h['text'], r['number'], h['url'])
+            r['held'] = held(mine[r['number']], ME) if r['number'] in mine else None   # on the Agents page, no toast
         claims = json.loads(page_state.run(['gh', 'issue', 'list', '-R', repo, '--assignee', ME, '--state', 'open', '--limit', '20',
                                  '--json', 'number,title,updatedAt,url']))
         out[key] = {'repo': repo, 'prs': rows, 'claims': claims}

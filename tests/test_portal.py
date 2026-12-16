@@ -2,7 +2,7 @@
 import http.client, http.server, json, os, sys, tempfile, threading, unittest
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
-from lsc4fleet.portal import batch_views, page_state, portal_build, server, worker_view
+from lsc4fleet.portal import batch_views, page_state, portal_build, pr_alerts, server, worker_view
 
 
 def result(addr, score, exact=False):
@@ -54,6 +54,22 @@ class BatchHistory(unittest.TestCase):
 
     def test_a_missing_state_file_is_no_history(self):
         self.assertEqual(batch_views.batch_history(tempfile.gettempdir() + '/no-such-fleet-state-*.json'), {})
+
+
+class HeldPRs(unittest.TestCase):
+    def test_a_held_pr_raises_no_alert(self):
+        lists = [[{'number': 5, 'title': 't', 'state': 'OPEN', 'isDraft': False, 'createdAt': 'x', 'mergedAt': None,
+                   'closedAt': None, 'url': 'u', 'body': '', 'headRefName': 'b'}], [],
+                 [{'number': 5, 'url': 'u', 'commits': [], 'comments': [
+                     {'author': {'login': 'team'}, 'createdAt': '2026-12-15T06:30:00Z', 'body': 'held',
+                      'url': 'c'}]}], []]
+        with mock.patch.object(page_state, 'REPOS', {'cpp': 'o/r'}), \
+                mock.patch.object(pr_alerts.config, 'me', lambda: 'me'), \
+                mock.patch.object(page_state, 'run', lambda cmd: json.dumps(lists.pop(0))), \
+                mock.patch.object(pr_alerts, 'alert') as alert:
+            out = pr_alerts.prs()
+        self.assertEqual(out['cpp']['prs'][0]['held'], {'text': 'held', 'url': 'c'})
+        alert.assert_not_called()
 
 
 class Pages(unittest.TestCase):

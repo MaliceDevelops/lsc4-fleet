@@ -84,7 +84,7 @@ def selftest():
         {'author': {'login': 'PVCPC'}, 'createdAt': '2026-12-15T04:00:00Z', 'body': 'fixed since', 'url': 'b'}]}
     assert pr_alerts.held(p, 'me') is None   # your own note, and one older than your last push: nothing waits on you
     p['comments'].append({'author': {'login': 'PVCPC'}, 'createdAt': '2026-12-15T06:30:00Z', 'body': 'Two rows are refused\nmore', 'url': 'c'})
-    assert pr_alerts.held(p, 'me') == {'by': 'PVCPC', 'text': 'Two rows are refused', 'url': 'c'}
+    assert pr_alerts.held(p, 'me') == {'text': 'Two rows are refused\nmore', 'url': 'c'}   # in full, naming no one
     import urllib.error   # the pass: kept over restarts where only this user can read it; /api/* needs it
     td, kt = tempfile.mkdtemp(), config.token_file
     config.token_file = lambda port: td + '/lsc4-fleet/portal-%d.token' % port
