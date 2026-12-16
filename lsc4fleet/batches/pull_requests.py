@@ -195,7 +195,9 @@ def unblock(ag):
     if not mine or time.time() - LOOKED.get(ag.name, 0) < LOOK_SECS:
         return
     LOOKED[ag.name] = time.time()
-    for p in json.loads(common.sh(['gh', 'pr', 'list', '-R', common.CPP, '--author', '@me', '--state', 'open', '--limit', '200',
+    # 40, not 200: `commits` asks for every commit's authors, and 200 PRs came to 1,000,000 nodes, past GitHub's
+    # 500,000, so the whole call failed (12-16: "requesting up to 1,000,000 possible nodes")
+    for p in json.loads(common.sh(['gh', 'pr', 'list', '-R', common.CPP, '--author', '@me', '--state', 'open', '--limit', '40',
                             '--json', 'number,isDraft,mergeable,headRefOid,author,comments,commits']) or '[]'):
         b = mine.get(p['number'])
         if b and not p['isDraft'] and p['mergeable'] == 'CONFLICTING' and p['headRefOid'] == b['tip']:   # (else someone works on it)
