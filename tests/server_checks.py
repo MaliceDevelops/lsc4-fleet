@@ -47,6 +47,11 @@ def selftest():
     # who holds each row left (holders.py): counted per size, matched rows never
     v = standing.by_size(idx, {'82000000'}, res, spans, {'82000000': 'open', '82000004': 'yours', '82000008': 'network', '8200000C': 'open'})
     assert v[0]['held'] == {'yours': 1} and v[1]['held'] == {} and v[2]['held'] == {'network': 1} and v[-1]['held'] == {'open': 1}
+    # SDK or linker (sdk_supplied.csv): no C++ to write, so counted on its own and held by no one; matched stays matched
+    v = standing.by_size(idx, {'82000000'}, res, spans, {'82000004': 'not_out', '8200000C': 'open'},
+                         sdk={'82000004', '82000000'})
+    assert (v[0]['sdk'], v[0]['sdk_bytes'], v[0]['held'], v[0]['matched']) == (1, 30, {}, 1) and v[-1]['sdk'] == 0, v[0]
+    assert v[-1]['held'] == {'open': 1} and standing.by_size(idx, set(), [], {})[0]['sdk'] == 0
     # your matches: every file you added to C++ main that is still matched, from git history (a PR's file list stops at 100)
     g, kw, kr, km = tempfile.mkdtemp().replace('\\', '/'), config.CPP_CLONE, config.RUST_CLONE, config.me
     git = lambda *a, who='Tester': page_state.run(['git', '-C', g, *a], env=dict(os.environ, GIT_AUTHOR_NAME='T', GIT_COMMITTER_NAME='T',

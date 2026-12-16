@@ -1,6 +1,7 @@
 // The "Matched so far" card: your matches on C++ main, the whole project's matched functions and code, and every
-// function size as a bar of who holds what (matched, yours, open to you, held by others, not available), with
-// Muse's record at that size, then every size together (all the functions left). The portal rereads these every 5 minutes (standing.py, holders.py).
+// function size as a bar of who holds what (matched, SDK or linker, yours, open to you, held by others, not
+// available), with Muse's record at that size, then every size together (all the functions left). The portal rereads
+// these every 5 minutes (standing.py, holders.py).
 
 import type { HolderKind, PortalState, SizeRow } from '../shared/api-types.js';
 import { byId } from '../shared/dom.js';
@@ -8,13 +9,14 @@ import { sayWhy, showCard } from '../shared/loading.js';
 import { escapeHtml, formatCount, percentOf } from '../shared/text.js';
 
 /** The parts of a size's bar, in order: what each holds, its name, and what it means. */
-type Part = 'matched' | 'yours' | 'open' | 'others' | 'out';
+type Part = 'matched' | 'sdk' | 'yours' | 'open' | 'others' | 'out';
 const PARTS: [part: Part, name: string, meaning: string][] = [
   ['matched', 'Matched', 'Matched on C++ main'],
+  ['sdk', 'SDK or linker', 'No C++ to write: the SDK libraries or the linker supply it (sdk_supplied.csv)'],
   ['yours', 'Yours now', 'A fleet batch runs it, a first-list queues it, or you claimed it'],
   ['open', 'Open to you', 'Free for you to claim now, tried before or not'],
   ['others', 'Held by others', "Someone else's live claim, or another manager's hand-out"],
-  ['out', 'Not available', 'Network (not handed out yet), named in an open pull request, or SDK-supplied / not here yet'],
+  ['out', 'Not available', 'Network (not handed out yet), named in an open pull request, or not here yet'],
 ];
 
 /** Bytes, short: 950 B, 12 KB, 1.25 MB. */
@@ -42,13 +44,14 @@ function readAge(state: PortalState, collector: string): string {
   return at ? `read ${Math.max(0, Math.round((state.now - at) / 60))}m ago` : 'reading…';
 }
 
-/** How many functions of a size each part of its bar holds; only `matched` until holders.py has been read. */
+/** How many functions of a size each part of its bar holds; only `matched` and `sdk` until holders.py has been read. */
 function partsOf(size: SizeRow): Partial<Record<Part, number>> {
   const held = size.held;
-  if (!held) return { matched: size.matched };
+  if (!held) return { matched: size.matched, sdk: size.sdk };
   const count = (...kinds: HolderKind[]) => kinds.reduce((n, kind) => n + (held[kind] ?? 0), 0);
   return {
     matched: size.matched,
+    sdk: size.sdk,
     yours: count('yours'),
     open: count('open'),
     others: count('handout', 'claimed'),
@@ -64,14 +67,15 @@ function allSizes(sizes: SizeRow[]): SizeRow {
   return {
     label: 'All sizes', hi: null, total: sum(size => size.total), bytes: sum(size => size.bytes),
     matched: sum(size => size.matched), matched_bytes: sum(size => size.matched_bytes),
+    sdk: sum(size => size.sdk), sdk_bytes: sum(size => size.sdk_bytes),
     held: sizes.every(size => size.held)
       ? Object.fromEntries(kinds.map(kind => [kind, sum(size => size.held?.[kind] ?? 0)])) : null,
     muse: tried ? { tried, exact: sum(size => size.muse?.exact ?? 0), compiles: 0, minutes: null } : null,
   };
 }
 
-/** One size's row: its bar, its share matched, what is left, and Muse's record there. `all`: the every-size row,
- *  set apart, whose Muse figure has no typical compiles or minutes (they don't add up across sizes). */
+/** One size's row: its bar, its share matched, what is left (with C++ to write), and Muse's record there. `all`: the
+ *  every-size row, set apart, whose Muse figure has no typical compiles or minutes (they don't add up across sizes). */
 function sizeRowHtml(size: SizeRow, all = false): string {
   const parts = partsOf(size);
   const sorted = Object.values(parts).reduce((n, v) => n + v, 0);
@@ -93,7 +97,7 @@ function sizeRowHtml(size: SizeRow, all = false): string {
   return `<div class="sizeRow${all ? ' all' : ''}"><b>${escapeHtml(size.label)}</b>` +
     `<div class="segbar" role="img" aria-label="${escapeHtml(label)}">${bar}</div>` +
     `<span class="pctv">${percentOf(size.matched, size.total)}</span>` +
-    `<span class="sub">${formatCount(size.total - size.matched)} left` +
+    `<span class="sub">${formatCount(size.total - size.matched - size.sdk)} left` +
     (size.held ? ` · <b>${formatCount(parts.open ?? 0)}</b> open to you` : '') + '</span>' +
     `<span class="sub" title="${escapeHtml(museTitle)}">` +
     (muse ? `Muse <b>${percentOf(muse.exact, muse.tried)}</b> of ${formatCount(muse.tried)} tried` : 'Muse: not tried') +

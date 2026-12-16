@@ -207,6 +207,8 @@ export interface SizeRow {
   bytes: number;
   matched: number;
   matched_bytes: number;
+  sdk: number;         // not matched, but the SDK or the linker supplies it (sdk_supplied.csv): no C++ to write
+  sdk_bytes: number;
   held: Partial<Record<HolderKind, number>> | null;   // null until holders.py has been read
   /** Muse's latest try on each row it tried: how many, how many exact, typical compiles and minutes. */
   muse: { tried: number; exact: number; compiles: number; minutes: number | null } | null;

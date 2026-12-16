@@ -29,8 +29,9 @@ SIZES = [(0, 32, 'up to 32 B'), (33, 64, '33-64 B'), (65, 128, '65-128 B'), (129
          (257, 512, '257-512 B'), (513, 1024, '513 B-1 KB'), (1025, 2048, '1-2 KB'), (2049, 4096, '2-4 KB'), (4097, None, 'over 4 KB')]
 
 
-def by_size(index, matched, results, spans, held=None):
-    """Every function with code, by size: how many, how many matched on C++ main, and Muse's record there (each row's
+def by_size(index, matched, results, spans, held=None, sdk=frozenset()):
+    """Every function with code, by size: how many, how many matched on C++ main, how many of the rest the SDK or the
+    linker supplies (`sdk`, sdk_supplied.csv: no C++ to write, so held by no one), and Muse's record there (each row's
     latest try: matched or not, compiles, minutes from its first event to its last). `index` is functions.csv's text,
     `results` the batches' results oldest first, `spans` address -> seconds, `held` holders.py's address -> who holds it."""
     rows = [(r['address'].upper(), int(r['size'] or 0)) for r in csv.DictReader(io.StringIO(index))
@@ -43,9 +44,12 @@ def by_size(index, matched, results, spans, held=None):
         mine = [(a, n) for a, n in rows if lo <= n and (hi is None or n <= hi)]
         tried = [last[a] for a, _ in mine if a in last]
         mins = [spans[a] / 60 for a, _ in mine if a in last and a in spans]
+        supplied = [(a, n) for a, n in mine if a in sdk and a not in matched]
         out.append({'label': label, 'hi': hi, 'total': len(mine), 'bytes': sum(n for _, n in mine),
                     'matched': sum(a in matched for a, _ in mine), 'matched_bytes': sum(n for a, n in mine if a in matched),
-                    'held': dict(collections.Counter(held[a] for a, _ in mine if a not in matched and a in held)) if held else None,
+                    'sdk': len(supplied), 'sdk_bytes': sum(n for _, n in supplied),
+                    'held': dict(collections.Counter(held[a] for a, _ in mine if a not in matched and a not in sdk
+                                                     and a in held)) if held else None,
                     'muse': {'tried': len(tried), 'exact': sum(bool(r.get('exact')) for r in tried),
                              'compiles': statistics.median(r.get('runs') or 0 for r in tried),
                              'minutes': round(statistics.median(mins), 1) if mins else None} if tried else None})
@@ -80,8 +84,10 @@ def holders():
 
 def sizes():
     index = page_state.run(['git', '-C', config.RUST_CLONE, 'show', 'origin/main:rust/docs/function-index/functions.csv'])
-    matched = {l.split(',')[0].upper() for l in page_state.run(['gh', 'api', 'repos/%s/contents/matches.csv' % page_state.REPOS['cpp'], '-H',
-                                                      'Accept: application/vnd.github.raw']).splitlines()[1:]}
+    raw = lambda name: page_state.run(['gh', 'api', 'repos/%s/contents/%s' % (page_state.REPOS['cpp'], name), '-H',
+                                       'Accept: application/vnd.github.raw']).splitlines()[1:]   # (past the header)
+    matched = {l.split(',')[0].upper() for l in raw('matches.csv')}
+    sdk = {l.split(',')[0].upper() for l in raw('sdk_supplied.csv')}   # what the leaderboard calls SDK or linker
     st = '%s/fleet-state-muse.json' % page_state.STATE_DIR
     results = [b['results'] for b in page_state.read_json(st).get('muse', [])] if os.path.exists(st) else []
     span = {}   # address -> (first, last) event time of its latest run on any Muse key
@@ -99,4 +105,4 @@ def sizes():
         for a, v in seen.items():
             if v[1] > span.get(a, (0, 0))[1]:
                 span[a] = v
-    return by_size(index, matched, results, {a: v[1] - v[0] for a, v in span.items()}, holders())
+    return by_size(index, matched, results, {a: v[1] - v[0] for a, v in span.items()}, holders(), sdk)
