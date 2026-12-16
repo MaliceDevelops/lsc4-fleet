@@ -12,17 +12,18 @@ Use it when the model's replies take much longer than a compile does: a slow or 
 
 **Settings → Agents → Harness profile** controls the information sent to a model in either loop. Save and restart the fleet
 to apply a change. Each agent and helper can have its own profile. The profile leaves the compile budget and EXACT
-check unchanged. Frontier uses more input tokens, especially when a CLI receives the conversation again on every turn.
+check unchanged.
 
-- **Auto by model** is the default. It picks Frontier when the model ID contains Astra or Fable as a separate word,
-  ignoring case. With LiteLLM it checks the upstream model. For other IDs, aliases and blank CLI defaults it picks
-  Standard. Select a profile explicitly if a provider hides the model behind an alias.
-- **Standard** includes up to two matched examples and up to 40 aligned differences.
-- **Frontier** includes up to six matched examples within 20,000 characters. It prioritizes direct callees and
-  functions that share calls or instruction sequences. It shows up to 96 aligned differences, including the tail of
-  long listings, and up to six windows of instructions around mismatches.
-- **Standard (rust retrieval)** and **Frontier (rust retrieval)** each add one Rust function as a guide to behavior.
-  Both preserve the example and feedback limits of the selected base profile. Select either explicitly.
+- **Standard** (`standard`) is the default for every model. It includes up to two matched examples and up to 40
+  aligned differences.
+- **Extended context (alpha)** (`frontier`) includes up to six matched examples within 20,000 characters. It
+  prioritizes direct callees and functions that share calls or instruction sequences. It shows up to 96 aligned
+  differences, including the tail of long listings, and up to six windows of instructions around mismatches. It uses
+  more input tokens, especially when a CLI receives the conversation again on every turn. It has not been intensively
+  tested: please share feedback in the #contributors Discord channel.
+- **Standard (rust retrieval)** (`standard-rust`) and **Extended context + rust retrieval (alpha)** (`frontier-rust`)
+  each add one Rust function as a guide to behavior. Both preserve the example and feedback limits of their base
+  profile.
   The model still uses the game listing to determine C++ types, layout and calling conventions. The harness reads
   the index, exclusions and cited source at the same locally fetched Rust `origin/main` commit. It accepts functions
   marked `checked` or `ported` whose documentation identifies this address, skipping known stand-ins and wrong ports.
@@ -38,13 +39,15 @@ symbol, flags and recent experiments alongside the saved source. A changed file 
 at an 80% match threshold. You can change the threshold or turn sharing off under **Run settings**. Agents can
 still read shared misses when sharing is off.
 
-On a close seed or after two replies without improvement, Frontier can add up to 16 related changes from the C++ team's
+On a close seed or after two replies without improvement, Extended context can add up to 16 related changes from the C++ team's
 issue #428, within about 4,000 characters. The current source must match at least 80% by position or alignment.
 Treat those reports as suggestions. The fleet uses the installed GitHub CLI to refresh a shared six-hour cache in the
 background for the default C++ repository. A cold cache or an unavailable issue can leave the current request without
 these examples. The work continues.
 
-In settings JSON, set `harness_profile` to `standard`, `standard-rust`, `frontier`, `frontier-rust` or `auto`.
+In settings JSON, set `harness_profile` to `standard`, `standard-rust`, `frontier` or `frontier-rust`. The older value
+`auto` is still accepted and means `standard`. Settings and `--harness-profile` don't ask for the confirmation the
+settings page does before an alpha profile.
 For one script run, use `--harness-profile standard-rust` or `--harness-profile frontier-rust` to try retrieval.
 Seeding defaults on and `--no-seed` disables it for that run.
 The completion event records `harness_profile`, `related_fixes` and compile counts alongside the verdict.

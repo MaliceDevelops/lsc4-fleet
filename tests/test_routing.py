@@ -73,19 +73,21 @@ class TestRouting(unittest.TestCase):
         def profiles():
             with patch.object(config, 'keys', return_value={}):
                 return [i['harness_profile'] for i in config.workers().values()]
-        self.assertEqual(profiles(), ['frontier', 'standard', 'frontier'])
+        self.assertEqual(profiles(), ['standard', 'standard', 'frontier'])   # Astra gets no alpha profile unasked
         settings_api.save_settings(dict(agent_updates=dict(first=dict(harness_profile='auto'),
                                                           owner=dict(api_model='astral', model='fable'))))
-        self.assertEqual(profiles(), ['standard', 'frontier', 'frontier'])
+        self.assertEqual(profiles(), ['standard', 'standard', 'frontier'])
         for profile in ('standard-rust', 'frontier-rust'):
             settings_api.save_settings(dict(agent_updates=dict(first=dict(harness_profile=profile))))
             self.assertEqual(profiles(), ['standard', profile, 'frontier'])
             settings_api.save_settings(dict(agents=config.load()['agents']))
             self.assertEqual(profiles()[1], profile)
         settings_api.save_settings(dict(agent_updates=dict(first=dict(harness_profile='auto'))))
-        self.assertEqual(profiles()[1], 'frontier')
+        self.assertEqual(profiles()[1], 'standard')
         self.assertEqual(config.load()['agents'][0]['loop'], 'search')
-        self.assertEqual(config.harness_profile(dict(connect='litellm', litellm_model='anthropic/claude-fable-5-2')), 'frontier')
+        for agent in (dict(api_model='claude-fable-5-2'), dict(api_model='claude-fable-5-2', harness_profile='auto'),
+                      dict(connect='litellm', litellm_model='openai/gpt-6.3-astra')):
+            self.assertEqual(config.harness_profile(agent), 'standard')
         with self.assertRaises(ValueError):
             settings_api.save_settings(dict(agent_updates=dict(first=dict(harness_profile='oops'))))
 

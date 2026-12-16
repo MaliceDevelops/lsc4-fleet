@@ -393,7 +393,8 @@ def main():
     ap.add_argument('--max-tokens', type=int, default=24000)
     ap.add_argument('--seed-ab', action='store_true', help='compare adaptive and always-seeded second passes')
     ap.add_argument('--seed', action=argparse.BooleanOptionalAction, default=True, help='recompile previous attempts (default on)')
-    ap.add_argument('--harness-profile', choices=config.HARNESS_PROFILES, help='override this worker for this run')
+    ap.add_argument('--harness-profile', choices=config.HARNESS_PROFILES,
+                    help='override this worker for this run; frontier ids are Extended context (alpha), more input tokens')
     ap.add_argument('--passes', type=int, default=1)  # fresh conversations, retaining the best across passes
     args = ap.parse_args()
     if args.harness_profile:

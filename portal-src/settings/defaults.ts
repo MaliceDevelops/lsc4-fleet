@@ -12,19 +12,13 @@ export function baseName(presetKey: string, model: string): string {
   return family || presetKey.replace(/[^a-z0-9]/g, '');
 }
 
-/** Resolve Auto as config.harness_profile does, including models behind a LiteLLM route. */
-export function automaticProfile(agent: AgentSettings): string {
-  const id = (agent.connect === 'litellm' && agent.litellm_model) || agent.api_model || '';
-  return /(?:^|[^a-z0-9])(?:astra|fable)(?![a-z0-9])/i.test(id) ? 'Frontier' : 'Standard';
-}
-
 export function fieldDefaults(agent: AgentSettings, preset?: Preset): Partial<AgentSettings> {
   const initial = initialFields(agent.connect, preset);
   return {
     name: baseName(agent.connect.endsWith('-cli') ? agent.connect : agent.preset ?? agent.connect, agent.api_model ?? ''),
     connect: preset?.connect ?? agent.connect, api_model: preset?.api_model ?? '', base_url: preset?.base_url ?? '',
     litellm_model: preset?.litellm_model ?? '', model: agent.api_model || agent.connect,
-    helps: '', harness_profile: 'auto', effort: '', adaptive: false, rolling: false,
+    helps: '', harness_profile: 'standard', effort: '', adaptive: false, rolling: false,
     ramp: 5, loop: '', runs: 0, early_stop: 0, near_pct: 80,
     stream: false, usd_per_hour: 0, max_tokens: 24000, close: 5, close_pct: 95, group: 5, turns: 10,
     keep: 20, keep_week: 10, pr_rows: agent.rolling ? 20 : 0,
@@ -33,7 +27,6 @@ export function fieldDefaults(agent: AgentSettings, preset?: Preset): Partial<Ag
 }
 
 export function defaultLabel(agent: AgentSettings, key: keyof AgentSettings, value: unknown, option?: string): string {
-  if (key === 'harness_profile' && value === 'auto') return `Auto (${automaticProfile(agent)})`;
   if (key === 'effort' && !value) return 'Provider choice';
   if (key === 'api_model' && !value) return agent.connect.endsWith('-cli') ? 'CLI default' : 'Enter a model ID';
   if (option) return option;

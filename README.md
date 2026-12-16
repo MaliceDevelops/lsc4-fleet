@@ -12,10 +12,11 @@ something else.
   Use **Model defaults** to restore the suggestion or pick any sizes. Smaller functions come first within the selection.
   For each range you can send the first try to another agent and send misses to a fallback. The original agent
   owns the claim and PR. See [routing examples](docs/ROLLING.md#work-routing).
-- In **Settings → Agents → Harness profile**, **Auto by model** uses **Frontier** for Astra and Fable and **Standard**
-  for other model IDs. All profiles recompile previous near misses. Frontier adds more matched examples, instruction
-  context and related fixes. Choose **Standard (rust retrieval)** or **Frontier (rust retrieval)** to include the
-  function's Rust implementation when available.
+- **Settings → Agents → Harness profile** is **Standard** for every model unless you choose another. All profiles
+  recompile previous near misses. **Extended context (alpha)** adds more matched examples, instruction context and
+  related fixes. It uses more input tokens and has not been intensively tested; please share feedback in the
+  #contributors Discord channel. **Standard (rust retrieval)** and **Extended context + rust retrieval (alpha)** also
+  include the function's Rust implementation when available.
   [Choosing a profile](docs/SEARCH-LOOP.md#harness-profiles) covers the tradeoffs.
 - With the portal running, open [Settings](http://127.0.0.1:8787/settings.html?demo) or
   [Agents](http://127.0.0.1:8787/agents.html?demo) with sample data. Saved demo edits follow you between
