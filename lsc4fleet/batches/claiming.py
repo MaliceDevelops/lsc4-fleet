@@ -13,7 +13,7 @@ def claim(ag):
     count = claim_size(ag)
     if not count or not function_sizes.ranges(function_sizes.for_agent(ag.name)):
         return
-    common.doing(ag, 'claiming %d rows: nextbatch reads every open C++ issue (about a minute)' % count)
+    common.doing(ag, 'claiming %d rows: nextbatch reads every open C++ issue (under a minute)' % count)
     try:
         claim_rows(ag)
     finally:
@@ -73,7 +73,47 @@ def retry_rank(paths, full=10 ** 9):
     return rank
 
 
-def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYTES, strict=False, ranges=None):
+def fast_picker(src):
+    """Speed up the fleet's copy of nextbatch.py without changing its picks.
+
+    The appended code in picker_fast.py shadows its slow GitHub reads (it runs before nextbatch's main guard); the
+    exact-text swaps reuse data already read and skip the post-claim full re-read of every issue.
+    """
+    swaps = (
+        ("    claims = lambda: cpp_claims(gh_json('issue', 'view', n, '-R', CPP, '--json', 'comments')['comments'], "
+         "now) if h['number'] else {}",
+         "    claims = lambda: cpp_claims((h['comments'] if h.get('comments') is not None else gh_json("
+         "'issue', 'view', n, '-R', CPP, '--json', 'comments')['comments']), now) if h['number'] else {}"),
+        ("        sysmap = systems_map(open_batches())\n"
+         "        _, systems = owners(reserving(handouts(REPO)), sysmap)",
+         "        systems = cpp_systems()"),
+        ("    matched = {x.upper() for x in HEX.findall(raw('matches.csv'))}\n"
+         "    nothing = {x.upper() for x in HEX.findall(raw('sdk_supplied.csv'))} | "
+         "{x.upper() for x in not_here_yet(raw('README.md'))}",
+         "    matched, nothing = cpp_inputs()"),
+        ("    now_taken = everyone(listing())", "    now_taken = everyone(recent_cpp_issues(now))"),
+        ("    if beaten := cpp_beaten(listing(), set(got), me, now):",
+         "    if beaten := cpp_beaten(recent_cpp_issues(now), set(got), me, now):"),
+        ("    index = local_csv(INDEX)\n"
+         "    skip = others | nothing | gone | {x for x in retry if x not in cpp_code(index)}",
+         "    index = local_csv(INDEX)\n"
+         "    code = cpp_code(index)\n"
+         "    skip = others | nothing | gone | {x for x in retry if x not in code}"),
+        ("if x not in gone and x in cpp_code(index)] if", "if x not in gone and x in code] if"),
+    )
+    for old, new in swaps:
+        src = src.replace(old, new)
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'picker_fast.py'),
+              encoding='utf-8') as f:
+        fast = f.read()
+    entry = "if __name__ == '__main__':"
+    if entry in src:
+        src = src.replace(entry, fast.rstrip('\n') + '\n\n\n' + entry, 1)
+    return src
+
+
+def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYTES, strict=False, ranges=None,
+                  near_priority='near'):
     """The fleet's copy of nextbatch.py: (source, whether the small-first patch applied). Its last check reads every
     open issue once instead of once per picked row (7 s each, 23 min for 200 rows). It hands out the smallest rows
     first across your systems and systems no hand-out names (other people's after them), only within the requested size ranges.
@@ -83,7 +123,9 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
     agents' cause-not-found rows). `first` (rows the user wants done now) go before every row past the table, tried or
     not. `strict` also limits picks to rows the index gives a system (not SKIP_SYSTEMS) that are code and a
     multiple of 4 bytes, unlisted ones never; and after `first`, rows up to HANDOUT_BYTES in other managers' hand-outs. A claim stops
-    at `budget`'s bytes once it has its fewest rows. Every patch is an exact-text swap, so a changed picker just isn't patched."""
+    at `budget`'s bytes once it has its fewest rows. `near_priority` puts shared near-miss rows first ('near', the
+    default), leaves them in the normal order ('normal'), or puts functions without one first ('no_near'). Every patch
+    is an exact-text swap, so a changed picker just isn't patched."""
     slow = '    if clash := [x for x in got if x in everyone(listing())]:'
     src = src.replace(slow, '    now_taken = everyone(listing())\n    if clash := [x for x in got if x in now_taken]:')
     more = "rows.append((z, int(f['size'] or 0), a))"
@@ -98,6 +140,17 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
         back = 'cpp_code(index) & (%s)' % back
     if not (index and 'NOT_YET =' in src and more in src and pick in src and later in src):
         return src, False
+    if near_priority not in function_sizes.NEAR_PRIORITY:
+        return src, False
+    if near_priority == 'normal':
+        if 'todo = near + first' not in src:
+            return src, False
+        src = src.replace('todo = near + first', 'todo = first', 1)
+    elif near_priority == 'no_near':
+        first_pick = '    got = cpp_pick(todo, taken, matched, prs, a.count)'
+        if 'todo = near + first' not in src or first_pick not in src:
+            return src, False
+        src = src.replace(first_pick, '    got = cpp_pick(without_near(todo, near), taken, matched, prs, a.count)', 1)
     size = ('\nMAX_BYTES = %d   # lsc4-fleet: no row over this many bytes\n_SIZES = {}\n_RANK = %r\n_FIRST = %r\nBYTES, LEAST = %r\n\n\ndef size(a):\n'
             '    if not _SIZES:\n' % (biggest, rank or {}, list(first), tuple(budget)) + (
             '        for f in local_csv(INDEX):\n'
@@ -129,10 +182,16 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
                 % (ranges,) + size.replace('0 < size(a) <= MAX_BYTES', 'allowed(size(a))').replace('size(a) <= MAX_BYTES', 'allowed(size(a))'))
     src = src.replace(index.group(0), index.group(0) + size, 1)
     src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if small(a) else None")
-    src = src.replace(later, later.replace('skip)', 'skip) + again(%s)' % back)
-                      .replace('todo + ', 'todo + _FIRST + ' + 'small_handouts(others - nothing - gone) + ' * strict))
-    return src.replace(pick, '    return fit([a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text '
-                                     'and small(a)], count)'), True
+    patched_later = (later.replace('skip)', 'skip) + again(%s)' % back)
+                          .replace('todo + ', 'todo + _FIRST + ' + 'small_handouts(others - nothing - gone) + ' * strict))
+    if near_priority == 'no_near':
+        patched_later = patched_later.replace('cpp_pick(todo + ', 'cpp_pick(by_near(todo + ', 1)
+        patched_later = patched_later.replace(', taken, matched, prs, a.count)',
+                                              ', near), taken, matched, prs, a.count)', 1)
+    src = src.replace(later, patched_later)
+    src = src.replace(pick, '    return fit([a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text '
+                             'and small(a)], count)')
+    return fast_picker(src), True
 
 
 def claim_wait(out):
@@ -147,7 +206,7 @@ def claim_rows(ag):
     holds.fetch_main()   # the batch's rows read the newest HOW-TO-MATCH.md, also when the last batch opened no PR
     # One claim at a time on this PC, from the fetch until nextbatch has posted its claim: two agents that read the
     # claims together would both take the same rows (nextbatch's own check after posting only frees rows another login
-    # took first, never another agent of yours). Both fleet processes share the lock file; a claim takes about a minute.
+    # took first, never another agent of yours). Both fleet processes share the lock file; a claim takes under a minute.
     with common.RUST_CLONE_LOCK, common.flock('fleet-rn', CLAIM_STALE):
         common.sh(['git', '-C', common.RUST_CLONE, *common.CRED, 'fetch', '-q', 'origin', 'main'])
         if h := holds.on_hold(now=True):   # the team changed tools/ since you OK'd it: nothing of theirs runs until you OK it
@@ -165,7 +224,8 @@ def claim_rows(ag):
                 return
             src, capped = picker_source(open(root + '/tools/nextbatch.py', encoding='utf-8').read(),
                                         retry_rank(glob.glob(common.STATE_DIR + '/fleet-state-*.json'), full_tries(ag)),
-                                        claim_budget(ag), first, ranges=ranges)
+                                        claim_budget(ag), first, ranges=ranges,
+                                        near_priority=function_sizes.near_priority(agent))
             src = guard_claim(src, stamp) if capped else None
             if not src:
                 ag.wait_until = time.time() + 600

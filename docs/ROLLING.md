@@ -65,6 +65,13 @@ step for that function. An unavailable destination is skipped. A successful matc
   fleet in this tab. Save, then switch pages to see the changes. **Reset demo** clears them.
   The demo uses no live workers, keys or claims.
 
+### Near-miss priority
+
+**Near-miss priority** in an agent's Settings run settings is a three-way choice for each new claim: **Near misses
+first** (the default) puts rows that already have a shared near miss in the C++ repo's `near-misses/` folder before
+other rows when they fit the agent's selected sizes; **No preference** leaves them in the normal order; and
+**Functions without a near miss first** puts rows with no shared near miss ahead of those with one.
+
 ### Suggested sizes for new CLI agents
 
 | Function size | Claude CLI | Codex CLI | Antigravity CLI model ID |
