@@ -1,6 +1,6 @@
 """Folder permissions: who besides you may change what the fleet runs or keeps secret (guarded), and the
 machine-wide settings folders of the Codex, OpenCode and Antigravity CLIs. An open folder waits for your OK."""
-import json, os, re, sys
+import json, os, re, subprocess, sys, time
 from lsc4fleet.core import config, pinning
 from lsc4fleet.matching import litellm_proxies
 
@@ -173,6 +173,72 @@ def acl_open(paths=None):
         if who:
             out.append(((top or p).replace('\\', '/'), who))
     return out + (pinning.changed() if paths is None else [])
+
+
+
+# Fix it for me (the settings page): each path's other accounts' rights taken away, inherited ones too (the path
+# then keeps its own copy of the rest), and you made its owner where another account owns it. Windows PowerShell's
+# own permission calls, not icacls: icacls can't name an account that's gone (an old PC's SID), and most of these
+# are. Path and accounts come in the environment, never in the script's text.
+FIX_PS = r"""$ErrorActionPreference = 'Stop'
+$T = [Security.Principal.SecurityIdentifier]   # (PowerShell's names ignore case: not $SID beside $sid)
+$sid = { param($x)
+  if ($x -like 'S-1-*') { [Security.Principal.SecurityIdentifier]$x }
+  else { ([Security.Principal.NTAccount]$x).Translate($T) } }
+$i = Get-Item -LiteralPath $env:LSC4_PATH -Force
+if ($env:LSC4_OWNER) {
+  $a = $i.GetAccessControl('Owner'); $a.SetOwner([Security.Principal.SecurityIdentifier]$env:LSC4_OWNER)
+  $i.SetAccessControl($a) }
+if ($env:LSC4_WHO) {
+  $a = $i.GetAccessControl('Access'); $a.SetAccessRuleProtection($true, $true); $i.SetAccessControl($a)
+  $a = $i.GetAccessControl('Access')
+  foreach ($w in $env:LSC4_WHO.Split('|')) { $s = & $sid $w
+    foreach ($r in @($a.GetAccessRules($true, $false, $T))) {
+      if ($r.IdentityReference -eq $s -and $r.AccessControlType -eq 'Allow') {
+        [void]$a.RemoveAccessRuleSpecific($r) } } }
+  $i.SetAccessControl($a) }"""
+
+
+def acl_plan(seen):
+    """[(path, owner SID or '', [accounts], what it does in words)] for Fix it for me: on each path the page showed
+    (acl_open). Folders that aren't there and programs whose hash changed are left out: those want your OK, not a
+    fix."""
+    sid, out = {v: k for k, v in WIDE.items()}, []
+    for p, who in seen:
+        if any(w.startswith('(') or 'may make it' in w for w in who):
+            continue
+        own = [w[:-8] for w in who if w.endswith(' (owner)')]
+        rest = [w for w in who if not w.endswith(' (owner)')]
+        why = ((['make you the owner instead of %s' % own[0]] if own else [])
+               + (['take write access away from %s' % ', '.join(rest)] if rest else []))
+        out.append((p, my_sid() if own else '', [sid.get(w, w) for w in rest], ' and '.join(why)))
+    return out
+
+
+def acl_fix(seen, apply=False):
+    """Fix it for me: the plan (acl_plan) for the list as the page showed it, in words; with apply, each path's
+    permissions saved to state/acl-backup first (icacls <its folder> /restore <file> undoes it), then FIX_PS on it. One
+    Windows refuses (an admin's folder) is said and skipped; the page's list then shows what's left."""
+    if json.loads(json.dumps(acl_open())) != seen:
+        raise ValueError('the list changed since this page showed it: look at it again')
+    plan = acl_plan(seen)
+    if not apply:
+        return ['%s: %s' % (p.replace('/', '\\'), why) for p, _, _, why in plan]
+    keep = config.STATE + '/acl-backup/%d' % time.time()
+    os.makedirs(keep, exist_ok=True)
+    done = []
+    for i, (p, owner, who, why) in enumerate(plan):
+        win = p.replace('/', '\\')
+        subprocess.run([config.WINDIR + '\\System32\\icacls.exe', win, '/save', '%s/%d.txt' % (keep, i)],
+                       capture_output=True, creationflags=config.NOWIN)
+        r = subprocess.run([pinning.exe('powershell'), '-NoProfile', '-NonInteractive', '-Command', FIX_PS],
+                           capture_output=True, text=True, errors='replace', creationflags=config.NOWIN,
+                           env=dict(os.environ, LSC4_PATH=win, LSC4_OWNER=owner, LSC4_WHO='|'.join(who)))
+        last = (r.stderr or r.stdout).strip().splitlines()[-1:] or ['?']
+        done.append('done %s: %s' % (win, why) if not r.returncode else "couldn't %s (%s): %s" % (win, why, last[0]))
+    done.append('%d of %d changed; the permissions as they were are saved in %s'
+                % (sum(d.startswith('done') for d in done), len(done), keep.replace('/', '\\')))
+    return done
 
 
 NAMES = {'codex': 'Codex', 'opencode': 'OpenCode', 'agy': 'The Antigravity CLI'}
