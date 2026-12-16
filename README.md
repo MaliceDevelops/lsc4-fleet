@@ -7,8 +7,19 @@ something else.
 - Each batch becomes one PR, with one commit per matched row.
 - With **Rolling claims** on (a switch on the agent's card), free slots get new functions while slow ones keep running: see
   [docs/ROLLING.md](docs/ROLLING.md).
-- The smallest functions are claimed first, none over 256 bytes (an agent's **Biggest function**
-  changes that). Ones your fleets missed come back after every untried one, those that used up their tries last.
+- **Work routing** on Agents lets each agent claim any combination of the ten size ranges in the progress table.
+  New Claude, Codex and Antigravity CLI agents start with suggested ranges for their model.
+  Use **Model defaults** to restore the suggestion or pick any sizes. Smaller functions come first within the selection.
+  For each range you can send the first try to another agent and send misses to a fallback. The original agent
+  owns the claim and PR. See [routing examples](docs/ROLLING.md#work-routing).
+- In **Settings → Agents → Harness profile**, **Auto by model** uses **Frontier** for Astra and Fable and **Standard**
+  for other model IDs. All profiles recompile previous near misses. Frontier adds more matched examples, instruction
+  context and related fixes. Choose **Standard (rust retrieval)** or **Frontier (rust retrieval)** to include the
+  function's Rust implementation when available.
+  [Choosing a profile](docs/SEARCH-LOOP.md#harness-profiles) covers the tradeoffs.
+- With the portal running, open [Settings](http://127.0.0.1:8787/settings.html?demo) or
+  [Agents](http://127.0.0.1:8787/agents.html?demo) with sample data. Saved demo edits follow you between
+  pages in the same tab. **Reset demo** restores the sample fleet.
 - Misses are released with the `gave up:` line JOIN.md asks for.
 - A page on your PC shows each agent, a timeline of every batch, and your PRs.
 
@@ -24,6 +35,28 @@ It works with:
 - OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent. The fleet runs
   it in an empty folder with none of your OpenCode settings, plugins or MCP servers (its home, data, cache and temp
   folders are throwaway ones too, and it loads no plugin at all), and every tool denied but reading that empty folder.
+
+## CLI accounts and limits
+
+Each fleet installation sends one model request at a time per CLI, shared by all its agents, helpers and Settings tests.
+Parallel functions can still compile while a request runs. This limit covers only processes sharing this fleet's state folder.
+Other tools and fleet installations may use the same account independently.
+
+Save an enabled Antigravity agent and open **Settings → Antigravity**. If you already signed in from the terminal,
+select **Check connection**. Otherwise, select **Sign in with Google** or **Use a sign-in code** for remote login.
+
+The fleet checks CLI versions and supported options when you approve a replacement and on first use in a worker
+process. [CLI operation and troubleshooting](docs/CLI.md) covers Antigravity transport selection, reasoning effort,
+output limits, cancellation and call timing.
+
+A recognized account or quota refusal pauses that CLI across restarts. For a known reset or Retry-After interval,
+the fleet waits until one minute after it. Otherwise resolve the sign-in or limit in the CLI, then press **Test** in
+Settings. A successful test clears the pause. A test cannot skip a known waiting period.
+
+For sustained unattended runs, use a provider-approved API key or cloud integration. Check the terms for your plan.
+These safeguards cannot guarantee account access. See [OpenAI authentication guidance](https://learn.chatgpt.com/docs/auth),
+[Claude Code usage rules](https://code.claude.com/docs/en/legal-and-compliance) and
+[Antigravity's FAQ](https://antigravity.google/docs/faq/).
 
 ## The easy way: let your agent do it
 
@@ -41,10 +74,8 @@ the fleet once you say OK. Your part:
    The settings page says so if they can (this folder, `state/`, `settings.json`, `keys.json`, the clones' tools,
    Python itself and the `uv` installed beside it, LiteLLM, your XDK's compiler and headers, the game image, and each
    program it starts from PATH: `git`, `gh`, `claude`, `codex`, `opencode`, with every PATH folder Windows searches
-   before it), listing each with who
-   can change it, and Start, Test, Dry-run and Check setup wait until you fix it or OK it once there. The OK is for the
-   list the page showed (if it changed since, the OK is refused and the page shows it again): a new folder or account
-   that can write there asks again. Each folder above those counts too
+   before it), listing each path and the accounts that may change it in an advisory. You can hide the advisory, and
+   it reappears when the list changes. Each folder above those counts too
    (whoever may rename one can put a folder of their own in its place), and so does an owner that isn't you, SYSTEM,
    Administrators or TrustedInstaller.
    `git`, `gh`, `powershell` and `taskkill` run by the full path found the first time (never from the working folder).
@@ -53,7 +84,8 @@ the fleet once you say OK. Your part:
    (`cl.exe`, `c1xx.dll`, `c2.dll` and the DLLs they load) and its `include\xbox` headers are copied there too, and every
    compile runs that copy. All of it is checked against its hash before every run and every compile, each copy whole
    (a file added to one counts): one that changed stops with a message, and the settings page lists it until you OK
-   it. The page also lists each of these programs, and the XDK, whose installed files aren't what you OK'd (with
+   it under **Review program changes**. On Windows, Start, Check setup, Set up, Test and Dry-run wait for program
+   approval. The page also lists each of these programs, and the XDK, whose installed files aren't what you OK'd (with
    their new sha256), and each that's installed but not OK'd yet. The OK takes only what the page listed, as it showed
    it: one that changed again since is refused and shown again, and a program that wasn't there at your OK isn't looked
    for until an OK lists it. So an update of Git, Claude Code or the XDK is used only after you OK it. `claude`,
@@ -75,8 +107,8 @@ the fleet once you say OK. Your part:
    its owner, then gives Administrators and SYSTEM full control and Users read only. Machine-wide Codex or OpenCode
    settings and MCP servers that were there stop applying until moved back. Undo: delete the new folder and rename the
    `.old-<number>` one back. The settings page shows that box only while an enabled agent uses Codex or OpenCode. If a file is there anyway (one put there before the folder became an admin's,
-   say), that program isn't run until you OK the files on the settings page, which shows each one's sha256, and again
-   whenever one changes; if you didn't write them, don't.
+   say), that program waits for approval under **Review machine-wide CLI settings**. The prompt shows each file's
+   sha256 and reappears when a file changes. Approve the files only if you or your administrator wrote them.
    The fleet runs with a PATH of only those programs' folders
    and Windows' own (`start.cmd` sets it before it runs anything by name), so a program of the same name in a folder
    earlier on your PATH isn't run; your own PATH is only where the OK looks for them. If `state\pins.json`, where all
@@ -178,12 +210,13 @@ the fleet once you say OK. Your part:
   2 minutes is stopped with everything it started, even when `taskkill` can't run (`match.py --all` gets 2 minutes a row, one row per CPU, an hour at least). A try counts as EXACT only when
   `match.py` itself says so (its exit code, and its own last line for that address): a file that doesn't compile can
   make `cl` print any text, a fake verdict too. `nextbatch.py` and `match.py` run from this app's folder, not a clone's.
-- **The AI apps run with none of your own settings:** `claude` with `--safe-mode`, `codex` with a throwaway home that
-  holds only its sign-in and a config of the fleet's: its project is its own empty folder, so it reads no `AGENTS.md`
-  or skills from a folder above it, and it's offered no skills, yours or its own (and it isn't run at all if its
-  code-mode host is on, or its settings folder isn't an admin's),
-  OpenCode with throwaway home, config, data, cache and temp folders and no plugins (`--pure`), and the Antigravity CLI
-  (`agy`) with a throwaway home too and every file, command, web page and MCP action denied (its web search has no such
+- **CLI isolation.** Claude runs with `--safe-mode` and an empty tool list. Codex runs in an empty folder with
+  `exec --ephemeral --ignore-user-config`, a read-only sandbox, project instructions disabled and tools restricted.
+  Codex manages sign-in in its own `CODEX_HOME`. The fleet no longer copies, links or writes its credentials.
+  The fleet checks that the Codex code-mode host is off before submitting a prompt.
+  OpenCode runs with throwaway home, config, data, cache and temp folders and no plugins (`--pure`), and the Antigravity CLI
+  (`agy`) with a temporary profile linked to the CLI's saved session file. The fleet denies file, command,
+  web page and MCP actions (its web search has no such
   switch: it sees only the prompt). `agy` is held to the same copy, signer (Google LLC) and admin settings-folder checks as
   `codex`, and only a PC with an agent that uses it is asked about it. A
   committed source keeps only its first comment line, and a PR's "what changed" lines can't open links or mentions. A model name is passed as `--model=NAME`, never as a switch, and

@@ -1,11 +1,12 @@
-"""The agents that run as CLIs (Codex, OpenCode, Antigravity): each in a home folder of its own with its tools
-off, its reply and token use read back, and its plan's limits (quota)."""
-import datetime, json, os, shutil, subprocess, tempfile, threading
+"""Noninteractive runs of the installed CLIs, with tools restricted and authentication left to the CLI."""
+import contextlib, datetime, json, os, stat, subprocess, tempfile, threading, time
+from pathlib import Path
 from lsc4fleet.core import config, pinning
+from lsc4fleet.matching import agy_acp, cli_capabilities, cli_limits, cli_process
 
 
-# The AI apps run with no tools that reach this PC, and none of the user's own instructions, hooks, plugins or MCP servers:
-# each run gets throwaway config folders (cli_cmd). Codex with these features off; OpenCode with these permissions denied
+# Restrict tools and personal settings using the CLI's own flags and temporary directories (cli_cmd).
+# Codex with these features off; OpenCode with these permissions denied
 # and read allowed only inside its own empty work folder (OpenCode 1.19 hangs if read is denied outright).
 CODEX_OFF = ('shell_tool', 'unified_exec', 'code_mode_host', 'apps', 'plugins', 'browser_use', 'browser_use_external', 'computer_use',
              'image_generation', 'view_image', 'in_app_browser', 'multi_agent', 'hooks', 'goals', 'tool_suggest', 'sleep_tool', 'memories',
@@ -25,38 +26,13 @@ def opencode_permission(work):
     return json.dumps(dict({k: 'deny' for k in OPENCODE_DENY}, read={'*': 'deny', work.replace('\\', '/') + '/*': 'allow'}))
 
 
-# Codex's own config in that home (--strict-config: a field this Codex doesn't know stops it). Its project is its empty work
-# folder alone, so it reads no AGENTS.md and no .agents/skills from a folder above that has a .git (tried: it did, review
-# 11's question), and no skill is offered: not the user's own (~/.agents/skills, read whatever HOME says) nor its bundled ones
-CODEX_CFG = ('project_root_markers = []\nproject_doc_max_bytes = 0\n[skills]\ninclude_instructions = false\n'
-             '[skills.bundled]\nenabled = false\n')
+# Keep the CLI's native authentication store. Ignore personal configuration and project instructions.
+CODEX_CFG = ('project_root_markers=[]', 'project_doc_max_bytes=0', 'skills.include_instructions=false',
+             'skills.bundled.enabled=false', 'web_search="disabled"')
 
 
 def codex_home():
-    """A throwaway CODEX_HOME holding only the sign-in (auth.json, linked) and CODEX_CFG, so no AGENTS.md, config, hooks,
-    plugins or skills of the user's load. Returns (real home, throwaway home, the sign-in as it was)."""
-    real, home = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex'), tempfile.mkdtemp(prefix='lsc4-cx-')
-    open(home + '/config.toml', 'w', encoding='utf-8').write(CODEX_CFG)
-    before = b''
-    if os.path.exists(real + '/auth.json'):
-        before = open(real + '/auth.json', 'rb').read()
-        try:
-            os.link(real + '/auth.json', home + '/auth.json')
-        except OSError:
-            shutil.copyfile(real + '/auth.json', home + '/auth.json')
-    return real, home, before
-
-
-def codex_home_done(real, home, before):
-    """Codex may renew its sign-in while it runs: a renewed auth.json goes back to the real home (unless that changed meanwhile)."""
-    a, b = home + '/auth.json', real + '/auth.json'
-    try:
-        if before and os.path.exists(a) and not os.path.samefile(a, b):
-            new = open(a, 'rb').read()
-            if new != before and open(b, 'rb').read() == before:
-                shutil.copyfile(a, b)
-    finally:
-        shutil.rmtree(home, ignore_errors=True)
+    return os.path.abspath(os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex'))
 
 
 def own_home(home):
@@ -69,15 +45,50 @@ def own_home(home):
                 TMP=os.path.join(u, 'tmp'), TEMP=os.path.join(u, 'tmp'))
 
 
+def agy_session_file():
+    return Path.home() / '.gemini' / 'antigravity-unified-session'
+
+
+@contextlib.contextmanager
+def cli_home(connect):
+    """Share only Antigravity's native sign-in, never its settings, MCP servers or history."""
+    session = agy_session_file() if connect == 'agy-cli' else None
+    if session is not None:
+        try:
+            mode = session.lstat().st_mode
+        except FileNotFoundError:
+            session = None   # Older installations can authenticate from the OS keyring alone.
+        else:
+            if not stat.S_ISREG(mode):
+                raise RuntimeError('Antigravity session must be a regular file')
+    # Stay on the same private volume. Windows hard links need no developer-mode privilege.
+    parent = session.parent if session is not None else None
+    with tempfile.TemporaryDirectory(prefix='lsc4-cfg-', dir=parent, ignore_cleanup_errors=True) as home:
+        if session is None:
+            yield home
+            return
+        link = Path(home, 'profile', '.gemini', session.name)
+        link.parent.mkdir(parents=True)
+        if os.name == 'nt':
+            os.link(session, link)
+        else:
+            link.symlink_to(session)
+        try:
+            yield home
+        finally:
+            link.unlink(missing_ok=True)
+
+
 def agy_env(home):
-    return dict(os.environ, **own_home(home), AGY_CLI_DISABLE_AUTO_UPDATE='1')   # (its sign-in is in Windows' own credential store)
+    return dict(os.environ, **own_home(home), AGY_CLI_DISABLE_AUTO_UPDATE='1')
 
 
 def cli_cmd(b, work, home):
     """(argv, stdin prefix, env) for one CLI run in the empty folder `work`, with its config in the throwaway folder `home`."""
     if b['connect'] == 'agy-cli':
         return ([pinning.exe('agy'), '--disable-slash-commands', '--sandbox', '--settings', AGY_SETTINGS, '--output-format', 'json',
-                 *(['--model=' + b['api_model']] if b['api_model'] else [])],
+                 *(['--model=' + b['api_model']] if b['api_model'] else []),
+                 *(['--effort', b['effort']] if b.get('effort') else [])],
                 'Answer in text only. Do not use any tools or subagents, search the web, run commands, or read or write files.\n\n', agy_env(home))
     if b['connect'] == 'opencode-cli':
         # OpenCode serves its free models only to its stock agent, which has tools: denied, and its config is an empty folder
@@ -95,19 +106,23 @@ def cli_cmd(b, work, home):
                  *(['--model=' + b['api_model']] if b['api_model'] else []), *(['--effort', b['effort']] if b.get('effort') else [])],
                 '', dict(os.environ, DISABLE_AUTOUPDATER='1'))
     return ([pinning.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--strict-config', '--ignore-rules',
+             '--ignore-user-config', *[x for setting in CODEX_CFG for x in ('-c', setting)],
              '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', work,
              *(['-c', 'model_reasoning_effort="%s"' % {'max': 'xhigh'}.get(b['effort'], b['effort'])] if b.get('effort') else []),
-             '--json', '-o', work + '/reply.txt', *(['--model=' + b['api_model']] if b['api_model'] else []), '-'], '', dict(os.environ, CODEX_HOME=home))
+             '--json', '-o', work + '/reply.txt', *(['--model=' + b['api_model']] if b['api_model'] else []), '-'],
+            '', dict(os.environ, **own_home(home), CODEX_HOME=codex_home()))
 
 
-def codex_check(env):
+def codex_check(env, exe):
     """Codex starts only if its code-mode host is off with these flags (`codex features list`)."""
-    if not CODEX_FEATURES:
-        r = subprocess.run([pinning.exe('codex'), *[x for f in CODEX_OFF for x in ('--disable', f)], 'features', 'list'],
-                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120, creationflags=config.NOWIN, env=env)
-        CODEX_FEATURES.update({l.split()[0]: l.split()[-1] for l in r.stdout.splitlines() if len(l.split()) >= 3})
-    if CODEX_FEATURES.get('code_mode_host') != 'false':
-        raise RuntimeError('codex: its code-mode host is not off (codex features list), so it could run code here: not started')
+    if exe not in CODEX_FEATURES:
+        r = subprocess.run([exe, *[x for f in CODEX_OFF for x in ('--disable', f)], 'features', 'list'],
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120,
+                           creationflags=config.NOWIN, cwd=env['CODEX_HOME'], env=env)
+        features = {l.split()[0]: l.split()[-1] for l in r.stdout.splitlines() if len(l.split()) >= 3}
+        if r.returncode or features.get('code_mode_host') != 'false':
+            raise RuntimeError('codex: its code-mode host is not off (codex features list), so it could run code here: not started')
+        CODEX_FEATURES[exe] = True
 
 
 def transcript(messages):
@@ -155,21 +170,22 @@ def quota(b):
     """What's left of a subscription, from its CLI, without a model call: {'five': % of the 5-hour limit, 'week': % of the weekly
     one, 'resets': when the 5-hour one starts over, 'week_resets'} (a limit the plan doesn't have: 100, 0). None for a
     connection that can't say."""
+    if b['connect'] not in ('agy-cli', 'codex-cli'):
+        return None
+    with cli_limits.request(b):
+        return read_quota(b)
+
+
+def read_quota(b):
     if b['connect'] == 'agy-cli':
-        home = tempfile.mkdtemp(prefix='lsc4-cfg-')
-        try:
-            r = subprocess.run([pinning.exe('agy'), 'usage'], stdin=subprocess.DEVNULL, cwd=home, capture_output=True, text=True, encoding='utf-8',
-                               errors='replace', timeout=120, creationflags=config.NOWIN, env=agy_env(home))
-        finally:
-            shutil.rmtree(home, ignore_errors=True)
+        with cli_home('agy-cli') as home, tempfile.TemporaryDirectory(prefix='lsc4-usage-') as work:
+            r = subprocess.run([pinning.exe('agy'), 'usage'], stdin=subprocess.DEVNULL, cwd=work,
+                               capture_output=True, text=True, encoding='utf-8', errors='replace',
+                               timeout=120, creationflags=config.NOWIN, env=agy_env(home))
+        if r.returncode:
+            cli_failure(b['connect'], r.stdout, r.stderr)
         return agy_quota(r.stdout, b['api_model'])
-    if b['connect'] == 'codex-cli':
-        real, home, before = codex_home()
-        try:
-            return codex_quota(home)
-        finally:
-            codex_home_done(real, home, before)
-    return None
+    return codex_quota(codex_home())
 
 
 def agy_quota(out, model):
@@ -201,6 +217,8 @@ def codex_quota(home):
         for line in p.stdout:
             o = json.loads(line)
             if o.get('id') == 2:
+                if o.get('error'):
+                    cli_failure('codex-cli', o['error'])
                 return codex_windows((o.get('result') or {}).get('rateLimits') or {})
         raise RuntimeError('codex app-server gave no answer')
     finally:
@@ -222,43 +240,188 @@ def codex_windows(rl):
                 week_resets=week.get('resetsAt') or 0)
 
 
-def ask_cli(b, messages, usage):
-    """One reply from your Claude, ChatGPT or Google AI subscription, or OpenCode's free models, through its CLI, run in an empty folder."""
-    tmp = tempfile.mkdtemp(prefix='lsc4-')
-    real, home, before = codex_home() if b['connect'] == 'codex-cli' else (None, tempfile.mkdtemp(prefix='lsc4-cfg-'), b'')
+def cli_failure(connect, *parts):
+    """Recognize refusals before truncation. Keep unrelated diagnostics short and scrubbed."""
+    message = '\n'.join(str(p) for p in parts if p)
+    if state := cli_limits.pause_for(message):
+        raise cli_limits.Refused(state)
+    raise RuntimeError('%s: %s' % (connect, config.scrub(config.paths(message))[-300:]))
+
+
+def stream_event(connect, line, first, schema):
+    """Reject tool activity as soon as it appears. Only assistant text counts toward first output."""
     try:
-        cmd, pre, env = cli_cmd(b, tmp, home)
-        run = lambda: subprocess.run(cmd, input=pre + transcript(messages), cwd=tmp, capture_output=True, text=True,
-                                     encoding='utf-8', errors='replace', timeout=1800, creationflags=config.NOWIN, env=env)
-        if b['connect'] == 'opencode-cli':
-            r = run()
-            return opencode_reply(r.stdout + r.stderr[-300:] * (not r.stdout.strip()), usage)
-        if b['connect'] == 'agy-cli':
-            r = run()
-            return agy_reply(r.stdout, r.stderr, usage)
-        if b['connect'] == 'claude-cli':
-            r = run()
-            o = json.loads(r.stdout or '{}')
-            if r.returncode or o.get('is_error') or 'result' not in o:
-                raise RuntimeError('claude: %s' % (o.get('result') or r.stderr or r.stdout)[-300:])
-            u = o.get('usage') or {}
-            usage[0] += u.get('input_tokens', 0) + u.get('cache_read_input_tokens', 0) + u.get('cache_creation_input_tokens', 0)
-            usage[1] += u.get('output_tokens', 0)
-            return o['result']
-        codex_check(env)
-        r = run()
-        for l in r.stdout.splitlines():   # JSONL events; the turn's usage comes on turn.completed
-            try:
-                u = json.loads(l).get('usage') or {}
-            except (ValueError, AttributeError):
+        event = json.loads(line)
+    except ValueError:
+        return None   # diagnostics are retained for the refusal parser
+    if not isinstance(event, dict):
+        return None
+    kind = event.get('type')
+    if connect == 'codex-cli':
+        item = event.get('item') or {}
+        if item.get('type') in ('command_execution', 'file_change', 'mcp_tool_call', 'web_search',
+                                'collab_tool_call', 'dynamic_tool_call', 'tool_call'):
+            raise RuntimeError('codex attempted tool use')
+        if item.get('type') == 'agent_message' and item.get('text'):
+            first()
+    elif connect == 'claude-cli':
+        partial = event.get('event') or {}
+        blocks = (event.get('message') or {}).get('content', []) if kind == 'assistant' else []
+        for block in [*blocks, partial.get('content_block') or {}, partial.get('delta') or {}]:
+            if not isinstance(block, dict):
                 continue
-            usage[0] += u.get('input_tokens', 0); usage[1] += u.get('output_tokens', 0)
-        if r.returncode or not os.path.exists(tmp + '/reply.txt'):
-            raise RuntimeError('codex: %s' % (r.stderr or r.stdout)[-300:])
-        return open(tmp + '/reply.txt', encoding='utf-8', errors='replace').read()
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-        if real:
-            codex_home_done(real, home, before)
+            if block.get('type') in ('tool_use', 'server_tool_use', 'mcp_tool_use'):
+                if schema is None or block.get('name') != 'StructuredOutput':
+                    raise RuntimeError('claude attempted tool use')
+            if block.get('type') in ('text', 'text_delta') and block.get('text'):
+                first()
+        if kind == 'result':
+            return event
+    elif connect == 'agy-cli':
+        step = event.get('step_update') or {}
+        if step.get('tool_info') or step.get('tool_name') or step.get('step_type') == 'tool':
+            raise RuntimeError('agy attempted tool use')
+        if step.get('step_type') == 'agent_response' and step.get('text_delta'):
+            first()
+        if event.get('event') == 'result':
+            return event['result']
+    elif connect == 'opencode-cli':
+        if kind == 'tool_use' or (event.get('part') or {}).get('type') == 'tool':
+            raise RuntimeError('opencode attempted tool use')
+        if kind == 'text':
+            first()
+    return None
+
+
+def generation_flags(cmd, connect, caps, schema, home):
+    if connect == 'claude-cli' and '--disable-slash-commands' in caps:
+        cmd.append('--disable-slash-commands')
+    if connect in ('claude-cli', 'agy-cli') and 'stream-json' in caps:
+        cmd[cmd.index('--output-format') + 1] = 'stream-json'
+        if connect == 'claude-cli':
+            cmd.append('--verbose')
+            if '--include-partial-messages' in caps:
+                cmd.append('--include-partial-messages')
+    if schema is not None:
+        if not isinstance(schema, dict):
+            raise ValueError('Expected a JSON schema object')
+        data = json.dumps(schema, allow_nan=False)
+        if connect == 'codex-cli' and '--output-schema' in caps:
+            path = Path(home, 'schema.json')
+            path.write_text(data, encoding='utf8')
+            cmd[-1:-1] = ['--output-schema', str(path)]
+        elif connect in ('claude-cli', 'agy-cli') and '--json-schema' in caps:
+            cmd.extend(['--json-schema', data])
         else:
-            shutil.rmtree(home, ignore_errors=True)
+            raise ValueError('This CLI does not support native JSON schema output')
+
+
+def headless(b, cmd, prompt, tmp, env, usage, first):
+    connect, schema = b['connect'], b.get('schema')
+    final = None
+
+    def observe(line):
+        nonlocal final
+        obj = stream_event(connect, line, first, schema)
+        if obj is not None:
+            final = obj
+
+    r = cli_process.run(cmd, input=prompt, cwd=tmp, env=env, options=b, observe=observe)
+    if r.returncode:
+        cli_failure(connect, r.stdout, r.stderr)
+    if connect in ('agy-cli', 'claude-cli') and 'stream-json' in cmd:
+        if final is None:
+            cli_failure(connect, r.stdout, r.stderr, 'missing final CLI event')
+        r.stdout = json.dumps(final)
+    if connect in ('opencode-cli', 'agy-cli'):
+        if connect == 'agy-cli' and os.listdir(tmp):
+            raise RuntimeError('agy wrote files during text generation')
+        try:
+            return opencode_reply(r.stdout, usage) if connect == 'opencode-cli' else agy_reply(r.stdout, r.stderr, usage)
+        except RuntimeError as e:
+            cli_failure(connect, r.stdout, r.stderr, e)
+    if connect == 'claude-cli':
+        try:
+            o = json.loads(r.stdout)
+        except ValueError:
+            cli_failure(connect, r.stderr, r.stdout)
+        if not isinstance(o, dict) or o.get('is_error'):
+            cli_failure(connect, r.stderr, r.stdout)
+        u = o.get('usage') or {}
+        usage[0] += u.get('input_tokens', 0) + u.get('cache_read_input_tokens', 0) + u.get('cache_creation_input_tokens', 0)
+        usage[1] += u.get('output_tokens', 0)
+        if schema is not None:
+            if 'structured_output' not in o:
+                raise RuntimeError('claude returned no structured output')
+            return json.dumps(o['structured_output'])
+        if not (o.get('result') or '').strip():
+            cli_failure(connect, r.stderr, r.stdout)
+        return o['result']
+    for line in r.stdout.splitlines():
+        try:
+            event = json.loads(line)
+            if event.get('type') == 'turn.failed':
+                cli_failure(connect, line, r.stderr)
+            u = event.get('usage') or {}
+        except (ValueError, AttributeError):
+            continue
+        usage[0] += u.get('input_tokens', 0)
+        usage[1] += u.get('output_tokens', 0)
+    path = Path(tmp, 'reply.txt')
+    if not path.is_file() or path.is_symlink():
+        cli_failure(connect, r.stderr, r.stdout)
+    size = cli_process.limit()
+    with path.open('rb') as f:
+        data = f.read(size + 1)
+    if len(data) > size:
+        raise RuntimeError('codex reply exceeded LSC4_CLI_MAX_BYTES')
+    if not data.strip():
+        cli_failure(connect, r.stderr, r.stdout)
+    return data.decode('utf8', 'replace')
+
+
+def ask_cli(b, messages, usage):
+    """One stateless reply. Each call owns its options and metrics, never the shared worker configuration."""
+    b = dict(b)
+    metrics = b.setdefault('metrics', {})
+    start = time.monotonic()
+    b['end'] = start + b.get('timeout', 1800)
+    cli_process.check(b)
+
+    def first():
+        metrics.setdefault('first_output_secs', round(time.monotonic() - start, 3))
+
+    with tempfile.TemporaryDirectory(prefix='lsc4-', ignore_cleanup_errors=True) as tmp, \
+            contextlib.ExitStack() as homes:
+        home = homes.enter_context(cli_home(b['connect']))
+        cmd, pre, env = cli_cmd(b, tmp, home)
+        prompt, connect = pre + transcript(messages), b['connect']
+        version, caps = cli_capabilities.probe(connect.removesuffix('-cli'), cmd[0])
+        metrics.update(cli_version=version, transport='headless')
+        schema = b.get('schema')
+        if connect == 'codex-cli':
+            b['reply_path'] = Path(tmp, 'reply.txt')
+            codex_check(dict(env, CODEX_HOME=home), cmd[0])
+        if connect == 'agy-cli':
+            mode = os.getenv('LSC4_AGY_TRANSPORT', 'auto')
+            if mode not in ('auto', 'acp', 'headless'):
+                raise ValueError('LSC4_AGY_TRANSPORT must be auto, acp or headless')
+            if mode == 'acp' and ('acp' not in caps or schema is not None):
+                raise RuntimeError('agy ACP unavailable or incompatible with native schema output')
+            if mode != 'headless' and 'acp' in caps and schema is None:
+                metrics['transport'] = 'acp'
+                try:
+                    return agy_acp.run(cmd[0], tmp, env, AGY_SETTINGS, prompt, b, usage, first, cli_failure)
+                except agy_acp.Unavailable as exc:
+                    if mode == 'acp' or os.listdir(tmp):
+                        raise
+                    metrics.update(transport='headless', acp_unavailable=str(exc))
+                    env = agy_env(homes.enter_context(cli_home(connect)))  # no ACP settings or history
+            if b.get('effort') and '--effort' not in caps:
+                raise RuntimeError('This agy CLI does not support --effort')
+        generation_flags(cmd, connect, caps, schema, home)
+        reply = headless(b, cmd, prompt, tmp, env, usage, first)
+        first()
+        if schema is not None:
+            json.loads(reply)   # schema enforced by the CLI, never accepted as free-form prose
+        return reply

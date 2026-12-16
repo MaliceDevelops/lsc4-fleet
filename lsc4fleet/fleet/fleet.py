@@ -29,12 +29,11 @@ every batch and claim no more.
 """
 import argparse, hashlib, json, os, re, sys, threading, time, types
 from lsc4fleet.core import config
-from lsc4fleet.matching import harness, helper, provider
+from lsc4fleet.matching import cli_limits, harness, helper, provider
 from lsc4fleet.batches import tools_hold
-from lsc4fleet.fleet import overnight
 from lsc4fleet.core import common
 from lsc4fleet.batches import checks, claiming, holds, pull_requests, releases
-from lsc4fleet.fleet import lifecycle, night_routes
+from lsc4fleet.fleet import lifecycle, routing
 from lsc4fleet.batches import rolling_claims
 
 UP_AT = [time.time()]   # when this fleet started (main sets it): ramp_slots counts from here
@@ -58,14 +57,14 @@ def rescue(ag, key, a, guide, matched, row, r):
     """One more conversation on a row ag just missed, by the agent whose settings say `helps: <ag>` (a bigger model with
     a small daily allowance), from the best source so far. While it is busy or resting, misses go out as before."""
     h = next((w for w, i in harness.BACKENDS.items() if i.get('helps') == ag.name and not i.get('close')), None)   # (`close`: helper.py)
-    if not h or time.time() < HELP_REST.get(h, 0) or not HELP_LOCK.acquire(blocking=False):
+    if not h or time.time() < HELP_REST.get(h, 0) or cli_limits.paused(harness.BACKENDS[h]) or not HELP_LOCK.acquire(blocking=False):
         return r
     hb, idle = harness.BACKENDS[h], 'waiting for a row %s misses' % ag.name.capitalize()
     try:
         os.makedirs('%s/%s/harness' % (common.STATE_DIR, h), exist_ok=True)
         common.log('%s %s: %s takes one more try' % (key, row[1], h))
         common.helper_note(h, 'one more try at %s, which %s missed' % (row[1], ag.by(key)))
-        r2 = harness.work(types.SimpleNamespace(**dict(vars(a), worker=h, passes=1, used=0)), guide, matched, row)
+        r2 = harness.work(types.SimpleNamespace(**dict(vars(a), worker=h, passes=1, used=0, carry={}, prior=r)), guide, matched, row)
         common.helper_note(h, idle)
     except Exception as e:   # most likely its daily allowance ran out: rest until it resets if the error says when
         m = re.search(r'\[reset (\d{10,13})\]', str(e))
@@ -110,7 +109,7 @@ def history(ag, b):
     A restart starts none of it over (search.work_row); their best source is read back as any earlier one is. Before
     12-15 only the compiles carried, so every restart gave each row a fresh `early_stop` streak and a fresh 5 hours."""
     seen = {}
-    for k in ag.keys:   # (a row may have run on another key before the restart)
+    for k in set(ag.keys) | set(b['running'].values()):   # (a row may have run on another key before the restart)
         f = '%s/%s/harness/events.jsonl' % (common.STATE_DIR, k)
         for l in open(f, encoding='utf-8', errors='replace') if os.path.exists(f) else ():
             try:
@@ -152,16 +151,27 @@ def compiled(ag, b):
 
 def worker(ag, key):
     a = types.SimpleNamespace(worker=key, wt=common.CPP_CLONE, issue='105', rounds=8, seed=True, passes=2)
+    last_pause = ''
     while True:
         while 'cpp' in holds.on_hold():   # no compiles while the C++ team's changed tools/ waits for your OK (a Rust one: no claims)
             time.sleep(30)
+        if pause := cli_limits.paused(harness.BACKENDS[key]):
+            last_pause = pause
+            if common.ACTIVITY.get(ag.name, [''])[0] != pause:
+                common.doing(ag, pause)
+            time.sleep(15)
+            continue
+        if last_pause and common.ACTIVITY.get(ag.name, [''])[0] == last_pause:
+            common.doing(ag, None)
+        last_pause = ''
         if not lifecycle.proxy_up(key):   # a dead proxy pauses this key; its rows wait instead of failing
             common.log('%s: proxy down, waiting for it' % key)
             while not lifecycle.proxy_up(key):
                 time.sleep(15)
             common.log('%s: proxy back' % key)
         with common.LOCK:
-            while not (b := next((b for b in ag.batches if b['queue']), None)) or ag.busy[key] >= ramp_slots(ag, key):
+            while (common.regular_paused() or not (b := next((b for b in ag.batches if b['queue']), None))
+                   or ag.busy[key] >= ramp_slots(ag, key)):
                 common.LOCK.wait(5 if ramp_slots(ag, key) < common.slots(ag, key) else 15)   # (an adaptive key's rows, and a ramp's, change without a word)
             addr = b['queue'].pop(0)
             b['running'][addr] = key
@@ -171,12 +181,23 @@ def worker(ag, key):
             a.row_pin=b.get('row_pin')
         try:
             guide = holds.current_guide()
-            r = harness.work(a, guide, matched, row)
-            r.update(key=key, size=row[2])
+            r = routing.visit(ag, key, b, a, guide, matched, row)
+            r.setdefault('key', key)
+            r['size'] = row[2]
             common.log('%s %s %s %s in %s compiles' % (key, addr, 'EXACT' if r['exact'] else 'miss', r['score'], r['runs']))
-            if not r['exact']:
+            if not r['exact'] and not r.get('path'):
                 r = rescue(ag, key, a, guide, matched, row, r)
             r.update(harness=common.HARNESS, guide=hashlib.sha1(guide.encode()).hexdigest()[:8])
+        except cli_limits.Paused as e:
+            last_pause = str(e)
+            common.doing(ag, last_pause)
+            with common.LOCK:
+                ag.busy[key] -= 1
+                del b['running'][addr]
+                b['queue'].append(addr)
+                common.save()
+                common.LOCK.notify_all()
+            continue
         except Exception as e:   # the model call failed four times: try the row again, up to three times
             common.log('%s %s error: %s' % (key, addr, e))
             r = None
@@ -187,7 +208,9 @@ def worker(ag, key):
             fails = b.setdefault('fails', {})
             # a down proxy is not the row's fault, nor is a key whose calls keep failing (an expired aws login, a dead key)
             fails[addr] = fails.get(addr, 0) + (r is None and lifecycle.proxy_up(key) and common.STREAK[key] <= 1)
-            if r and helper.wait_for(ag, b, r):
+            if r:
+                b.get('route_results', {}).pop(addr, None)
+            if r and not r.get('path') and helper.wait_for(ag, b, r):
                 pass
             elif r:
                 b['results'][addr] = r
@@ -210,13 +233,11 @@ def worker(ag, key):
 
 
 def tick(ag):
-    if common.routed(ag) and overnight.policy()['mode'] in ('pause','complete'):
+    for batch in ag.batches:
+        if batch.get('pending_notes'):
+            releases.release_notes(ag, batch)
+    if 'cpp' in holds.on_hold():
         return
-    if common.routed(ag):
-        for batch in ag.batches:
-            releases.release_notes(ag,batch)
-        if 'cpp' in holds.on_hold():   # a Rust-only hold stops only the claim (claim_rows): this batch still finishes
-            return
     b = ag.cur()
     if b and b['queue'] and claiming.past_stop(ag):   # its rows already running finish; the rest go back on the issue now
         with common.LOCK:
@@ -255,8 +276,6 @@ def supervise(ag):
             tick(ag)
         except Exception as e:   # GitHub or git hiccup: log it, try again next minute
             common.log('%s: %s' % (ag.name, e))
-            if common.routed(ag):
-                overnight.event('Supervisor · '+config.scrub(config.paths(str(e)))[:155])
         time.sleep(60)
 
 
@@ -291,19 +310,6 @@ def main():
     UP_AT[0] = time.time()
     common.AGENTS.extend(common.Agent(s) for s in a.fleet)
     common.STATE_FILE ='%s/fleet-state-%s.json' % (common.STATE_DIR, '-'.join(g.name for g in common.AGENTS))
-    overnight.init()
-    for ag in common.AGENTS:
-        ag.overnight = ag.name == 'muse' and harness.BACKENDS[ag.keys[0]].get('overnight') is True   # (settings: Overnight mode)
-        if common.routed(ag):
-            overnight.buffer_telemetry()
-            ag.instance=open(common.STATE_DIR+'/overnight-muse.lock','a+b')
-            ag.instance.seek(0)
-            if os.name == 'nt':
-                import msvcrt
-                msvcrt.locking(ag.instance.fileno(),msvcrt.LK_NBLCK,1)
-            else:   # (macOS/Linux)
-                import fcntl
-                fcntl.flock(ag.instance, fcntl.LOCK_EX | fcntl.LOCK_NB)
     load()
     for ag in common.AGENTS:
         releases.hand_back(ag)
@@ -321,35 +327,14 @@ def main():
                 for oid in batch['row_pin']:
                     tools_hold.pinned_bytes(oid)
         ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.CPP_CLONE + '/matches.csv').read().splitlines()[1:]}
-        if common.routed(ag):
-            night_routes.recover_claims(ag)
-            for m in overnight.MODELS:
-                harness.BACKENDS[m]=dict(agent=m,connect='claude-cli',api_model=m,model=m,loop='search',port=None)
-                os.makedirs(common.STATE_DIR+'/'+m+'/harness',exist_ok=True)
-            for k in ag.keys:
-                harness.BACKENDS[k]['loop']='search'
-            with overnight.db() as c:
-                previous=overnight.get(c,'view',{})
-            for b in ag.batches:
-                if not b['settled']:
-                    night_routes.recover_clocks(b,previous)
-                    night_routes.prepare_routes(ag,b)
-                    # Older claims predate routing. Classify them for display only.
-                    old=[r for r in b['rows'] if r[1] not in b.get('tiers',{}) and r[1] in b['results']
-                         and not b['results'][r[1]].get('excluded') and 0<r[2]<=claiming.max_bytes(ag) and r[2]%4==0]
-                    if old:
-                        b.setdefault('tiers',{}).update(overnight.classify_batch(old))
-            with common.LOCK:
-                common.save()
-            threading.Thread(target=night_routes.watch_night,args=(ag,),daemon=True).start()
-        ag.matched = {l.split(',')[0]: l.split(',')[2] for l in open(common.CPP_CLONE + '/matches.csv').read().splitlines()[1:]}
+        # Older routed batches may still have queued claims. Verify ownership before resuming on the owner.
+        if any(b.get('tiers') and b['queue'] for b in ag.batches):
+            routing.recover_claims(ag)
         for k in ag.keys:
             os.makedirs('%s/%s/harness' % (common.STATE_DIR, k), exist_ok=True)
             p = provider.pace(harness.BACKENDS[k])
             for _ in range(type(p).MOST + type(p).MOST // 4 if p else ag.jobs):   # (an adaptive key's threads mostly wait for their turn)
-                threading.Thread(target=night_routes.solve_overnight if common.routed(ag) else worker, args=(ag, k), daemon=True).start()
-        if common.routed(ag):   # the one Claude worker: rows Muse hands over
-            threading.Thread(target=night_routes.solve_overnight, args=(ag,), daemon=True).start()
+                threading.Thread(target=worker, args=(ag, k), daemon=True).start()
         for w in helper.helpers(ag.name):
             os.makedirs('%s/%s/harness' % (common.STATE_DIR, w), exist_ok=True)
             threading.Thread(target=helper.run, args=(ag, w), daemon=True).start()
@@ -364,13 +349,7 @@ def main():
     for ag in common.AGENTS:   # one supervisor per agent: a 10-minute nextbatch claim for one never holds up another
         threading.Thread(target=supervise, args=(ag,), daemon=True).start()
     while True:
-        if (any(common.routed(g) for g in common.AGENTS) and overnight.policy()['mode'] == 'drain'
-                and all(all(x['settled'] for x in g.batches) for g in common.AGENTS)):
-            overnight.event('Drain completed')
-            overnight.flush_telemetry()
-            return
         if os.path.exists(common.STOP) and all(not g.cur() and all(x['settled'] for x in g.batches) for g in common.AGENTS):
-            overnight.flush_telemetry()
             common.log('fleet.stop: every batch is finished; stopping'); return
         time.sleep(60)
 

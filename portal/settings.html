@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Settings · LSC4 Fleet</title><link rel="icon" href="logos/lsc4.svg">
-<link rel="stylesheet" href="css/base.css"><link rel="stylesheet" href="css/tiers.css">
+<link rel="stylesheet" href="css/base.css"><link rel="stylesheet" href="css/routing.css">
 <link rel="stylesheet" href="css/settings.css">
 </head><body class="settings">
 <header><nav>
@@ -13,19 +13,21 @@
   <span id="signal">Checking the fleet…</span>
 </nav></header>
 <main>
+<div id="demo" hidden><strong>Demo fleet</strong> Edits stay in this tab. Live controls are off.
+  <button type="button">Reset demo</button><a href="settings.html">Exit demo &#8594;</a></div>
 <div class="hero">
   <div><h1>Settings</h1>
     <div id="headline">Your files, your agents and their keys, and starting or stopping the fleet.</div>
     <p id="accessCheck" class="wait">Checking who else on this PC can change the fleet's folders (a few seconds the
       first time)…</p></div>
 </div>
+<div id="agentLinks" role="group" aria-label="Edit an agent"></div>
 <div id="stuck" class="late" role="alert">This page's scripts didn't load. Run start.cmd again: it builds them,
   which needs Node.js (nodejs.org). Or, in the fleet's folder, run <code>npm ci</code> then
   <code>npm run build</code>, and reload this page.</div>
 <div id="err" class="warn" role="alert" hidden></div>
 <div id="mapwait" role="alert" hidden></div>
 <div id="toolswait" role="alert" hidden></div>
-<section class="tier-panel" id="tiers" aria-label="Tier settings" data-source="tiers" aria-busy="true"></section>
 
 <div class="two">
   <section data-source="settings" aria-busy="true">
@@ -58,33 +60,55 @@
 <!-- the folder check's note: it comes seconds after the rest, so it sits below the first cards and doesn't push
      them down; the line under the page title says it is there -->
 <div id="aclwarn" role="alert" hidden></div>
-<pre id="aclfix-log" class="joblog"></pre>
 
 <section id="you" data-source="settings" aria-busy="true">
   <h2>You and your files</h2>
   <div class="body">
     <p class="wait">Reading settings.json, and asking gh who you are…</p>
     <div class="fields">
-      <div class="f"><span>GitHub account</span><div class="value" id="me"></div><small>Every claim, commit and PR is made as you, from <span class="mono">gh auth login</span>.</small></div>
+      <div class="f"><span>GitHub account</span><div class="value" id="me"></div><small data-default="GitHub CLI login">Claims, commits and PRs use the account signed in through gh auth login.</small></div>
       <div class="f wide"><span>Downloads folder <span class="muted">(the only box you need to fill in)</span></span>
         <div class="keyrow"><input id="files" placeholder="Paste the folder's path here, for example D:\lsc4-files" spellcheck="false" aria-label="Downloads folder">
-        <button id="b-find" class="primary">Find files</button></div><small>One folder with your XDK, your GTA IV disc (the .iso, or its <span class="mono">default.xex</span>)
-        and the TU8 update package. Find files fills in XDK folder and Game image below, makes <span class="mono">image.bin</span> there if it's missing,
-        and sets up the repos.</small><pre id="find-log" class="joblog"></pre></div>
-      <label class="f"><span>XDK folder</span><input id="xdk" placeholder="C:\xdk6274\XDK" spellcheck="false"><small>Find files fills this in. By hand: your own copy, with <span class="mono">bin\win32\cl.exe</span> and <span class="mono">include\xbox</span> in it.</small></label>
-      <label class="f"><span>Game image</span><input id="image" placeholder="C:\lsc4\image.bin" spellcheck="false"><small>Find files fills this in. By hand: the TU8 <span class="mono">image.bin</span> you built from your own disc (Rust repo, JOIN.md).</small></label>
-      <label class="f"><span>Show my board on the LSC4 map</span><div class="value"><input id="report_to_map" type="checkbox" class="switch"></div><small>Sends this portal's board to the map every 30 s while the portal runs. Only you see it there, signed in with GitHub. Keys and paths stay here.</small></label>
-      <label class="f"><span>Pop-up when a PR of mine is held</span><div class="value"><input id="held_popups" type="checkbox" class="switch"></div><small>A Windows notification when the team's checker or a reviewer comments on one of your open PRs. Off: it shows only on the Agents page.</small></label>
+        <button id="b-find" class="primary">Find files</button></div><small data-default="Choose a folder">Find files looks here for your XDK,
+        GTA IV disc image or default.xex, and TU8 update. It prepares the game image and sets up the repositories.</small><pre id="find-log" class="joblog"></pre></div>
+      <label class="f"><span>XDK folder</span><input id="xdk" placeholder="C:\xdk6274\XDK" spellcheck="false"><small data-default="Detected by Find files">Point to your XDK installation with <span class="mono">bin\win32\cl.exe</span> and <span class="mono">include\xbox</span> in it.</small></label>
+      <label class="f"><span>Game image</span><input id="image" placeholder="C:\lsc4\image.bin" spellcheck="false"><small data-default="Detected by Find files">Use the TU8 <span class="mono">image.bin</span> you built from your own disc (Rust repo, JOIN.md).</small></label>
+      <label class="f"><span>Show my board on the LSC4 map</span><div class="value"><input id="report_to_map" type="checkbox" class="switch"></div><small data-default="On for new installs">Sends this portal's board to the map every 30 s while the portal runs. Only you see it there, signed in with GitHub. Keys and paths stay here.</small></label>
+      <label class="f"><span>Pop-up when a PR of mine is held</span><div class="value"><input id="held_popups" type="checkbox" class="switch"></div><small data-default="Off">A Windows notification when the team's checker or a reviewer comments on one of your open PRs. Off: it shows only on the Agents page.</small></label>
       <div id="mapsign" class="small"></div>
     </div>
     <details class="more"><summary>Repos, port and PR limit</summary>
       <div class="fields">
-        <label class="f"><span>C++ repo</span><input id="cpp_repo" spellcheck="false"></label>
-        <label class="f"><span>Rust repo</span><input id="rust_repo" spellcheck="false"></label>
-        <label class="f"><span>Portal port</span><input id="portal_port" type="number" min="1024" max="65535"></label>
-        <label class="f"><span>Open C++ PRs at most</span><input id="max_prs" type="number" min="1" max="6"><small>JOIN.md allows 6 per person in both repos together, counting every fleet and your own; one draft in each doesn't count. At the limit a fleet's last PR grows instead. Restart the agents after a change.</small></label>
+        <label class="f"><span>C++ repo</span><input id="cpp_repo" spellcheck="false">
+          <small data-default="LSC4Team/large-steal-car-4-cpp">GitHub owner/repo for C++ matches, claims and pull requests.</small></label>
+        <label class="f"><span>Rust repo</span><input id="rust_repo" spellcheck="false">
+          <small data-default="LSC4Team/large-steal-car-4">GitHub owner/repo containing the function index and batch picker.</small></label>
+        <label class="f"><span>Portal port</span><input id="portal_port" type="number" min="1024" max="65535">
+          <small data-default="8787">Local port used to open the portal. Restart the portal after changing it.</small></label>
+        <label class="f"><span>Open C++ PRs at most</span><input id="max_prs" type="number" min="1" max="6"><small data-default="3">Limit open C++ pull requests across your fleet. At the limit, matches go into the latest PR. Restart agents after a change.</small></label>
       </div>
     </details>
+  </div>
+</section>
+
+<section id="agy-auth" hidden>
+  <h2>Antigravity <span class="tag" id="agy-state"></span></h2>
+  <div class="body">
+    <p id="agy-detail" class="muted" role="status"></p>
+    <div id="agy-manual" hidden>
+      <a id="agy-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open Google sign-in in a new tab</a>
+      <div class="btns">
+        <input id="agy-code" type="password" autocomplete="off" spellcheck="false" aria-label="One-time authorization code"
+          placeholder="One-time authorization code">
+        <button id="agy-submit" class="primary">Submit code</button>
+      </div>
+    </div>
+    <div class="btns">
+      <button id="agy-browser" class="primary" hidden>Sign in with Google</button>
+      <button id="agy-fallback" hidden>Use a sign-in code</button>
+      <button id="agy-check">Check connection</button>
+      <button id="agy-cancel" hidden>Cancel</button>
+    </div>
   </div>
 </section>
 

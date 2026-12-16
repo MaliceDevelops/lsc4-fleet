@@ -5,9 +5,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 from lsc4fleet.core import common
 from lsc4fleet.batches import (checks, claiming, commits, holds, near_share, pr_text, pull_requests, releases,
                                rolling_claims)
-from lsc4fleet.fleet import fleet, lifecycle, night_routes
+from lsc4fleet.fleet import fleet, lifecycle, routing
 
-PARTS = [common, lifecycle, holds, night_routes, checks, commits, near_share, pr_text, releases, pull_requests, claiming,
+PARTS = [common, lifecycle, holds, routing, checks, commits, near_share, pr_text, releases, pull_requests, claiming,
          rolling_claims, fleet]
 
 

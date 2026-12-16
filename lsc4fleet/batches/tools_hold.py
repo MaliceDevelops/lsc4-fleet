@@ -109,7 +109,7 @@ def flags_held(wt):
 RUST_RUNS = ('tools/nextbatch.py', 'tools/xbox360-re/vmx128dis.py')
 RUST_PATH = ('tools', 'tools/xbox360-re')
 INDEX_PATH = 'rust/docs/function-index/'
-# Imports added by tier_picker(), in addition to the upstream import graph.
+# Also protect imports used by older approved versions of the fleet's picker.
 PICKER_MODULES = {'capstone', 'functools', 'sqlite3', 'os', 'json'}
 CODE_AT = {}
 

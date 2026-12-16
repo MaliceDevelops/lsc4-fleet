@@ -11,11 +11,11 @@ It binds 127.0.0.1, refuses other Host headers, answers /api/* only with this st
 config.token_file(): only this user can read it), takes POSTs only from its own page (X-Portal header, same Origin),
 and never returns a key.
 """
-import argparse, hmac, http.server, json, os, re, subprocess, threading, time
-from lsc4fleet.core import acls, config, game_files, pinning
+import argparse, hmac, http.server, json, os, re, threading, time
+from lsc4fleet.core import config, game_files, pinning
 from lsc4fleet.portal import batch_views, page_state, portal_build, pr_alerts
 from lsc4fleet.map import board_payload, map_pairing, report
-from lsc4fleet.portal import sessions, settings_api
+from lsc4fleet.portal import agy_auth, sessions, settings_api
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.portal import standing, usage_limits, worker_view
 
@@ -45,8 +45,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            # A refresh can cancel an in-flight poll while we send the headers or body.
+            self.close_connection = True
 
     def do_GET(self):
         if not self.local():
@@ -57,26 +61,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header('Location', '/agents.html')   # (a browser keeps the #pass of the old address across the redirect)
             self.send_header('Content-Length', '0')
             return self.end_headers()
+        if path == '/demo.json':
+            from lsc4fleet.portal.demo import snapshot
+            return self.send_json(snapshot())
         if path == '/api/hello':   # proves to start.cmd that this is the app's own portal, with no pass sent (config.ours)
             n = self.path.partition('?n=')[2]
             return self.send_json({'proof': config.hello(TOKEN[0], n)} if TOKEN[0] and re.fullmatch(r'[0-9a-f]{32}', n) else {'error': 'no'},
                                   200 if TOKEN[0] else 403)
         if path.startswith('/api/') and not self.passed():
             return self.send_json({'error': NOPASS}, 403)
-        if path == '/api/agents':
-            from lsc4fleet.fleet import overnight
-            return self.send_json(dict(overnight.snapshot(), repo=page_state.REPOS['cpp']))   # repo: the page's PR links
         if path.startswith('/api/agents/source/'):
-            from lsc4fleet.fleet import overnight
             addr=path.split('/')[-1]
             if not re.fullmatch('[8][0-9A-F]{7}',addr):
                 return self.send_json({'error':'Invalid address'},400)
-            snap=overnight.read('view',{})
-            if not any(r['addr']==addr for r in snap.get('rows',[])):
+            snap = worker_view.view({a: settings_api.RUNNING[2].get(a, 0) for a in settings_api.fleet_running()})
+            if not any(r['addr'] == addr for r in snap['rows']):
                 return self.send_json({'error':'Row no longer active'},404)
             sources=[]
             root=os.path.realpath(page_state.STATE_DIR)
-            for w in ('opus','sonnet','muse',*['muse'+str(i) for i in range(2,21)]):
+            for w in config.workers():
                 src=os.path.join(page_state.STATE_DIR,w,'harness',addr+'.cpp')
                 if not os.path.isfile(src) or os.path.realpath(src)!=os.path.join(root,w,'harness',addr+'.cpp'):
                     continue
@@ -116,28 +119,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 1 << 20)) or b'{}')
             path = self.path.split('?')[0]
-            if path == '/api/agents/control':
-                from lsc4fleet.fleet import overnight
-                try:
-                    result=overnight.control(body)
-                except overnight.sqlite3.Error:
-                    result={'error':'Control database busy. Check the current setting and retry.'}
+            if path == '/api/agy-auth':
+                return self.send_json(agy_auth.sign_in.handle(body))
+            if path == '/api/agents/routing':
+                result = settings_api.save_routing(body)
+                with worker_view.LOCK:
+                    worker_view.SEEN[0] = 0
                 return self.send_json(result)
-            if path == '/api/agents/confirm':   # the Agents page's OK: paid usage credits are off on this PC's Claude account
-                from lsc4fleet.fleet import overnight
-                try:
-                    return self.send_json({'plan': overnight.confirm_account()})
-                except RuntimeError as e:   # (pinning.exe: claude isn't among the programs OK'd, or changed since)
-                    error = str(e)
-                except overnight.sqlite3.Error:
-                    error = 'Control database busy. Press it again in a moment.'
-                except (OSError, ValueError, subprocess.SubprocessError) as e:
-                    error = ("Claude Code isn't signed in to a Claude Pro or Max account on this PC: run claude and sign in, then press this again."
-                             if type(e) is ValueError else
-                             "Couldn't ask Claude Code which account is signed in: check claude runs in a terminal, then press this again.")
-                return self.send_json({'error': error})
             if path == '/api/settings':
                 settings_api.save_settings(body)
+                with worker_view.LOCK:
+                    worker_view.SEEN[0] = 0
                 return self.send_json(settings_api.settings_view())
             if path == '/api/key':
                 if body.get('drop'):
@@ -154,23 +146,42 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                       'dryrun': lambda say: settings_api.dry_run(agent, say)}.get(kind)
                 if not fn:
                     raise ValueError('unknown job %r' % kind)
-                settings_api.acl_held('not run')
+                settings_api.programs_held('not run')
                 settings_api.run_job('%s:%s' % (kind, agent) if agent else kind, fn)
                 return self.send_json(settings_api.settings_view())
             if path == '/api/quit':   # never held, as stopping isn't
                 threading.Thread(target=settings_api.quit_all).start()
                 return self.send_json({'output': 'stopping every agent, then this page: start.cmd starts the fleet program again'})
+            if path == '/api/regular/pause':
+                paused = body.get('paused')
+                if not isinstance(paused, bool):
+                    raise ValueError('expected a pause setting')
+                marker = os.path.join(os.path.dirname(settings_api.STOP), 'regular.pause')
+                if paused:
+                    if os.path.exists(settings_api.STOP):
+                        raise ValueError('The fleet is finishing its claims.')
+                    open(marker, 'a').close()
+                else:
+                    try:
+                        os.remove(marker)
+                    except FileNotFoundError:
+                        pass
+                return self.send_json({'paused': paused})
             if path == '/api/fleet':
                 act, agent, out = body.get('action'), body.get('agent'), ''
                 if act not in ('up', 'stop', 'restart', 'drain') or (agent and not settings_api.NAME.match(agent)):
                     raise ValueError('unknown action')
                 if act == 'drain':   # state/fleet.stop: each fleet finishes the batches in hand, claims no more, then stops
                     open(settings_api.STOP, 'w').close()
+                    try:
+                        os.remove(os.path.join(os.path.dirname(settings_api.STOP), 'regular.pause'))
+                    except FileNotFoundError:
+                        pass
                     return self.send_json(dict(settings_api.settings_view(),
                                                output='state/fleet.stop is there: each fleet finishes the batches in hand, '
                                                       'claims no more and stops. Start fleet takes it away.'))
                 if act in ('up', 'restart'):   # the map can press Start too
-                    settings_api.acl_held('not started')
+                    settings_api.programs_held('not started')
                 if act == 'up' and os.path.exists(settings_api.STOP):   # Start means claim again
                     os.remove(settings_api.STOP)
                     out = 'took away state/fleet.stop\n'
@@ -181,23 +192,27 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if path == '/api/map-wait':   # this page's OK (or No) for what the map asked for; the map can't send this
                 settings_api.map_wait(str(body.get('agent')), body.get('ok') is True, body.get('seen'))
                 return self.send_json(settings_api.settings_view())
-            if path == '/api/acl-ok':   # this page's OK, once, to start from a folder others can change; the map can't send this
-                seen = body.get('seen')   # the list as the page showed it: one that changed since is refused, not OK'd
-                if json.loads(json.dumps(acls.acl_open())) != seen:
+            if path in ('/api/programs-ok', '/api/cli-settings-ok'):
+                seen = body.get('seen')
+                programs, settings = pinning.pending()
+                pending = programs if path == '/api/programs-ok' else settings
+                if not pending or json.loads(json.dumps(pending)) != seen:
                     raise ValueError('the list changed since this page showed it: look at it again')
-                pinning.pin_ok(seen)   # (each program it listed as the page showed it, hashes and all: pinning.pin_ok)
-                config.write(acls.ACL_OK, {'at': int(time.time()), 'open': seen})
-                settings_api.hide('acl', settings_api.box_key(seen), True)   # (OK'd: the box folds to one line, until the list changes)
+                try:
+                    from lsc4fleet.matching import cli_capabilities
+                    try:
+                        previous = pinning.pins()['exe']
+                    except RuntimeError:
+                        previous = {}
+                    if current := pinning.pin_ok(seen):
+                        cli_capabilities.approved(previous, current)
+                except OSError as e:
+                    return self.send_json({'error': 'Could not save the approval. %s' % e}, 500)
                 return self.send_json(settings_api.acl_view(config.load()))
-            if path == '/api/acl-fix':   # Fix it for me, on the list as the page showed it: its plan, or the fix
-                fix = acls.acl_fix(body.get('seen'), body.get('apply') is True)
-                return self.send_json(dict(settings_api.acl_view(config.load()), fix=fix))
             if path == '/api/hide':   # hide a warning box (or show it again), as the page showed it; blocks nothing less
                 v, box = settings_api.acl_view(config.load()), str(body.get('box'))
                 if v['keys'].get(box) != body.get('key'):
                     raise ValueError('that warning changed since this page showed it: look at it again')
-                if box == 'acl' and body.get('hide') and not v['ok']:
-                    raise ValueError("OK it first (OK, start anyway): until then the fleet won't start")
                 settings_api.hide(box, body['key'], body.get('hide') is True)
                 return self.send_json(settings_api.acl_view(config.load()))
             if path == '/api/tools-ok':   # this page's OK for the team's changed tools/ it showed; the map can't send this
@@ -219,6 +234,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_error(404)
         except (ValueError, KeyError, StopIteration) as e:
             return self.send_json({'error': str(e) or type(e).__name__}, 400)
+        except Exception as e:   # OSError (a file this start can't write, say) and the rest: an answer, never a
+            # dropped connection, which the page can only say "Failed to fetch" to
+            return self.send_json({'error': 'could not do it: %s: %s' % (type(e).__name__, e)}, 500)
 
     def end_headers(self):
         no_store = ('/api/state', '/api/settings', '/api/acl')   # those send no-store themselves

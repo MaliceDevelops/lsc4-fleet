@@ -27,8 +27,12 @@ CL_FILES = ('cl.exe', 'cl.exe.manifest', 'c1.dll', 'c1xx.dll', 'c2.dll', 'mspdb8
 SEEN = {}   # (path, size, times) -> hash, for the settings page only (changed)
 
 
+class LockBusy(RuntimeError):
+    """Another process held the lock past the caller's deadline."""
+
+
 @contextlib.contextmanager
-def locked(path, secs=300):
+def locked(path, secs=300, check=None):
     """One process at a time through this, by a lock file beside path, waiting up to secs for another to finish."""
     if os.name == 'nt':
         import msvcrt
@@ -40,12 +44,14 @@ def locked(path, secs=300):
     with open(path + '.lock', 'a') as f:
         end = time.time() + secs
         while True:
+            if check:
+                check()
             try:
                 lock(f)
                 break
             except OSError:
-                if time.time() > end:
-                    raise RuntimeError('%s: another fleet process kept it busy for %d s' % (path, secs)) from None
+                if time.time() >= end:
+                    raise LockBusy('%s: another fleet process kept it busy for %d s' % (path, secs)) from None
                 time.sleep(0.2)
         try:
             yield
@@ -466,13 +472,22 @@ def changes(p, s=None):
     return out
 
 
-def changed():
-    """[(path, why)] for the settings page: changes(), and the record itself when it can't be read."""
+def pending():
+    """The settings page's (program changes, managed settings changes), each as [(path, [why])]."""
     try:
         p = pins()
     except RuntimeError:
-        return [(PINS, ["(can't be read: OK records the programs again)"])]
-    return [(f, [why]) for f, why, _, _ in changes(p)]
+        return [(PINS, ["(can't be read: OK records the programs again)"])], []
+    programs, settings = [], []
+    for f, why, name, _ in changes(p):
+        (settings if name in SETTING_OF else programs).append((f, [why]))
+    return programs, settings
+
+
+def changed():
+    """All pending approvals."""
+    programs, settings = pending()
+    return programs + settings
 
 
 def pin_ok(seen, s=None):

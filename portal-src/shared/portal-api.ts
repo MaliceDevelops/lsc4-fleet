@@ -4,11 +4,15 @@
 // page with the pass after '#'. The page keeps it in localStorage, where only this portal's own pages can read it
 // (each origin has its own storage), and takes it out of the address bar, so it isn't kept in the history.
 
+import { demoRequest } from './demo.js';
+
 const PASS_KEY = 'portal-pass';
 const PASS_IN_ADDRESS = /^[\w-]{20,}$/;   // the pass is 32 random bytes, base64url: longer than any ordinary #anchor
 
+export const demo = new URLSearchParams(location.search).has('demo');
+
 const passInAddress = location.hash.slice(1);
-if (PASS_IN_ADDRESS.test(passInAddress)) {
+if (!demo && PASS_IN_ADDRESS.test(passInAddress)) {
   localStorage.setItem(PASS_KEY, passInAddress);
   history.replaceState(null, '', location.pathname + location.search);
 }
@@ -39,6 +43,7 @@ function errorIn(answer: unknown): string {
  * Throws PortalError when the portal answers with an error, or doesn't answer with JSON.
  */
 export async function callPortal<T>(path: string, body?: object): Promise<T> {
+  if (demo) return demoRequest<T>(path, body);
   const pass = localStorage.getItem(PASS_KEY) ?? '';
   // X-Portal on a POST: another site's page can't send a header of its own here without a CORS preflight, which
   // server.py never answers, so only this portal's own pages can change settings or start anything.

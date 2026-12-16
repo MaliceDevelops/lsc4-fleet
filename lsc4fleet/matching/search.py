@@ -16,9 +16,9 @@ same files and events, and an EXACT is still match.py's verdict alone.
 
 Tests: python -I tests/test_search.py"""
 import collections, itertools, json, os, re, sys, time
-from lsc4fleet.core import source_rules
+from lsc4fleet.core import config, source_rules
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness
-from lsc4fleet.matching import harness_feedback
+from lsc4fleet.matching import harness_feedback, tricks
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -138,7 +138,8 @@ def gap(out):
 
 class Search:
     """What was tried on one row: every file and listing seen, the best overall and since the last restart, the ledger."""
-    def __init__(s, files):
+    def __init__(s, files, frontier=False):
+        s.frontier = frontier
         s.files, s.listings = files, {}   # (source, symbol, flags) -> match.py's output; listing id -> its first run
         s.best = s.local = None
         s.near, s.ledger = [], []
@@ -176,7 +177,7 @@ class Search:
         out = ['Your experiments on this function so far:'] + s.ledger[-24:]
         if s.best and not fresh:
             t = s.local or s.best
-            out.append(shown(t, 'The best of this attempt' if t is not s.best else 'The best so far'))
+            out.append(shown(t, 'The best of this attempt' if t is not s.best else 'The best so far', s.frontier))
             other = next((x for x in s.near if x is not t and compile_compare.aligned(x.out)[2] != compile_compare.aligned(t.out)[2]), None)
             if other:
                 out.append('A different near miss, run %d (%s): %s' % (other.n, other.why, '; '.join(compile_compare.aligned(other.out)[2][:6])))
@@ -186,9 +187,9 @@ class Search:
         return '\n'.join(out)
 
 
-def shown(t, title):
+def shown(t, title, frontier=False, packet=''):
     return '%s is run %d (%s):\n```cpp\n%s\n```\nsymbol: %s\nflags: %s\n%s' % (
-        title, t.n, t.why, t.src.strip(), t.sym, t.flags, compile_compare.feedback(t.out))
+        title, t.n, t.why, t.src.strip(), t.sym, t.flags, compile_compare.feedback(t.out, packet, frontier=frontier))
 
 
 class Talk:
@@ -305,7 +306,6 @@ def work_row(args, guide, matched, row):
     """One row from start to end: the same result as harness.work_row()."""
     n, addr, size, hint = row
     info = harness.BACKENDS.get(args.worker, {})
-    ticket = getattr(args, 'ticket', None)   # overnight.py's budget for one visit, or None
     d = '%s/%s/harness' % (harness.STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
     note = getattr(args, 'note', '')   # the fleet's: a review comment that holds this row in its PR (harness.work_row)
@@ -316,12 +316,16 @@ def work_row(args, guide, matched, row):
             return r
     os.makedirs(d, exist_ok=True)
     usage, t0, files = [0, 0], time.time(), {}
-    best = seeds.seed(args, addr, {'src': files}) if args.seed else (-1.0, None, None, None, '')
-    s = Search(files)
+    profile = config.harness_profile(info)
+    frontier = profile in config.FRONTIER_PROFILES
+    hints = tricks.Hints(frontier)
+    seen = {'src': files}
+    best = seeds.seed(args, addr, seen) if args.seed else (-1.0, None, None, None, '')
+    s = Search(files, frontier)
     if best[1]:
         s.add(best[1], best[2], best[3], 'your best source from before', best[4], counts=False)
     start, probes, told = best[0], len(files), set()
-    carry = {} if ticket else getattr(args, 'carry', None) or {}   # (fleet.history: what it had before a restart)
+    carry = getattr(args, 'carry', None) or {}   # (fleet.history: what it had before a restart)
     model_calls.log_event(args, 'start', addr, n, best=best, out=best[4],   # (the portal's counts go on from carried)
                           **({'carried': [getattr(args, 'used', 0), carry.get('replies', 0)]} if carry else {}))
     limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
@@ -330,54 +334,34 @@ def work_row(args, guide, matched, row):
     stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= harness.O1_FROM else VARIANTS
     used = min(getattr(args, 'used', 0), limit)   # compiles it had before the fleet restarted: they count
     limit, early = max(limit - used, per), False
-    if ticket:   # an overnight visit: the ticket sets the budget; Muse may explore longer after a stalled listing, Claude visits stay short
-        limit, most, used = ticket.builds, ticket.turns, 0
-        stale, stall = 6 if ticket.model == 'muse' else 2, max(5, min(limit, 30) // 3)
     replies = quiet = blank = 0
     if carry:   # a restart goes on where the row was: replies, streak without a better score (s.runs - s.rose), time
         replies, s.rose, t0 = carry.get('replies', 0), -carry.get('flat', 0), t0 - carry.get('secs', 0)
     hardest = -4   # the last reply that was asked for at the highest effort
-    exact, talk, skipped = compile_compare.score(best[4])[2], None, ''
+    exact, talk, skipped, rust_chars = compile_compare.score(best[4])[2], None, '', 0
     if not exact:
-        packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', harness.packet(args.wt, n, addr, size, hint, matched, getattr(args, 'row_pin', None)))
-        skipped = harness_feedback.cannot_match(packet)   # (no model call: nothing it writes can match)
-        talk = Talk(harness.RULES + guide + FORMAT, packet)
-        if tried := seeds.near_shared(args.wt, addr)[3] if args.seed else []:   # (a shared near miss says what failed)
-            talk.packet += '\n\nSomeone tried this function before. Their last ideas, none EXACT:\n' + '\n'.join('- ' + x for x in tried)
-            talk.head = talk.packet
-        if ticket:
-            from lsc4fleet.fleet import overnight
-            talk.head += '\n' + overnight.ROLES[ticket.model] + '\n' + getattr(args, 'history', '')
-        talk.head += note
-        if best[1]:
-            talk.head += '\n\n' + shown(s.best, 'Your best source so far')
+        packet, skipped, rust_chars = harness.profile_packet(
+            args.wt, row, matched, getattr(args, 'row_pin', None), profile)
+        packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', packet)
+        talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', ''))
+        if s.best:
+            talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet)
     while not exact and not skipped and replies < most and quiet < stale and blank < 3:
-        if ticket and s.runs >= limit:
-            break
         if early := hopeless(s, info.get('early_stop'), time.time() - t0, used):
             break
         if s.runs >= limit and not (s.runs < limit + STRETCH and s.runs - s.rose < RISING and s.rose):
             break
         left = max(limit, min(s.rose + RISING, limit + STRETCH)) - s.runs
-        if ticket:
-            left = min(left, limit - s.runs)
         few = 1 if blank or not s.best else min(per, left)   # the first real comparison comes before any variant
         before, effort = usage[0], {}
         if info.get('effort'):   # think hardest about a near miss, at most every fourth reply; least after a reply without a file
             close = s.best and compile_compare.score(s.best.out)[1] and gap(s.best.out) <= 3
             effort = dict(effort='low' if blank else 'max' if close and replies - hardest >= 4 else info['effort'])
             hardest = replies if effort['effort'] == 'max' else hardest
-        messages = talk.messages('\n\n%d compiles left. %s' % (left, (
+        messages = talk.messages(hints.before_reply(addr, best) + '\n\n%d compiles left. %s' % (left, (
             'Send one complete file, no variants.' if few == 1 else
             'Send a complete file; up to %d variants are welcome.' % (few - 1))))
-        if ticket:
-            try:
-                reply = ticket.ask(args.worker, messages, usage, **effort)
-            except overnight.Interrupted as exc:
-                ticket.interrupted = str(exc)
-                break
-        else:
-            reply = model_calls.ask(args.worker, messages, usage, **effort)
+        reply = model_calls.ask(args.worker, messages, usage, **effort)
         replies += 1
         tried, sym, flags, notes = candidates(reply, few)
         new, fresh, top = 0, 0, None
@@ -389,8 +373,6 @@ def work_row(args, guide, matched, row):
                     continue
                 if new >= left:
                     break
-                if ticket:
-                    ticket.debit('build')
                 t, same = s.add(src, sym, option, why, compile_compare.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
                 new += 1
                 fresh += same is None and bool(compile_compare.score(t.out)[1])
@@ -413,7 +395,8 @@ def work_row(args, guide, matched, row):
         if not reply.strip():
             notes = ['Your reply was empty: you ran out of tokens while thinking. Pick one small change and send the file.']
         elif top:
-            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, compile_compare.feedback(top.out, packet)))
+            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why,
+                         compile_compare.feedback(top.out, packet, frontier=frontier)))
         key = harness_feedback.fingerprint([l for l in top.out.splitlines() if compile_compare.ROW.match(l)]) if top else ''
         model_calls.log_event(args, 'compile' if new else 'repeat' if tried else 'empty' if not reply.strip()
                               else 'banned' if harness.parse_reply(reply)[0] and sym else 'format',
@@ -437,9 +420,7 @@ def work_row(args, guide, matched, row):
         if top:
             notes.append(tips(guide, top.out, told).strip())
         talk.add(reply, '\n'.join(x for x in notes if x), s)
-        if ticket:
-            ticket.checkpoint(best, s)
-    local = 0 if ticket or skipped else info.get('local_tries', LOCAL)
+    local = 0 if skipped else info.get('local_tries', LOCAL)
     tries, by_model, ideas = 0, s.runs, len(s.ledger)   # (the model's own ideas are what a shared near miss's `tried:` lines tell)
     if not exact and local:
         tries, won = local_tries(args, addr, s, local)
@@ -453,17 +434,19 @@ def work_row(args, guide, matched, row):
     eq, tot, exact = compile_compare.score(best[4])
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used, sym=best[2], flags=best[3],
              src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
+             harness_profile=profile, related_fixes=hints.picked, rust_chars=rust_chars,
              seed_probes=probes, restarts=s.restarts, local_runs=tries, local=bool(exact and s.runs > by_model),
              listings=len(s.listings), before=s.best.base if exact and s.best else None,
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3],
              early=early, tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[:ideas][-12:]])
     if skipped:
         r['skipped'] = skipped
-    if ticket:
-        ticket.checkpoint(best, s)
-        r.update(rank=best[0], history=s.ledger[-6:], aligned_gap=gap(best[4]) if tot else None)
+    else:
+        seeds.save_miss(d, r)
     model_calls.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
-                **{k: r[k] for k in ('runs', 'replies', 'loop', 'seed_probes', 'restarts', 'local_runs', 'local', 'listings')})
+                **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
+                                      'seed_probes', 'restarts',
+                                      'local_runs', 'local', 'listings')})
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)

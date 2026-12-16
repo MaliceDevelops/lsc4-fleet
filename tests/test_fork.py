@@ -44,11 +44,12 @@ class Fork(unittest.TestCase):
         t.assertEqual(gits, [(*common.CRED, 'ls-remote', '--heads', url), (*common.CRED, 'push', '-q', url, 'tip:refs/heads/' + BRANCH)])
         t.assertEqual(made, ['pr', 'create', '-R', common.CPP, '--head', 'tester:' + BRANCH, '--base', 'main', '--title', 'title'])
 
-    def test_overnight_pr_uses_your_fork(t):   # an overnight agent's PR (publish_intent) goes where every other push goes
-        url, b = 'https://github.com/tester/' + common.CPP.split('/')[1], dict(num=3, issue='100', running={}, queue=[], rows=[])
-        with patch.object(fleet.overnight, 'event', lambda *a, **k: None):
-            gh, gits, made = t.open_pr(False, ag=types.SimpleNamespace(name='muse', overnight=True), tip='c' * 40, b=b)
-        t.assertEqual(gits, [(*common.CRED, 'ls-remote', '--heads', url), (*common.CRED, 'ls-remote', '--heads', url, 'refs/heads/' + BRANCH),
+    def test_resuming_publication_uses_your_fork(t):
+        url = 'https://github.com/tester/' + common.CPP.split('/')[1]
+        b = dict(num=3, issue='100', running={}, queue=[], rows=[], branch=BRANCH,
+                 publish_intent=dict(tip='c' * 40, draft=False, addresses=['82000000']))
+        gh, gits, made = t.open_pr(False, ag=types.SimpleNamespace(name='muse'), b=b)
+        t.assertEqual(gits, [(*common.CRED, 'ls-remote', '--heads', url, 'refs/heads/' + BRANCH),
                              (*common.CRED, 'push', '-q', url, 'c' * 40 + ':refs/heads/' + BRANCH)])
         t.assertEqual(made[:6], ['pr', 'create', '-R', common.CPP, '--head', 'tester:' + BRANCH])
         t.assertEqual((b['fork'], 'publish_intent' in b), ('tester/' + common.CPP.split('/')[1], False))

@@ -6,7 +6,6 @@ from lsc4fleet.core import config
 from lsc4fleet.matching import compile_compare, harness, helper, provider, row_commit
 from lsc4fleet.core import pinning, runner
 from lsc4fleet.batches import tools_hold
-from lsc4fleet.fleet import overnight
 from lsc4fleet.fleet import fleet as F
 from lsc4fleet.core import common
 from lsc4fleet.batches import (checks, claiming, commits, holds, pr_text, pull_requests, releases, rolling_claims)
@@ -33,6 +32,7 @@ def cpp_pick():
 def main():
     if True:
         got = cpp_pick(todo + cpp_more(me, systems, local_csv(INDEX), skip), taken, matched, prs, a.count)
+    run('gh', 'issue', 'comment', n, '-R', CPP, '--body', comment)
 '''
     with open(common.RUST_CLONE + '/tools/nextbatch.py', 'w', encoding='utf-8') as f:
         f.write(fixture)
@@ -545,7 +545,14 @@ def selftest():
         systems = {'me': {'x'}, 'ann': {'z'}}
         assert ns['cpp_more']('me', systems, index, set()) == ['82000104', '82000108', '8200010C']
         assert ns['cpp_pick'](['82000100', '82000104', '82FFFFF0'], {}, set(), [], 5) == ['82000104', '82FFFFF0']
-        strict, _ = claiming.picker_source(NBSRC, strict=True)   # an overnight agent's: a row the index doesn't list, never
+        ranges, applied = claiming.picker_source(NBSRC, ranges=((33, 64), (513, 1024)))
+        assert applied and claiming.guard_claim(ranges, 0)
+        filtered = {'__name__': 'nextbatch_fleet', '__file__': ns['__file__']}
+        exec(compile(ranges, 'nextbatch_fleet', 'exec'), filtered)
+        filtered['local_csv'] = lambda path: index
+        assert filtered['cpp_more']('me', systems, index, set()) == ['82000108', '82000100']
+        assert filtered['cpp_pick'](['82000104', '82FFFFF0', '82000100'], {}, set(), [], 1) == ['82000100']
+        strict, _ = claiming.picker_source(NBSRC, strict=True)   # the strict picker's: a row the index doesn't list, never
         ns2 = {'__name__': 'nextbatch_fleet', '__file__': common.RUST_CLONE + '/tools/nextbatch.py'}
         exec(compile(strict, 'nextbatch_fleet', 'exec'), ns2)
         ns2['local_csv'] = lambda path: index
@@ -593,7 +600,7 @@ def selftest():
         # rows named in state/<agent>-first.txt go before every other row past the table (one claim, then the file goes)
         src, capped = claiming.picker_source(NBSRC, rank, first=['82000108', '8200010C'])
         assert capped and 'cpp_pick(todo + _FIRST + cpp_more(' in src and "_FIRST = ['82000108', '8200010C']" in src
-        # an overnight agent's claim (strict): never a network, import, not-code, part-of or unlisted row (its router turns
+        # the strict picker's claim (strict): never a network, import, not-code, part-of or unlisted row (its router turns
         # them away, and they came back every claim); and PVCPC (12-14): rows up to HANDOUT_BYTES in other managers'
         # hand-outs are its to take, after the first-list, smallest first
         src, capped = claiming.picker_source(NBSRC, rank, first=['82000108', '8200010C'], strict=True)

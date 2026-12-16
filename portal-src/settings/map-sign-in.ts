@@ -4,6 +4,7 @@
 
 import type { FleetAnswer, MapState, SettingsView } from '../shared/api-types.js';
 import { byId, eventTarget } from '../shared/dom.js';
+import { help } from '../shared/help.js';
 import { escapeHtml } from '../shared/text.js';
 import { call, page } from './state.js';
 
@@ -36,7 +37,8 @@ function unpairedHtml(state: MapState): string {
   return `<span class="${state.out ? 'bad' : 'muted'}">${why}\n` +
     "On the map's Fleet board press <b>Pair a PC</b>, then type its code here.</span>\n" +
     '<span class="keyrow"><input id="paircode" placeholder="K7QF-3XPM" maxlength="12" spellcheck="false" ' +
-    'autocomplete="off" aria-label="Pairing code from the map"><button data-sign="pair">Pair</button></span>';
+    'autocomplete="off" aria-label="Pairing code from the map">' +
+    help('Enter the one-time pairing code from the map to connect this computer to your account.') + '<button data-sign="pair">Pair</button></span>';
 }
 
 let shown = '';   // what the box shows, so it isn't redrawn while the same

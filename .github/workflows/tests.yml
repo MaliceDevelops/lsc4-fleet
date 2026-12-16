@@ -28,4 +28,5 @@ jobs:
         working-directory: portal-src
       - run: npm run build
         working-directory: portal-src
+      - run: node --test tests/fleet-view.mjs
       - run: python -m unittest discover -s tests

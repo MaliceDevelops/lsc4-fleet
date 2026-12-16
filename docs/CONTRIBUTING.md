@@ -26,9 +26,8 @@ One file: `python -I tests/test_portal.py`.
 
 ## Don't edit a running fleet
 
-The fleet reads some of its own files while it runs (the picker patch reads `lsc4fleet/fleet/overnight.py`'s
-source), and its modules import each other as they go. Stop it, update, then start it again:
-`python -I fleet.py --stop`, pull, `python -I fleet.py --up`.
+The fleet imports modules while it runs. Stop it before updating so a process uses one version throughout.
+Run `python -I fleet.py --stop`, pull, `python -I fleet.py --up`.
 
 ## Writing code here
 
@@ -64,6 +63,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | File | What it does |
 |---|---|
 | `common.py` | What every part shares: settings, the agents and their batches, the lock, the log, git and gh |
+| `function_sizes.py` | The ten size ranges and the rules that determine claims and routing |
 | `config.py` | Settings, keys, workers, GitHub sign-in and the fleet's clones, the setup check |
 | `runner.py` | Running programs with a time limit on the whole process tree; `match.py`'s compiles |
 | `pinning.py` | Which programs the fleet runs: found once, recorded by path and hash, checked before every use |
@@ -107,8 +107,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 |---|---|
 | `fleet.py` | The command line, each agent's workers and the minute-by-minute loop (`tick`) |
 | `lifecycle.py` | Starting, stopping and watching the processes: `--up`, `--stop`, `--status`, `--portal` |
-| `overnight.py` | The overnight control plane Muse's routes report to |
-| `night_routes.py` | Muse's overnight mode on the fleet's side |
+| `routing.py` | First tries, retries, worker limits and recovery for routed work |
 
 ### `portal/`: the portal's server
 
@@ -122,6 +121,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `pr_alerts.py` | The fleet's PRs on both repos, and a desktop alert when one is merged, closed or held |
 | `usage_limits.py` | Codex's and Claude's limits, the AWS plan, Muse's tokens and price |
 | `settings_api.py` | The settings page's API: settings and keys saved, OKs, the long jobs, starting or stopping the fleet |
+| `demo.py` | Sample data for both claim modes and work routing on `agents.html?demo` |
 | `worker_view.py` | `/api/workers`: every row of each agent's current batch, live (the Agents page, the map board) |
 | `portal_build.py` | Builds the pages' scripts when their TypeScript changed (`start.cmd`), and tells the portal when the build is old |
 
@@ -136,7 +136,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 
 `sandbox/` holds what runs inside the Docker container (`sandbox_worker.py`, `sandbox.sh`).
 The portal's pages are in `portal/`, and it serves nothing else: the two pages, `css/` (`base.css`, the look both
-pages share; `agents.css` and `settings.css`, each page's own; `tiers.css`, the tier panel on both), `logos/` (the
+pages share; `agents.css` and `settings.css`, each page's own; `routing.css`, the work routing panel on both), `logos/` (the
 providers' logos) and `js/` (built). Their scripts' TypeScript is in `portal-src/`.
 `fleet.py` in the top folder and the commands in `scripts/` (`config.py`, `harness.py` ...) only start the module of
 the same name; `scripts/` also holds `lock-ai-settings.cmd` and `xbox-cl.sh`.
