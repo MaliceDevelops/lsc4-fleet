@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agents · LSC4 Fleet</title><link rel="stylesheet" href="css/base.css">
+<title>Agents · LSC4 Fleet</title><link rel="icon" href="logos/lsc4.svg"><link rel="stylesheet" href="css/base.css">
 <link rel="stylesheet" href="css/agents.css"><link rel="stylesheet" href="css/tiers.css">
 </head><body>
 <header><nav><a class="brand" href="agents.html"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 6h22L17 16h10L17 26H5l10-10H5Z" fill="currentColor"/></svg>LSC4 <span>Fleet</span></a><a aria-current="page" href="agents.html">Agents</a><a href="settings.html">Settings</a><span id="signal">Connecting…</span></nav></header>
@@ -34,6 +34,7 @@
       <div class="stTiles" id="stTiles"></div>
       <div class="sizeHead"><h3>By function size</h3><div class="sizeLegend" id="sizeLegend"></div></div>
       <div id="sizeRows"></div>
+      <details class="sizeTable"><summary>Show as a table</summary><div class="scroll" id="sizeTable"></div></details>
       <div class="foot">Muse's rate counts its latest try on each row.</div>
     </section>
     <section class="jobs" id="functions" data-source="agents" aria-busy="true">

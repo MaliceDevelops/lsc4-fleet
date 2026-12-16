@@ -208,6 +208,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 .sizeRow .sub{color:var(--muted);font-size:12px;white-space:nowrap}
 .sizeRow .sub b{color:var(--fg);font-weight:600}
 .standing .foot{padding:6px 20px 14px}
+/* "Show as a table": the same numbers, every column */
+.sizeTable summary{cursor:pointer;color:var(--mint);padding:6px 20px;font-size:13px}
+.sizeTable .scroll{max-height:none;padding:0 8px}
 @container standing (max-width:740px){.sizeRow{grid-template-columns:88px minmax(120px,1fr) 50px 170px}.sizeRow .sub:last-child{display:none}}
 @container standing (max-width:560px){.stTiles{grid-template-columns:1fr}.stTile+.stTile{border-left:0;border-top:1px solid var(--line)}
   .sizeRow{grid-template-columns:1fr auto;gap:0 10px;padding:5px 0}.segbar{grid-column:1/-1;grid-row:2}.sizeRow .sub{grid-column:1/-1}.sizeRow .sub:last-child{display:block}}

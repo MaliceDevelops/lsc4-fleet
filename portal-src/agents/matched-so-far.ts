@@ -104,14 +104,43 @@ function sizeRowHtml(size: SizeRow, all = false): string {
     '</span></div>';
 }
 
-/** Redraws the card; until the sizes or your matches have been counted once, it says it is counting. */
+/** Every size's numbers as a table, every column (the old Overview page's By size): name, then each row's cell. */
+const TABLE: [name: string, cell: (size: SizeRow) => string][] = [
+  ['Matched', size => percentOf(size.matched, size.total)],
+  ['Done', size => formatCount(size.matched)],
+  ['SDK or linker', size => formatCount(size.sdk)],
+  ['Left', size => formatCount(size.total - size.matched - size.sdk)],
+  ['Open to you', size => size.held ? `<b>${formatCount(size.held.open ?? 0)}</b>` : '…'],
+  ['Yours now', size => size.held ? formatCount(size.held.yours ?? 0) : '…'],
+  ['Network', size => size.held ? formatCount(size.held.network ?? 0) : '…'],
+  ["Others' hand-outs", size => size.held ? formatCount(size.held.handout ?? 0) : '…'],
+  ['Claimed by others', size => size.held ? formatCount(size.held.claimed ?? 0) : '…'],
+  ['Other', size => size.held ? formatCount((size.held.pr ?? 0) + (size.held.not_out ?? 0)) : '…'],
+  ['Total', size => formatCount(size.total)],
+  ['Code matched', size => `${bytesText(size.matched_bytes)} of ${bytesText(size.bytes)}`],
+  ['Muse tried', size => size.muse ? formatCount(size.muse.tried) : '–'],
+  ['Muse matched', size => size.muse ? percentOf(size.muse.exact, size.muse.tried) : '–'],
+  ['Typical compiles', size => size.muse?.compiles ? formatCount(size.muse.compiles) : '–'],   // (none for every size)
+  ['Typical time a row', size => size.muse?.minutes != null ? `${size.muse.minutes} min` : '–'],
+];
+
+function sizeTableHtml(sizes: SizeRow[]): string {
+  return '<table><thead><tr><th>Size</th>' + TABLE.map(([name]) => `<th>${escapeHtml(name)}</th>`).join('') +
+    '</tr></thead>' +
+    '<tbody>' + sizes.map(size => `<tr><th>${escapeHtml(size.label)}</th>` +
+      TABLE.map(([, cell]) => `<td>${cell(size)}</td>`).join('') + '</tr>').join('') + '</tbody></table>';
+}
+
+/** Redraws the card; until the sizes or your matches have been counted once, it says it is counting, or why it
+ *  can't (no C++ clone yet: Set up repos on Settings). */
 export function renderMatchedSoFar(state: PortalState): void {
   const card = byId('standing', HTMLElement);
   const sizes = state.sizes;
   const mine = state.mycpp;
   if (!(sizes?.length || mine)) {
-    sayWhy(card, "Counting matches on the C++ repo's main: " +
-      'the first count after the portal starts takes a minute or two.', false);
+    const why = state.err['mycpp'] ?? state.err['sizes'];
+    sayWhy(card, why ? `No numbers yet: ${why}.` : "Counting matches on the C++ repo's main: " +
+      'the first count after the portal starts takes a minute or two.', Boolean(why));
     return;
   }
 
@@ -137,5 +166,6 @@ export function renderMatchedSoFar(state: PortalState): void {
     `<span title="${escapeHtml(meaning)}"><i class="sw s-${part}"></i>${name}</span>`).join('');
   byId('sizeRows', HTMLElement).innerHTML = (sizes ?? []).map(size => sizeRowHtml(size)).join('') +
     (sizes?.length ? sizeRowHtml(all, true) : '');
+  byId('sizeTable', HTMLElement).innerHTML = sizes?.length ? sizeTableHtml([...sizes, all]) : '';
   showCard(card);
 }
