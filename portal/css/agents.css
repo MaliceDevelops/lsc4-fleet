@@ -238,6 +238,13 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
   .hist,.nearList,.nowKpis{padding-left:12px;padding-right:12px}
   .nowAgent,#nowAgents>p{padding:10px 12px}
 }
+/* ---- "Needs a fix" (portal-src/agents/held-prs.ts) ---- */
+.heldList{margin:0;padding:0 20px 8px;list-style:none}
+.heldList li{padding:6px 0}
+.heldList small{display:block;color:var(--red);margin:4px 0}
+.heldMore summary{cursor:pointer;font-size:12px;color:var(--muted);margin-top:4px}
+.heldText{white-space:pre-wrap;overflow-wrap:anywhere;max-height:20em;overflow:auto;font:12px var(--mono);
+  color:var(--muted)}
 /* the room each card keeps while it waits: about its usual height, so the cards below don't move when it fills */
 #progress[aria-busy=true]>section{min-height:240px}
 #standing[aria-busy=true]{min-height:330px}

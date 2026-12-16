@@ -15,6 +15,7 @@ import { TierPanel } from '../shared/tiers.js';
 import { renderSolvers, renderUsage, SOLVER_SWITCHES, type SolverSwitch } from './agent-activity.js';
 import { renderHistory } from './batch-history.js';
 import { renderProgress, setUpProgress } from './batch-progress.js';
+import { renderHeld } from './held-prs.js';
 import { renderTable, setUpTable } from './function-table.js';
 import { renderMatchedSoFar } from './matched-so-far.js';
 import { detailsOpen, renderDetails, setUpDetails } from './row-details.js';
@@ -289,6 +290,7 @@ async function pollState(): Promise<void> {
       stateRead = true;
       renderMatchedSoFar(state);
       renderHistory(state);
+      renderHeld(state);
       arrived('state');
     } catch (error) {
       // cards already shown keep their last reading; the ones still waiting say why

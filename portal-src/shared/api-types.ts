@@ -234,6 +234,15 @@ export interface NearMiss {
   before: string | null;   // the best score before this batch; null: its first try
 }
 
+/** One of your PRs (pr_alerts.prs). held: on an open one, the newest comment by someone else since its last commit. */
+export interface PrRow {
+  number: number;
+  title: string;
+  state: 'OPEN' | 'MERGED' | 'CLOSED';
+  url: string;
+  held?: { text: string; url: string } | null;
+}
+
 /** /api/state. Each collector's part is missing until it has read once. */
 export interface PortalState {
   now: number;
@@ -242,6 +251,7 @@ export interface PortalState {
   sizes?: SizeRow[];
   mycpp?: { fns: number; bytes: number };          // your functions on C++ main (standing.my_cpp_code)
   batches?: Record<string, { repo: string; done: DoneBatch[]; near: NearMiss[] }>;   // by agent
+  prs?: Record<string, { repo: string; prs: PrRow[] }>;   // by repo: 'cpp', 'rust'
 }
 
 // ---- /api/settings: the settings page (settings_api.settings_view) ----
@@ -299,6 +309,7 @@ export interface Settings {
   portal_port: number | string;
   max_prs: number | string;
   report_to_map: boolean;
+  held_popups: boolean;
   agents: AgentSettings[];
 }
 
