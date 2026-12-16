@@ -43,14 +43,15 @@ class GitHub:
             return ''.join('%s\trefs/heads/%s\n' % (t, n) for n, t in g.branches.items()
                            if want in (None, 'refs/heads/' + n))
         assert a[0] == 'push', a
-        tip, branch = a[-1].split(':refs/heads/')
+        tip, branch = a[-1].split(':refs/heads/')   # (no tip: delete the branch)
         lease = next((x.split(':')[1] for x in a if x.startswith('--force-with-lease=')), None)
         old = g.branches.get(branch)
         if lease:
             assert old == lease, 'stale lease'
         elif old:
+            assert tip, 'a delete needs a lease'
             assert g.commits[old] == g.commits[tip][:len(g.commits[old])], 'non-fast-forward'
-        g.step('push', lambda: g.branches.__setitem__(branch, tip))
+        g.step('push', lambda: g.branches.__setitem__(branch, tip) if tip else g.branches.pop(branch))
         return ''
 
     def open(g):
@@ -307,6 +308,16 @@ class Publish(unittest.TestCase):
                 t.assertEqual((len(t.g.prs), len(t.g.branches), t.g.released), (1, 1, []))
                 t.assertIn(B, t.g.rows(pr))
                 t.assertEqual(t.ag.batches[0]['pushed'], t.g.rows(pr))
+
+    def test_full_then_nothing_left_to_publish_removes_the_branch(t):
+        t.batch()
+        t.g.fail = {'create': (RuntimeError, False)}
+        t.tick()
+        t.g.others = 3
+        t.tick()
+        t.g.others, t.g.left_out = 0, {A}   # merged by someone else's PR meanwhile: the rebuild keeps none
+        t.assertFalse(t.tick())
+        t.assertEqual((t.g.branches, t.g.prs, 'publish_intent' in t.ag.batches[0]), ({}, {}, False))
 
     def test_row_left_out_of_the_commit_is_released_later(t):
         t.g.left_out = {B}

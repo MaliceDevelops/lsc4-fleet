@@ -20,7 +20,9 @@ def open_pr(ag, b, ex, owner=None):
     b['check'] = common.CHECKED[b['base']]
     tip, kept = commits.build(ag, b['base'], ex)
     if not kept:
-        if again:
+        if again:   # nothing left to put on the branch that waited for room: it goes, then its record
+            common.git(*common.CRED, 'push', '-q', '--force-with-lease=refs/heads/%s:%s' % (again['branch'], again['was']),
+                       common.remote(), ':refs/heads/' + again['branch'])
             with common.LOCK:
                 del owner['publish_intent']
                 common.save()
