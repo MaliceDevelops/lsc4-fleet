@@ -561,7 +561,8 @@ def selftest():
     assert used == {'82000108': (True, 1, -0.975), '82000104': (False, 1, -0.25)} and sorted(used, key=used.get) == ['82000104', '82000108']   # used up: last
     if NBSRC:
         src, capped = claiming.picker_source(NBSRC, rank)
-        assert capped and 'again(gone - others - nothing)' in src
+        assert capped and ('again(gone - others - nothing)' in src   # nextbatch before #6059, or since
+                           or 'again(cpp_code(index) & (gone - others - nothing))' in src)
         ns = {'__name__': 'nextbatch_fleet', '__file__': common.RUST_CLONE + '/tools/nextbatch.py'}
         exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
         ns['local_csv'] = lambda path: index
