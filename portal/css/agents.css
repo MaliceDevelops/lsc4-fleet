@@ -43,17 +43,20 @@ dd{margin:2px 0 0}
 .queueTitle{padding:15px 20px 10px;gap:10px;flex-wrap:wrap}
 #filterToggle{margin-left:auto}
 .queueTitle button,.worker button{font-size:12px;padding:5px 10px}
-#tabs{display:flex;flex-wrap:wrap;gap:3px 18px;padding:0 20px;border-bottom:1px solid var(--line)}
-#tabs button{border:none;border-bottom:2px solid transparent;background:transparent;color:var(--muted);border-radius:0;padding:7px 0 10px;font-size:13px;white-space:nowrap}
-#tabs span{background:#282f39;border-radius:5px;padding:2px 5px;font:12px var(--mono);margin-left:2px}
-#tabs button[aria-pressed=true]{border-color:var(--mint);color:var(--mint)}
-#tabs button[aria-pressed=true] span{background:#203c33}
-#tabNote{padding:9px 20px}
+.jobs{container-type:inline-size}
+.functionTools,#tabs{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.functionTools{padding:4px 20px 12px;gap:10px}
+.functionTools select,.functionTools input{background:var(--bg);padding:7px 10px;font-size:13px;width:166px}
+#tabs{flex-basis:100%}
+#tabs button{border:1px solid #39414c;background:#232a33;border-radius:20px;padding:6px 12px;font-size:13px;white-space:nowrap}
+#tabs button:hover{border-color:var(--muted)}
+#tabs span{opacity:.75;margin-left:4px;font-weight:500}
+#tabs button[aria-pressed=true]{border-color:#ffb534;color:#ffbe46;background:#2c2923}
+#queueOrder[aria-pressed=true]{border-color:var(--mint);color:var(--mint)}
 #definitions{display:grid;grid-template-columns:minmax(110px,1fr) 4fr;gap:8px 12px;margin:0;padding:10px 20px 18px;font-size:13px}
 #definitions dt{color:var(--fg);font-weight:600}
 #definitions dd{color:var(--muted);margin:0}
 #facets{padding:5px 20px 14px;gap:8px;flex-wrap:wrap}
-#facets input{flex:1 1 152px;min-width:0}
 #facets>*{font-size:13px;background:var(--bg);padding:7px 8px;min-height:34px}
 .scroll{max-height:560px;overflow:auto}
 table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
@@ -66,11 +69,43 @@ td:last-child,th:last-child{padding-right:20px;text-align:right}
 td button{border:0;background:none;font:600 14px var(--mono);color:#b8dcff;padding:0}
 td small,.track{display:block;font-size:11px}
 td small{margin-top:2px}
-.clock,.score{font:14px var(--mono)}
-[data-clock]{color:var(--blue)}
+.clock{font:14px var(--mono)}
+.clock[data-clock]{color:var(--blue)}
 .track{height:4px;width:82px;border-radius:3px;background:#363f49;margin-top:6px;overflow:hidden}
 .track i{display:block;height:100%;background:#88aeda;border-radius:3px}
-tr:has(.sExact) .track i{background:var(--mint)}
+/* The live table keeps one line per function even when hundreds of workers report in. */
+.jobs thead{background:var(--card)}
+.jobs th,.jobs td{text-align:right;padding:5px 6px}
+.jobs .left{text-align:left}
+.jobs :is(th,td):first-child{padding-left:20px}
+.jobs :is(th,td):last-child{padding-right:20px}
+.jobs th{border-bottom:1px solid var(--line)}
+.jobs th button{border:none;padding:4px 0;background:none;font-weight:600}
+.jobs th[aria-sort=ascending] button::after{content:" \2191"}
+.jobs th[aria-sort=descending] button::after{content:" \2193"}
+.jobs td{border:0;height:34px;font-weight:500}
+.jobs tbody tr{cursor:pointer}
+.jobs td button{color:var(--fg);font-size:13px}
+.jobs tr:hover button{color:var(--blue)}
+.jobs .status{display:inline-block;padding:2px 9px;border-radius:12px;font-size:12px}
+.jobs .status span{font-weight:400;opacity:.85}
+.jobs .workerKey{display:block;width:fit-content;max-width:150px;overflow:hidden;text-overflow:ellipsis}
+.jobs .match{display:flex;align-items:center;gap:8px}
+.jobs .track{width:clamp(36px,6cqw,60px);margin:0;height:6px}
+@container (max-width:900px){
+  .jobs th,.jobs td{padding-inline:4px;font-size:12px}
+  .jobs :is(th,td):first-child{padding-left:12px}
+  .jobs :is(th,td):last-child{padding-right:12px}
+  .jobs .workerKey{max-width:90px}
+  .jobs .status{padding-inline:6px}
+}
+.jobs .high i{background:linear-gradient(95deg,#ffdc71,#f07930)}
+.jobs .mid i{background:linear-gradient(95deg,#ffd164,#e17837)}
+.jobs .low i{background:#a3b0bf}
+.jobs tr:has(.sExact) .track i{background:var(--mint)}
+.failures{color:#ffbc41}
+.sStopped{color:var(--red);background:#3d2626}
+.sRetry{color:var(--orange);background:#3a2f22}
 tbody tr:hover{background:#20262e}
 .status{font-size:11px}
 .sActive{color:#91caff;background:#223344}
@@ -91,7 +126,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
 @media(max-width:1100px){
   .workspace{gap:14px}
   th,td{padding:9px 6px}
-  #tabs{gap:3px 12px}
 }
 @media(max-width:1000px){
   .workspace{grid-template-columns:minmax(0,1fr)}
@@ -118,25 +152,13 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101317;border-radius
   .queueTitle{gap:6px;padding:12px 12px 6px}
   #shown{font-size:11px}
   .queueTitle button{padding:5px 7px}
-  #tabs{padding:0 12px;gap:0 12px}
-  #tabs button{font-size:12px;padding:6px 0}
-  #tabs span{font-size:11px;padding:2px 3px}
   #tabNote,#definitions,#facets{padding:8px 12px}
   #facets select{flex:1 1 42%;min-width:0}
-  #facets input{flex-basis:100%}
   .scroll{max-height:480px}
-  thead{display:none}
-  table,tbody{display:block}
-  tbody tr{display:grid;align-items:center;grid-template-columns:1.25fr 1fr 1fr;gap:4px 6px;border-top:1px solid var(--line);padding:10px 13px}
-  td,td:first-child,td:last-child{border:none;padding:0}
-  td:first-child{grid-row:1/3}
-  td:nth-child(2){grid-column:2;grid-row:1}
-  td:nth-child(3){grid-column:2;grid-row:2}
-  td:nth-child(4){grid-column:3;grid-row:2;text-align:right}
-  td:nth-child(5){display:none}
-  td:last-child{grid-column:3;grid-row:1}
-  .score,.clock{font-size:12px}
-  .track{width:60px;margin:2px 0 0 auto}
+  .sizeTable thead{display:none}
+  .sizeTable :is(table,tbody){display:block}
+  .sizeTable tbody tr{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 6px;padding:10px 13px}
+  .sizeTable td{border:none;padding:0}
   .drawer{padding:18px}
 }
 @media(max-width:365px){

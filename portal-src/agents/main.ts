@@ -16,12 +16,12 @@ import { detailsOpen, renderDetails, setUpDetails } from './row-details.js';
 import { page } from './state.js';
 import { tickClocks } from './work-clock.js';
 import { fleetEvents, fleetRows } from './fleet-view.js';
-import { pollWorkers, sampledAt } from './workers-now.js';
+import { pollWorkers } from './workers-now.js';
 
 const STATE_POLL_MS = 60000;         // the collectors behind /api/state read every minute or slower
 
 /** The order rows are listed in before any sort: what is being worked on first. */
-const STATUS_ORDER = ['Active', 'Handoff', 'Queued', 'Exact', 'Miss', 'Excluded', 'Released'];
+const STATUS_ORDER = ['Active', 'Handoff', 'Queued', 'Retry', 'Stopped', 'Exact', 'Miss', 'Excluded', 'Released'];
 const signal = byId('signal', HTMLElement);
 const notice = byId('notice', HTMLElement);
 const freezeButton = byId('freeze', HTMLButtonElement);
@@ -99,7 +99,7 @@ function renderEvents(view: WorkersView): void {
 function render(): void {
   const view = page.workers;
   if (!view) return;
-  page.rows = fleetRows(view, sampledAt).sort((a, b) =>
+  page.rows = fleetRows(view, page.sampledAt).sort((a, b) =>
     STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || b.batch - a.batch);
   renderRouting(view);
   renderProgress();

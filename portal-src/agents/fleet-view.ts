@@ -6,6 +6,8 @@ function status(row: WorkerRow): BatchRow['status'] {
   if (row.returned || row.state === 'released') return 'Released';
   if (row.state === 'exact') return 'Exact';
   if (row.state === 'missed') return 'Miss';
+  if (row.state === 'error') return 'Retry';
+  if (row.state === 'stopped') return 'Stopped';
   if (row.state === 'handoff') return 'Handoff';
   if (row.state === 'running') return 'Active';
   return 'Queued';
@@ -15,8 +17,10 @@ export function fleetRows(workers: WorkersView, sampledAt: number): BatchRow[] {
   return workers.rows.map(row => {
     const path = row.path ?? [];
     const plan = routeOrder(row.agent, row.route);
-    const seconds = row.state === 'running' && row.start ? Math.max(0, workers.now - row.start) : row.secs ?? null;
+    const end = row.state === 'running' ? workers.now : row.last;
+    const seconds = row.secs ?? (row.start != null && end != null ? Math.max(0, end - row.start) : null);
     return {
+      workerRow: row,
       agent: row.agent, batch: row.batch, addr: row.addr, size: row.bytes, started: row.started ?? null, status: status(row),
       why: row.state === 'error' ? 'Waiting to retry' : row.state === 'stopped' ? 'Worker stopped'
         : plan.length > 1 ? 'Planned route · ' + plan.join(' → ') : '',

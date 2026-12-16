@@ -7,7 +7,8 @@ import { demoRequest } from '../portal/js/shared/demo.js';
 import { automaticProfile, defaultLabel, fieldDefaults, matchesDefault } from '../portal/js/settings/defaults.js';
 import { CONNECT_NAMES, newAgent } from '../portal/js/settings/agent-forms.js';
 import { completed, MATCHED_TITLE, routeLabel, routeOrder, routingHtml, suggestedSizes } from '../portal/js/shared/routing.js';
-import { rowId } from '../portal/js/agents/state.js';
+import { columns, rowHtml, sortRows } from '../portal/js/agents/worker-display.js';
+import { inTab, page, rowId } from '../portal/js/agents/state.js';
 
 const base = { addr: '82001234', batch: 1 };
 const regular = {
@@ -177,4 +178,53 @@ test('C++ progress counts unheld network work as open and PRs as held', () => {
   const old = { ...held, open: 4, network: 4, not_out: 1 };
   assert.deepEqual(partsOf({ ...size, held: old }), expected);
   assert.deepEqual(partsOf({ ...size, held: null }), { matched: 10, sdk: 2 });
+});
+
+test('Functions displays the worker log with compact times and separate sortable counters', t => {
+  const snapshot = {
+    now: 9000,
+    rows: [{ ...base, agent: 'muse', worker: 'muse2', bytes: 312, state: 'running',
+      phase: 'ask', since: 8880, last: 8880, start: 2280, best: [76, 78],
+      compiles: 163, replies: 43, failed: 1, tok: [1600000, 100000] }],
+  };
+  const previous = { ...page };
+  t.after(() => Object.assign(page, previous));
+  Object.assign(page, { workers: snapshot, frozen: true, frozenAt: 10, sampledAt: 10 });
+  const [row] = fleetRows(snapshot, 10);
+  assert.deepEqual(columns.map(c => c.label), ['Function', 'Bytes', 'Worker', 'Now', 'Best match',
+    'Compiles', 'Replies', 'Failed calls', 'Tokens', 'Time', 'Last step']);
+  assert.deepEqual(columns.map(c => c.cell(row).replace(/<[^>]*>/g, '')), [
+    base.addr, '312', 'muse2', 'Thinking 2 min', '76/78', '163', '43', '1', '1.7M', '1 h 52 min', '2 min ago',
+  ]);
+  assert.match(rowHtml(row), /class="failures">1/);
+  row.workerRow.worker = '<unsafe>';
+  assert.doesNotMatch(rowHtml(row), /<unsafe>/);
+});
+
+test('worker sorts use raw values and distinguish a missing log from zero failed calls', () => {
+  const rows = fleetRows({ now: 20, rows: [
+    { ...base, agent: 'alpha', state: 'queued' },
+    { ...base, agent: 'beta', state: 'running', best: [5, 6], tok: [1100, 300], failed: 0 },
+    { ...base, agent: 'gamma', state: 'running', best: [8, 12], tok: [900, 512], failed: 3 },
+  ] }, 10);
+  function first(label, ascending) {
+    sortRows(rows, { column: columns.find(c => c.label === label), ascending });
+    assert.equal(rows[2].agent, 'alpha');
+    return rows[0].agent;
+  }
+  assert.equal(first('Failed calls', true), 'beta');
+  assert.equal(first('Failed calls', false), 'gamma');
+  assert.equal(first('Tokens', false), 'gamma');
+  assert.equal(first('Best match', false), 'beta');
+});
+
+test('interrupted work and retries stay unfinished and retain their last logged time', () => {
+  const rows = fleetRows({ now: 100, rows: ['stopped', 'error', 'handoff', 'released', 'missed']
+    .map(state => ({ ...base, agent: 'alpha', state, start: 10, last: 40 })) }, 10);
+  assert.deepEqual(rows.map(r => r.status), ['Stopped', 'Retry', 'Handoff', 'Released', 'Miss']);
+  assert.deepEqual(rows.filter(r => inTab(r, 'Remaining')), rows.slice(0, 3));
+  assert.equal(inTab(rows[0], 'Active'), true);
+  assert.equal(rows[0].seconds, 30);
+  assert.match(rowHtml(rows[0]), />Stopped</);
+  assert.match(rowHtml(rows[1]), />Failed</);
 });

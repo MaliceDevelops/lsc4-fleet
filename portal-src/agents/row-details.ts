@@ -16,7 +16,11 @@ const savedSources = new Map<string, SavedSources['sources']>();
 function detailsHtml(row: BatchRow): string {
   return `<div class="eyebrow">${escapeHtml(row.agent)} · Batch ${row.batch} · ${escapeHtml(row.status)}</div>` +
     `<h3>${escapeHtml(row.addr)}</h3><p>${escapeHtml(row.why)}</p>` +
-    `<p>Work time ${clockHtml(row)} · ${formatCount(row.turns)} turns · ${formatCount(row.runs)} builds</p>` +
+    `<p>Worker ${escapeHtml(row.workerRow.worker || row.model)} · ${formatCount(row.size)} bytes` +
+    (row.workerRow.issue ? ` · Issue #${escapeHtml(row.workerRow.issue)}` : '') + '</p>' +
+    `<p>Time ${clockHtml(row)}` +
+    (row.workerRow.replies == null ? '' : ` · ${formatCount(row.turns)} replies`) +
+    (row.workerRow.compiles == null ? '' : ` · ${formatCount(row.runs)} compiles`) + '</p>' +
     `<p>Best ${escapeHtml(row.score || 'pending')}${row.pushed ? ' · Pushed' : ''}</p>` +
     `<p>${escapeHtml(row.path.map(capitalize).join(' → '))}</p>` +
     (row.pr && !demo ? `<a class="link" target="_blank" rel="noopener" href="${prUrl(row.pr)}">View PR #${row.pr} ↗</a>` : '') +
@@ -52,10 +56,11 @@ export function detailsOpen(): boolean {
   return drawer.open;
 }
 
-/** Makes a row's address open its details, the drawer's Close button close it, and Show saved candidates work. */
+/** Makes a row open its details, the drawer's Close button close it, and Show saved candidates work. */
 export function setUpDetails(): void {
   byId('jobs', HTMLTableSectionElement).addEventListener('click', event => {
-    const id = eventTarget(event, 'button[data-row]', HTMLButtonElement)?.dataset.row;
+    const row = eventTarget(event, 'tr', HTMLTableRowElement);
+    const id = row?.querySelector<HTMLButtonElement>('[data-row]')?.dataset.row;
     if (!id) return;
     page.selected = id;
     renderDetails();

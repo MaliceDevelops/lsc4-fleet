@@ -4,14 +4,17 @@ import type { BatchRow, RowStatus, WorkersView } from '../shared/api-types.js';
 import { escapeHtml } from '../shared/text.js';
 
 /** The Functions table's tabs, in the order they are shown. */
-export const TABS = ['Remaining', 'Active', 'Queued', 'Handoff', 'Exact', 'Released', 'Miss', 'Excluded', 'All'] as const;
+export const TABS = [
+  'Active', 'Queued', 'Exact', 'Miss', 'Retry', 'Released', 'Handoff', 'Excluded', 'Remaining', 'All',
+] as const;
 export type Tab = typeof TABS[number];
 
 /** The statuses of rows still being worked on; the Remaining tab shows these. */
-export const OPEN_STATUSES: readonly RowStatus[] = ['Active', 'Queued', 'Handoff'];
+export const OPEN_STATUSES: readonly RowStatus[] = ['Active', 'Queued', 'Handoff', 'Retry', 'Stopped'];
 
 export interface AgentsPageState {
   workers: WorkersView | null;
+  sampledAt: number;
   /** Worker rows in the table's order. */
   rows: BatchRow[];
   /** The last call for the view worked. */
@@ -30,12 +33,13 @@ export interface AgentsPageState {
 
 export const page: AgentsPageState = {
   workers: null,
+  sampledAt: 0,
   rows: [],
   connected: false,
   frozen: false,
   frozenAt: 0,
   saving: false,
-  tab: 'Remaining',
+  tab: 'Active',
   selected: '',
 };
 
@@ -51,6 +55,7 @@ export function rowId(row: { agent: string; batch: number; addr: string }): stri
 /** Whether the row belongs on the tab. */
 export function inTab(row: BatchRow, tab: Tab): boolean {
   if (tab === 'Remaining') return OPEN_STATUSES.includes(row.status);
+  if (tab === 'Active' && row.status === 'Stopped') return true;
   return tab === 'All' || row.status === tab;
 }
 

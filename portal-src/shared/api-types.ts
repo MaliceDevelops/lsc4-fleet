@@ -11,10 +11,12 @@ export interface Routing {
   max_bytes?: number | null;
 }
 
-export type RowStatus = 'Active' | 'Queued' | 'Handoff' | 'Exact' | 'Miss' | 'Excluded' | 'Released';
+export type RowStatus = 'Active' | 'Queued' | 'Handoff' | 'Retry' | 'Stopped'
+  | 'Exact' | 'Miss' | 'Excluded' | 'Released';
 
 /** One function of a batch the fleet holds. */
 export interface BatchRow {
+  workerRow: WorkerRow;    // keep the original log counters, including missing values
   agent: string;
   started?: number | null;
   sampledAt?: number;
@@ -52,6 +54,7 @@ export type WorkerPhase = '' | 'ask' | 'reply' | 'failed' | 'line' | 'hold' | 'q
 
 /** One row of an agent's current batch, from its workers' own logs (worker_view.batch_rows). */
 export interface WorkerRow {
+  issue?: string | number | null;
   agent: string;
   bytes: number;
   route?: Route;

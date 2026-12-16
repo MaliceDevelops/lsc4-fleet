@@ -45,7 +45,9 @@ def snapshot():
                              best=None if waiting else [total if state == 'exact' else total - 1 - j % 5, total],
                              phase=('ask' if j % 2 else 'reply') if running else '', since=end,
                              start=None if waiting else start + 840 - j * 35 if running else end - duration,
-                             secs=None if waiting else duration, last=None if waiting else end, compiles=0 if waiting else 4 + j % 12,
+                             secs=None if waiting or running else duration, last=None if waiting else end,
+                             compiles=0 if waiting else 4 + j % 12,
+                             failed=None if waiting else int(j % 4 == 2),
                              tok=None if waiting else [18200 + j * 240, 3100 + j * 81], replies=0 if waiting else 2 + j % 7,
                              pushed=rolling and state == 'exact', pr=6124 if rolling else None, draft=rolling,
                              returned=state == 'released', settled=False, final=False))

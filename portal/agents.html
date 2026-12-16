@@ -42,21 +42,23 @@
         <button id="legendToggle" aria-controls="legend" aria-expanded="false">Guide</button>
       </div>
       <p class="wait">Reading the functions…</p>
-      <div id="tabs" role="group" aria-label="Filter functions by status"></div>
-      <div id="tabNote"></div>
-      <div id="legend" hidden><dl id="definitions"></dl></div>
+      <div class="functionTools">
+        <div id="tabs" role="group" aria-label="Filter functions by status"></div>
+        <select id="solverFilter" aria-label="Agent"><option value="">All agents</option></select>
+        <input id="filter" type="search" aria-label="Find an address, worker or agent" placeholder="Find an address">
+      </div>
       <div id="facets" hidden>
-<input id="filter" type="search" aria-label="Search address or agent" placeholder="Address or agent…">
-<select id="batchFilter" aria-label="Batch"><option value="">All batches</option></select>
-<select id="solverFilter" aria-label="Agent"><option value="">All agents</option></select>
-<select id="sizeFilter" aria-label="Function size"><option value="">All sizes</option></select>
-<select id="sort" aria-label="Sort rows"><option value="">Queue order</option><option value="age">Longest work</option><option value="score">Closest match</option><option value="size">Most bytes</option><option value="runs">Most builds</option><option value="turns">Most turns</option></select>
-<button id="reset">Reset</button>
-</div>
-<div class="scroll"><table aria-label="Functions in the selected view">
-<thead><tr><th>Function</th><th>Agent</th><th>Work time</th><th title="Equal instruction words / total instruction words">Best match</th><th>Builds</th><th>Status</th></tr></thead>
-<tbody id="jobs"></tbody>
-</table><p id="empty" hidden>No functions in this view.</p></div>
+        <select id="batchFilter" aria-label="Batch"><option value="">All batches</option></select>
+        <select id="sizeFilter" aria-label="Function size"><option value="">All sizes</option></select>
+        <button id="queueOrder">Queue order</button>
+        <button id="reset">Reset filters and sort</button>
+      </div>
+      <div id="legend" hidden><dl id="definitions"></dl></div>
+      <div class="scroll"><table aria-label="Functions in the selected view">
+        <thead><tr id="jobHead"></tr></thead>
+        <tbody id="jobs"></tbody>
+      </table><p id="empty" hidden>No functions in this view.</p></div>
+      <div class="foot" id="tabNote"></div>
     </section>
     <section class="history" id="history" aria-labelledby="historyTitle" data-source="state" aria-busy="true">
       <h2 id="historyTitle">Completed batches <small>newest first</small></h2>
