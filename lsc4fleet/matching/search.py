@@ -317,7 +317,7 @@ def work_row(args, guide, matched, row):
     os.makedirs(d, exist_ok=True)
     usage, t0, files = [0, 0], time.time(), {}
     profile = config.harness_profile(info)
-    frontier = profile == 'frontier'
+    frontier = profile in config.FRONTIER_PROFILES
     hints = tricks.Hints(frontier)
     seen = {'src': files}
     best = seeds.seed(args, addr, seen) if args.seed else (-1.0, None, None, None, '')
@@ -338,11 +338,11 @@ def work_row(args, guide, matched, row):
     if carry:   # a restart goes on where the row was: replies, streak without a better score (s.runs - s.rose), time
         replies, s.rose, t0 = carry.get('replies', 0), -carry.get('flat', 0), t0 - carry.get('secs', 0)
     hardest = -4   # the last reply that was asked for at the highest effort
-    exact, talk, skipped = compile_compare.score(best[4])[2], None, ''
+    exact, talk, skipped, rust_chars = compile_compare.score(best[4])[2], None, '', 0
     if not exact:
-        packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', harness.packet(
-            args.wt, n, addr, size, hint, matched, getattr(args, 'row_pin', None), frontier))
-        skipped = harness_feedback.cannot_match(packet)   # (no model call: nothing it writes can match)
+        packet, skipped, rust_chars = harness.profile_packet(
+            args.wt, row, matched, getattr(args, 'row_pin', None), profile)
+        packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', packet)
         talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', ''))
         if s.best:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet)
@@ -434,7 +434,7 @@ def work_row(args, guide, matched, row):
     eq, tot, exact = compile_compare.score(best[4])
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used, sym=best[2], flags=best[3],
              src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
-             harness_profile=profile, related_fixes=hints.picked,
+             harness_profile=profile, related_fixes=hints.picked, rust_chars=rust_chars,
              seed_probes=probes, restarts=s.restarts, local_runs=tries, local=bool(exact and s.runs > by_model),
              listings=len(s.listings), before=s.best.base if exact and s.best else None,
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3],
@@ -444,7 +444,8 @@ def work_row(args, guide, matched, row):
     else:
         seeds.save_miss(d, r)
     model_calls.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
-                **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'seed_probes', 'restarts',
+                **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
+                                      'seed_probes', 'restarts',
                                       'local_runs', 'local', 'listings')})
     if exact:
         with open(done, 'w', encoding='utf-8') as f:

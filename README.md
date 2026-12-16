@@ -13,8 +13,10 @@ something else.
   For each range you can send the first try to another agent and send misses to a fallback. The original agent
   owns the claim and PR. See [routing examples](docs/ROLLING.md#work-routing).
 - In **Settings → Agents → Harness profile**, **Auto by model** uses **Frontier** for Astra and Fable and **Standard**
-  for other model IDs. Both recompile previous near misses. Frontier adds more matched examples, instruction context
-  and related fixes. [Choosing a profile](docs/SEARCH-LOOP.md#harness-profiles) covers the tradeoffs.
+  for other model IDs. All profiles recompile previous near misses. Frontier adds more matched examples, instruction
+  context and related fixes. Choose **Standard (rust retrieval)** or **Frontier (rust retrieval)** to include the
+  function's Rust implementation when available.
+  [Choosing a profile](docs/SEARCH-LOOP.md#harness-profiles) covers the tradeoffs.
 - With the portal running, open [Settings](http://127.0.0.1:8787/settings.html?demo) or
   [Agents](http://127.0.0.1:8787/agents.html?demo) with sample data. Saved demo edits follow you between
   pages in the same tab. **Reset demo** restores the sample fleet.

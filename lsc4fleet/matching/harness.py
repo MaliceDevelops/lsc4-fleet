@@ -5,7 +5,7 @@ parallel (--jobs), and each conversation stays a few short turns, so it costs a 
 
   python -I scripts/harness.py --rows <tsv> --worker <worker from settings> --wt <worktree>
                        [--issue 105] [--rounds 8] [--jobs 3] [--commit] [--no-seed] [--passes N] [--max-tokens N]
-                       [--harness-profile auto|standard|frontier]
+                       [--harness-profile auto|standard|frontier|standard-rust|frontier-rust]
   python -I tests/harness_checks.py   its checks
   python -I tests/test_harness.py   (offline, stub worker configuration)
 
@@ -25,7 +25,7 @@ matches.csv line inserted in address order, and the row committed alone with the
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
-from lsc4fleet.matching import compile_compare, harness_feedback, model_calls, row_commit, seeds, tricks
+from lsc4fleet.matching import compile_compare, harness_feedback, model_calls, row_commit, rust_context, seeds, tricks
 from lsc4fleet.core import source_rules
 from lsc4fleet.batches import tools_hold
 
@@ -129,6 +129,15 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None, frontier=False):
             % (addr, size, size // 4, '; issue name: ' + hint if hint else '', '\n'.join(words), literals, sib, addr, cap(size)))
 
 
+def profile_packet(wt, row, matched, row_pin, profile):
+    """Common prompt for both loops and grouped helpers. Optional text never affects the listing checks."""
+    n, addr, size, hint = row
+    text = packet(wt, n, addr, size, hint, matched, row_pin, profile in config.FRONTIER_PROFILES)
+    skipped = harness_feedback.cannot_match(text)
+    rust = rust_context.note(addr) if profile in config.RUST_PROFILES and not skipped else ''
+    return text + rust, skipped, len(rust)
+
+
 def work(args, guide, matched, row):
     model_calls.CALLER.addr = row[1]
     model_calls.CALLER.pin = (getattr(args, 'row_pin', None) or [None])[0]   # the batch's decoder, for vmx()
@@ -157,7 +166,7 @@ def work_row(args, guide, matched, row):
             return r
     usage, t0, limit = [0, 0], time.time(), cap(size)
     profile = config.harness_profile(BACKENDS.get(args.worker, {}))
-    frontier = profile == 'frontier'
+    frontier = profile in config.FRONTIER_PROFILES
     hints = tricks.Hints(frontier)
     seen = dict(frontier=frontier)
     best = seeds.seed(args, addr, seen) if args.seed else (-1.0, None, None, None, '')
@@ -174,10 +183,9 @@ def work_row(args, guide, matched, row):
     flat_stopped = False
     compact_trial = not flat_trial and os.path.isfile(os.path.join(STATE_DIR, 'compact-ab.enabled'))
     compact = compact_trial and harness_feedback.compact_arm(addr, band)
-    replies, pass_replies, skipped = 0, [], ''
+    replies, pass_replies, skipped, rust_chars = 0, [], '', 0
     if not compile_compare.score(best[4])[2]:
-        first = packet(args.wt, n, addr, size, hint, matched, getattr(args, 'row_pin', None), frontier)
-        skipped = harness_feedback.cannot_match(first)   # (no model call: nothing it writes can match)
+        first, skipped, rust_chars = profile_packet(args.wt, row, matched, getattr(args, 'row_pin', None), profile)
     for pass_no in range(args.passes):
         if compile_compare.score(best[4])[2] or skipped:
             break
@@ -240,7 +248,7 @@ def work_row(args, guide, matched, row):
     eq, tot, exact = compile_compare.score(best[4])
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=rnd, runs=total, sym=best[2],
              flags=best[3], src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3),
-             harness_profile=profile, related_fixes=hints.picked,
+             harness_profile=profile, related_fixes=hints.picked, rust_chars=rust_chars,
              tried=[] if exact else [entry for _, entry in seen.get('history', [])],
              replies=replies, pass_replies=pass_replies, compact_trial=compact_trial, compact=compact,
              flat_trial=flat_trial, flat_arm=flat_arm, flat_stopped=flat_stopped,
@@ -253,7 +261,8 @@ def work_row(args, guide, matched, row):
     else:
         seeds.save_miss(d, r)
     model_calls.log_event(args, 'done', addr, n, rnd, best[4], best, usage, best[3] or '',
-              **{k: r[k] for k in ('runs', 'replies', 'harness_profile', 'related_fixes', 'pass_replies', 'compact_trial', 'compact',
+              **{k: r[k] for k in ('runs', 'replies', 'harness_profile', 'related_fixes', 'rust_chars',
+                                    'pass_replies', 'compact_trial', 'compact',
                                     'flat_trial', 'flat_arm', 'flat_stopped',
                                     'seed_probes', 'seed_band', 'seed_arm', 'seed_resets',
                                     'seed_trial', 'seed_eligible', 'start_aligned', 'cached', 'repeated')})
@@ -384,7 +393,7 @@ def main():
     ap.add_argument('--max-tokens', type=int, default=24000)
     ap.add_argument('--seed-ab', action='store_true', help='compare adaptive and always-seeded second passes')
     ap.add_argument('--seed', action=argparse.BooleanOptionalAction, default=True, help='recompile previous attempts (default on)')
-    ap.add_argument('--harness-profile', choices=['auto', 'standard', 'frontier'], help='override this worker for this run')
+    ap.add_argument('--harness-profile', choices=config.HARNESS_PROFILES, help='override this worker for this run')
     ap.add_argument('--passes', type=int, default=1)  # fresh conversations, retaining the best across passes
     args = ap.parse_args()
     if args.harness_profile:

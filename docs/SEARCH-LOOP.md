@@ -21,8 +21,15 @@ check unchanged. Frontier uses more input tokens, especially when a CLI receives
 - **Frontier** includes up to six matched examples within 20,000 characters. It prioritizes direct callees and
   functions that share calls or instruction sequences. It shows up to 96 aligned differences, including the tail of
   long listings, and up to six windows of instructions around mismatches.
+- **Standard (rust retrieval)** and **Frontier (rust retrieval)** each add one Rust function as a guide to behavior.
+  Both preserve the example and feedback limits of the selected base profile. Select either explicitly.
+  The model still uses the game listing to determine C++ types, layout and calling conventions. The harness reads
+  the index, exclusions and cited source at the same locally fetched Rust `origin/main` commit. It accepts functions
+  marked `checked` or `ported` whose documentation identifies this address, skipping known stand-ins and wrong ports.
+  The excerpt is limited to 6,000 characters and 200 lines. Git may download missing files on first use. If no
+  eligible body is found or retrieval takes longer than five seconds, the row continues with its base profile.
 
-Both profiles check prior agents' results, saved local sources and the team's `near-misses/<ADDRESS>.cpp` on the
+All profiles check prior agents' results, saved local sources and the team's `near-misses/<ADDRESS>.cpp` on the
 locally fetched `origin/main`. They recompile candidates with the normal source and compiler checks. A verified EXACT
 can finish the row before a model request. Otherwise the first prompt includes the best usable source, its symbol,
 flags and comparison plus up to 20 distinct prior observations when available. A worker's `.cpp.json` stores its
@@ -37,9 +44,11 @@ Treat those reports as suggestions. The fleet uses the installed GitHub CLI to r
 background for the default C++ repository. A cold cache or an unavailable issue can leave the current request without
 these examples. The work continues.
 
-In settings JSON, set `harness_profile` on the agent to `standard`, `frontier` or `auto`. For one script run,
-use `--harness-profile` with the same choices. Seeding defaults on and `--no-seed` disables it for that run.
+In settings JSON, set `harness_profile` to `standard`, `standard-rust`, `frontier`, `frontier-rust` or `auto`.
+For one script run, use `--harness-profile standard-rust` or `--harness-profile frontier-rust` to try retrieval.
+Seeding defaults on and `--no-seed` disables it for that run.
 The completion event records `harness_profile`, `related_fixes` and compile counts alongside the verdict.
+`rust_chars` counts the entire Rust prompt section, including its heading. Zero means no Rust was included.
 Compare exact rates and token use on similar-sized functions with the same starting scores and compile budgets.
 
 ## What it does differently

@@ -307,10 +307,15 @@ def can_push(repo):
     return PUSH[repo]
 
 
+FRONTIER_PROFILES = ('frontier', 'frontier-rust')
+RUST_PROFILES = ('standard-rust', 'frontier-rust')
+HARNESS_PROFILES = ('auto', 'standard', 'frontier', *RUST_PROFILES)
+
+
 def harness_profile(agent):
     """Resolve Auto against the actual model ID, independently of the loop and display name."""
     choice = agent.get('harness_profile')
-    if choice in ('standard', 'frontier'):
+    if choice in HARNESS_PROFILES and choice != 'auto':
         return choice
     model = (agent.get('litellm_model') if agent.get('connect') == 'litellm' else '') or agent.get('api_model', '')
     return 'frontier' if re.search(r'(?<![a-z0-9])(?:astra|fable)(?![a-z0-9])', model or '', re.I) else 'standard'

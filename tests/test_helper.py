@@ -1,6 +1,7 @@
 """Close-miss helpers (helper.py): the rows they take, one conversation, and rolling_claims.advance's whole pretend GitHub again with
 helpers on.   python -I tests/test_helper.py"""
 import json, os, random, sys, types, unittest
+from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 from lsc4fleet.matching import cli_agents, compile_compare, harness, helper, model_calls
 from lsc4fleet.fleet import fleet
@@ -382,6 +383,22 @@ class Talk(unittest.TestCase):
                 helper.Row('big', '', ('-', '82000010', 16, ''), dict(r=miss('82000010', '2/4')), '100', {})
         finally:
             compile_compare.compile_text, harness.packet = keep
+
+    def test_rust_helper_keeps_base_profile_and_miss(t):
+        addr = '82000010'
+        for profile, frontier in [('standard-rust', False), ('frontier-rust', True)]:
+            with t.subTest(profile=profile), patch.dict(harness.BACKENDS, big=dict(harness_profile=profile)), \
+                 patch.object(harness, 'packet', return_value='Listing') as packet, \
+                 patch.object(harness.rust_context, 'note', return_value='Rust hint'), \
+                 patch.object(helper.seeds, 'near_shared', return_value=('', '', '', ['shared idea'])), \
+                 patch.object(compile_compare, 'compile_text', return_value=listing(7, 9)), \
+                 patch.object(model_calls, 'log_event'):
+                row = helper.Row('big', '', ('-', addr, 36, ''), dict(r=miss(addr)), '100', {})
+                t.assertEqual(packet.call_args.args[-1], frontier)
+                t.assertEqual(row.s.frontier, frontier)
+                t.assertIn('Rust hint', row.text)
+                t.assertIn('shared idea', row.text)
+                t.assertEqual(row.rust_chars, len('Rust hint'))
 
     def test_talk(t):
         a, b, c = '82000010', '82000020', '82000030'

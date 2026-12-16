@@ -12,7 +12,7 @@ them resting; waiting longer than WAIT; a batch that has nothing else left to wa
 fleet.py starts one run() per helper worker.   Tests: python -m unittest tests.test_helper"""
 import concurrent.futures as cf, json, os, re, sys, time, types
 from lsc4fleet.core import config
-from lsc4fleet.matching import cli_agents, compile_compare, harness, harness_feedback, model_calls
+from lsc4fleet.matching import cli_agents, compile_compare, harness, model_calls
 from lsc4fleet.matching import cli_limits, search, seeds, tricks
 from lsc4fleet.core import common   # the running fleet's lock, log and state
 from lsc4fleet.batches import holds
@@ -215,10 +215,10 @@ class Row:
         s.x, s.r, s.exact, s.talk = x, x['r'], None, []
         s.args = types.SimpleNamespace(worker=w, issue=issue)
         s.profile = config.harness_profile(harness.BACKENDS.get(w, {}))
-        frontier = s.profile == 'frontier'
-        s.packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', harness.packet(
-            wt, s.n, s.a, s.size, s.hint, matched, None, frontier))
-        if why := harness_feedback.cannot_match(s.packet):   # (a miss that waited from before the harness knew to skip it)
+        frontier = s.profile in config.FRONTIER_PROFILES
+        packet, why, s.rust_chars = harness.profile_packet(wt, row, matched, None, s.profile)
+        s.packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', packet)
+        if why:
             raise RuntimeError('%s: not tried: %s' % (s.a, why))
         s.s, flags = search.Search({}, frontier), s.r.get('flags') or '/O2'
         s.s.add(s.r['src'], s.r['sym'], flags, "the earlier model's best", compile_compare.compile_text(wt, s.r['src'], s.a, s.r['sym'], flags), counts=False)
@@ -365,7 +365,7 @@ def talk(w, wt, picked, guide, matched, won):
         for x in xs:
             x.usage = share()
             x.event('done', 0, x.usage, runs=x.s.runs, replies=len(x.talk) // 2, loop='search',
-                    harness_profile=x.profile, related_fixes=x.hints.picked)
+                    harness_profile=x.profile, related_fixes=x.hints.picked, rust_chars=x.rust_chars)
             with open('%s/%s/harness/%s.json' % (harness.STATE_DIR, w, x.a), 'w', encoding='utf-8') as f:
                 json.dump(x.talk, f, indent=1)
     return xs, why

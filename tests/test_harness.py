@@ -4,6 +4,7 @@ import sys
 import tempfile
 import types
 import unittest
+from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
@@ -374,8 +375,8 @@ class Tests(unittest.TestCase):
         addr = '82000004'
         shared = ('int backup;', 'backup', '/O2', ['shared idea', 'shared idea'])
         prior = dict(addr=addr, src='int handoff;', sym='Special::f', flags='/O1', tried=['earlier idea'])
-        for loop in ('', 'search'):
-            with self.subTest(loop=loop), tempfile.TemporaryDirectory() as d:
+        for loop, profile in product(('', 'search'), ('auto', 'standard', 'standard-rust', 'frontier-rust')):
+            with self.subTest(loop=loop, profile=profile), tempfile.TemporaryDirectory() as d:
                 Path(d, 'w/harness').mkdir(parents=True)
                 Path(d, 'w/harness', addr+'.cpp').write_text(prior['src'])
                 args = types.SimpleNamespace(worker='w', issue='1', wt='', seed=True, rounds=1, passes=1, prior=prior)
@@ -387,17 +388,25 @@ class Tests(unittest.TestCase):
                     probes.append((sym, flags))
                     good = sym == prior['sym'] and flags == '/O1'
                     return listing([('li r3, 1','li r3, 2')] + [('blr','blr')]*(4 if good else 1))
+                info = dict(loop=loop, api_model='claude-fable-5-2', harness_profile=profile)
                 with harnessparts.patch(STATE_DIR=d, MAPLE=d, packet=lambda *a: 'listing', ask=ask, compile_text=build,
-                                        BACKENDS={'w': dict(loop=loop, api_model='claude-fable-5-2')}), \
+                                        BACKENDS={'w': info}), \
+                     patch.object(harness.rust_context, 'note', return_value='\nRust hint') as rust, \
                      patch.object(seeds, 'near_shared', return_value=shared) as read, \
                      patch.object(tricks, 'note', return_value=('related fix', ['82000088'])):
                     r = harness.work(args, '', {}, ['-', addr, 64, ''])
                 read.assert_called_once()
                 self.assertEqual(probes[0], ('Special::f', '/O1'))
-                self.assertEqual((r['seed_probes'], r['runs'], r['harness_profile']), (4, 1, 'frontier'))
+                expected = 'frontier' if profile == 'auto' else profile
+                self.assertEqual((r['seed_probes'], r['runs'], r['harness_profile']), (4, 1, expected))
+                self.assertEqual('Rust hint' in prompts[0], profile.endswith('-rust'))
+                self.assertEqual(rust.call_count, int(profile.endswith('-rust')))
+                self.assertEqual(r['rust_chars'], len('\nRust hint') * rust.call_count)
                 self.assertIn('earlier idea', prompts[0])
                 self.assertEqual(prompts[0].count('shared idea'), 1)
-                for phrase in ['related fix', 'int handoff;', 'Special::f', '/O1', '4 of 5', '** marks a mismatch']:
+                self.assertEqual('related fix' in prompts[0], expected.startswith('frontier'))
+                self.assertEqual('** marks a mismatch' in prompts[0], expected.startswith('frontier'))
+                for phrase in ['int handoff;', 'Special::f', '/O1', '4 of 5']:
                     self.assertIn(phrase, prompts[0])
 
     def test_experiment(self):

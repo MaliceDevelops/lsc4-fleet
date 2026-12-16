@@ -68,7 +68,8 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   model: 'Overrides the name shown on claims and PRs. It does not change which model runs.',
   helps: 'Claim functions and accept routed work, or work only on another agent’s misses. The original agent owns the PR.',
   effort: 'Controls how much reasoning the model uses. Higher effort can take more time and use more of your plan.',
-  harness_profile: 'Frontier adds examples and related fixes to the prompt and uses more input tokens. Auto picks it for Astra and Fable.',
+  harness_profile: 'Auto picks Frontier for Astra and Fable. Frontier adds examples and related fixes. ' +
+    'All profiles reuse near misses. Rust retrieval adds a Rust function when available and uses more input tokens.',
   jobs: 'How many functions can run at once per API key or CLI login. More sessions share the same provider limits.',
   adaptive: 'Increase parallel jobs while throughput improves and reduce them when the provider limits requests.',
   rolling: 'Refill individual slots as they open. When off, claim a new batch once the queue is empty and half the slots are free.',
@@ -252,7 +253,8 @@ function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView):
     agent.connect === 'litellm' ? fieldHtml(agent, 'litellm_model', 'LiteLLM model') : '',
     agent.model ? fieldHtml(agent, 'model', 'Display name') : '',
     choiceHtml({ harness_profile: 'auto', ...agent }, 'harness_profile', 'Harness profile',
-      [['auto', 'Auto by model'], ['standard', 'Standard'], ['frontier', 'Frontier']]),
+      [['auto', 'Auto by model'], ['standard', 'Standard'], ['standard-rust', 'Standard (rust retrieval)'],
+        ['frontier', 'Frontier'], ['frontier-rust', 'Frontier (rust retrieval)']]),
     claimers.length ? choiceHtml(agent, 'helps', 'Role', [['', 'Claim or receive work'], ...helpsChoices]) : '',
   ].join('\n');
   const min = Number(agent.min_bytes || 1);

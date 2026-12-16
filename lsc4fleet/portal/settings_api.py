@@ -254,8 +254,8 @@ def _save_settings(new):
                 agents.append(a)
                 continue
             b = {k: a[k] for k in AGENT_FIELDS if k in a}
-            if b.get('harness_profile', 'auto') not in ('auto', 'standard', 'frontier'):
-                raise ValueError('agent %s: choose Auto, Standard or Frontier for the harness profile' % name)
+            if b.get('harness_profile', 'auto') not in config.HARNESS_PROFILES:
+                raise ValueError('agent %s: unknown harness profile' % name)
             if b.get('harness_profile') == 'auto':
                 del b['harness_profile']
             if b.get('loop') != 'search':
