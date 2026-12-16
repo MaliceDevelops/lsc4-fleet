@@ -36,6 +36,7 @@ const notice = byId('notice', HTMLElement);
 const freezeButton = byId('freeze', HTMLButtonElement);
 const toggleButton = byId('toggle', HTMLButtonElement);
 const drainButton = byId('drain', HTMLButtonElement);
+const killButton = byId('kill', HTMLButtonElement);
 const tiers = new TierPanel(byId('tiers', HTMLElement), next => void change({ key: 'tiers', value: next }));
 
 /** Shows a line under the page's title; none empties it (the line keeps its room, so the cards don't move). */
@@ -252,6 +253,20 @@ async function confirmSubscriptionUse(): Promise<void> {
   alert(result);
 }
 
+/** KILL FLEET PROGRAM: every agent on this PC, then the portal itself, off until start.cmd starts it again. */
+async function killFleetProgram(): Promise<void> {
+  if (!confirm('KILL FLEET PROGRAM?\n\nThis stops every agent on this PC and shuts down this page too. It stays off until ' +
+    'you start it again from start.cmd (start.command on a Mac, start.sh on Linux).')) return;
+  try {
+    await callPortal('/api/quit', {});
+  } catch (error) {
+    alert('The fleet program did not stop: ' + messageOf(error));
+    return;
+  }
+  document.body.innerHTML = '<main><h1>Fleet program stopped</h1><p>Every agent on this PC and this page are off. ' +
+    'Start it again from start.cmd (start.command on a Mac, start.sh on Linux).</p></main>';
+}
+
 function isSolverSwitch(key: string | undefined): key is SolverSwitch {
   return key !== undefined && SOLVER_SWITCHES.includes(key);
 }
@@ -330,6 +345,7 @@ function setUp(): void {
     if (view) void change({ key: 'mode', value: view.policy.mode === 'run' && isLive(view) ? 'pause' : 'run' });
   });
   drainButton.addEventListener('click', () => void change({ key: 'mode', value: 'drain' }));
+  killButton.addEventListener('click', () => void killFleetProgram());
   freezeButton.addEventListener('click', () => {
     page.frozen = !page.frozen;
     page.frozenAt = performance.now();

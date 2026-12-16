@@ -1,5 +1,6 @@
 @echo off
-rem One double-click: makes .venv (once), installs what it needs, signs gh in (once), starts the portal and opens the map's Fleet tab.
+rem One double-click: makes .venv (once), installs what it needs, signs gh in (once), starts the portal and prints the links
+rem to its pages and the map's Fleet tab; then this window is the fleet program's (Ctrl+C or closing it stops it all).
 cd /d "%~dp0"
 rem never run a program named without a folder from the working folder, and from here on take one only from Windows' own
 rem folders: a folder early on your PATH may be one another account on this PC can swap. Your PATH is kept apart, only for
@@ -8,6 +9,7 @@ set NoDefaultCurrentDirectoryInExePath=1
 if not defined LSC4_FIND_PATH set "LSC4_FIND_PATH=%PATH%"
 set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0"
 set "PYL=%SystemRoot%\py.exe"
+title LSC4 Fleet
 if not exist "%PYL%" set "PYL=%LOCALAPPDATA%\Programs\Python\Launcher\py.exe"
 if not exist .venv\Scripts\python.exe (
   echo Making .venv ...
@@ -23,6 +25,7 @@ rem (2: gh changed, or wasn't there at your last OK: the settings page's OK is t
 if errorlevel 2 (pause) else if errorlevel 1 (pause & exit /b 1)
 rem the portal's pages are TypeScript, built to portal\js with Node.js when they changed (a stale build isn't served)
 .venv\Scripts\python.exe -I scripts\config.py --build-portal || (pause & exit /b 1)
-rem the portal makes a new pass each start; this opens this PC's settings page with it (after #), then the map's Fleet tab
-echo Opening this PC's settings page and the LSC4 map's Fleet tab.
+rem no browser opens by itself. This prints the links to this PC's pages (with the portal's pass after #) and the map's
+rem Fleet tab, then stays: a feed of what the program does. Ctrl+C or closing this window stops every agent and the
+rem portal, as the Agents page's KILL FLEET PROGRAM button and stop.bat do.
 .venv\Scripts\python.exe -I fleet.py --portal --open
