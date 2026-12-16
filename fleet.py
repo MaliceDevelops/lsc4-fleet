@@ -1865,6 +1865,10 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
     pick = '    return [a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text][:count]'
     index = re.search(r"^INDEX = .*\n", src, re.M)
     later = '        got = cpp_pick(todo + cpp_more(me, systems, local_csv(INDEX), skip), taken, matched, prs, a.count)'
+    back = 'gone - others - nothing'
+    if later not in src and 'def cpp_code(' in src:   # nextbatch since 12-16 (#6059): the index is read once, and rows it doesn't
+        later = later.replace('local_csv(INDEX)', 'index')   # list as code never go out, so ours given up on don't either
+        back = 'cpp_code(index) & (%s)' % back
     if not (index and 'NOT_YET =' in src and more in src and pick in src and later in src):
         return src, False
     size = ('\nMAX_BYTES = %d   # lsc4-fleet: no row over this many bytes\n_SIZES = {}\n_RANK = %r\n_FIRST = %r\nBYTES, LEAST = %r\n\n\ndef size(a):\n'
@@ -1894,7 +1898,7 @@ def picker_source(src, rank=None, budget=(10 ** 9, 0), first=(), biggest=MAX_BYT
             if strict else ''))
     src = src.replace(index.group(0), index.group(0) + size, 1)
     src = src.replace(more, "rows.append((z == 3, int(f['size'] or 0), a)) if int(f['size'] or 0) <= MAX_BYTES else None")
-    src = src.replace(later, later.replace('skip)', 'skip) + again(gone - others - nothing)').replace('todo + ', 'todo + _FIRST + ' + 'small_handouts(others - nothing - gone) + ' * strict))
+    src = src.replace(later, later.replace('skip)', 'skip) + again(%s)' % back).replace('todo + ', 'todo + _FIRST + ' + 'small_handouts(others - nothing - gone) + ' * strict))
     return src.replace(pick, '    return fit([a for a in dict.fromkeys(todo) if a not in taken and a not in matched and a not in text '
                                      'and small(a)], count)'), True
 
@@ -2880,7 +2884,7 @@ def selftest():
     assert used == {'82000108': (True, 1, -0.975), '82000104': (False, 1, -0.25)} and sorted(used, key=used.get) == ['82000104', '82000108']   # used up: last
     if NBSRC:
         src, capped = picker_source(NBSRC, rank)
-        assert capped and 'again(gone - others - nothing)' in src
+        assert capped and ('again(gone - others - nothing)' in src or 'again(cpp_code(index) & (gone - others - nothing))' in src)
         ns = {'__name__': 'nextbatch_fleet', '__file__': RN + '/tools/nextbatch.py'}
         exec(compile(src, 'nextbatch_fleet', 'exec'), ns)
         ns['local_csv'] = lambda path: index
