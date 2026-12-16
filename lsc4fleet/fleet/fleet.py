@@ -170,7 +170,8 @@ def worker(ag, key):
                 time.sleep(15)
             common.log('%s: proxy back' % key)
         with common.LOCK:
-            while (common.regular_paused() or not (b := next((b for b in ag.batches if b['queue']), None))
+            while (common.regular_paused() or claiming.past_stop(ag)
+                   or not (b := next((b for b in ag.batches if b['queue']), None))
                    or ag.busy[key] >= ramp_slots(ag, key)):
                 common.LOCK.wait(5 if ramp_slots(ag, key) < common.slots(ag, key) else 15)   # (an adaptive key's rows, and a ramp's, change without a word)
             addr = b['queue'].pop(0)
