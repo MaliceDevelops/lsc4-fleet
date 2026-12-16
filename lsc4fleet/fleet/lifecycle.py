@@ -69,7 +69,7 @@ def keepup():
     while True:
         for name, (port, start) in services().items():
             down[name] = 0 if port_up(port) else down[name] + 1
-            if down[name] in (1, 14, 26, 38):
+            if down[name] == 1 or down[name] >= 14 and (down[name] - 14) % 12 == 0:
                 ag = next((g for g in common.AGENTS if name in g.keys), None)
                 note = '%s on :%d was down; started it again (about 30 s to answer)' % (name, port)
                 common.doing(ag, note) if ag else common.log(note)

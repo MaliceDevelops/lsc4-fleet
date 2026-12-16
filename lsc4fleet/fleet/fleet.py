@@ -151,6 +151,15 @@ def compiled(ag, b):
     return {a: v['used'] for a, v in history(ag, b).items()}
 
 
+def stopped(ag):
+    """claiming.past_stop for a worker, whose thread an error would end for good: while settings.json can't be read (being
+    replaced, or a typo in a hand edit) no row starts, and the worker looks again in a few seconds."""
+    try:
+        return claiming.past_stop(ag)
+    except (OSError, ValueError):
+        return True
+
+
 def worker(ag, key):
     a = types.SimpleNamespace(worker=key, wt=common.CPP_CLONE, issue='105', rounds=8, seed=True, passes=2)
     last_pause = ''
@@ -174,7 +183,7 @@ def worker(ag, key):
         with common.LOCK:
             while (common.regular_paused() or ag.name in common.IDLE
                    or not (b := next((b for b in ag.batches if b['queue']), None))
-                   or ag.busy[key] >= ramp_slots(ag, key)):
+                   or ag.busy[key] >= ramp_slots(ag, key) or stopped(ag)):
                 common.LOCK.wait(5 if ramp_slots(ag, key) < common.slots(ag, key) else 15)   # (an adaptive key's rows, and a ramp's, change without a word)
             addr = b['queue'].pop(0)
             b['running'][addr] = key
