@@ -160,6 +160,13 @@ def stopped(ag):
         return True
 
 
+def paused_while_stopping(ag, b):
+    """Draining while every key of this agent is paused by cli_limits: no queued row can start, so hand it back to
+    settle."""
+    return (os.path.exists(common.STOP) and bool(b['queue']) and not b['running']
+            and all(cli_limits.paused(harness.BACKENDS[k]) for k in ag.keys))
+
+
 def worker(ag, key):
     a = types.SimpleNamespace(worker=key, wt=common.CPP_CLONE, issue='105', rounds=8, seed=True, passes=2)
     last_pause = ''
@@ -256,14 +263,23 @@ def tick(ag):
     if 'cpp' in holds.on_hold():
         return
     b = ag.cur()
-    if b and b['queue'] and claiming.past_stop(ag):   # its rows already running finish; the rest go back on the issue now
+    stop_time = bool(b and b['queue'] and claiming.past_stop(ag))
+    if b and b['queue'] and (stop_time or paused_while_stopping(ag, b)):
+        # its rows already running finish; the rest go back on the issue now
         with common.LOCK:
             left, b['queue'] = b['queue'], []
             common.save()
-        releases.release(ag, b, [dict(addr=a, untried=True) for a in left],
-                ('%s batch %d hands these %d rows back untouched: %s has reached its stop time and starts nothing more. '
-                 'Its matches from this batch, if any, go in its PR.' % (ag.name.capitalize(), b['num'], len(left), ag.name.capitalize()),
-                 'other: not started'))
+        if stop_time:
+            opening = ('%s batch %d hands these %d rows back untouched: %s has reached its stop time and starts '
+                       'nothing more. Its matches from this batch, if any, go in its PR.'
+                       % (ag.name.capitalize(), b['num'], len(left), ag.name.capitalize()))
+            why = (opening, 'other: not started')
+        else:
+            opening = ('%s batch %d hands these %d rows back untouched: every model CLI for %s is paused, and the '
+                       'fleet is stopping. Its matches from this batch, if any, go in its PR.'
+                       % (ag.name.capitalize(), b['num'], len(left), ag.name))
+            why = (opening, 'other: not started: model CLI paused while stopping')
+        releases.release(ag, b, [dict(addr=a, untried=True) for a in left], why)
     with common.LOCK:
         # half the slots free: waiting for whole keys to go idle left most slots empty behind a few slow rows
         # (a batch with none of its own rows running has nothing to wait for, whoever's rows fill the slots)
