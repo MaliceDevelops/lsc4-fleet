@@ -257,6 +257,14 @@ def quit_app(wait=True):
     print('stopped every agent and the dashboard: start.cmd starts the fleet program again')
 
 
+def updating():
+    """Settings > Update now restarted the page in the last minute (portal/updater.py): its window waits for it."""
+    try:
+        return time.time() - os.path.getmtime(common.STATE_DIR + '/update.json') < 60
+    except OSError:
+        return False
+
+
 def watch(links=()):
     """start.cmd's window is the fleet program's: it shows what each fleet and the page log, a number key opens that row
     of links in the browser, and Ctrl+C or closing it stops the whole program (quit_app), as the Settings page's KILL FLEET
@@ -301,7 +309,7 @@ def watch(links=()):
                 down = 0
             elif not down:
                 down = time.time()
-            elif down > 0 and time.time() - down > 5:   # a fleet brings the page back up when it fell over
+            elif down > 0 and time.time() - down > 5 and not updating():   # (a fleet brings the page back up)
                 if not running():
                     return print("\nThe fleet program stopped (the Settings page's KILL FLEET PROGRAM, or stop.bat): start.cmd starts it again.")
                 down = -1   # (asked once, till the page is back)

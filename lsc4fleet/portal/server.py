@@ -18,7 +18,7 @@ from lsc4fleet.portal import batch_views, page_state, portal_build, pr_alerts
 from lsc4fleet.map import board_payload, map_pairing, report
 from lsc4fleet.portal import agy_auth, sessions, settings_api
 from lsc4fleet.batches import tools_hold
-from lsc4fleet.portal import standing, usage_limits, worker_view
+from lsc4fleet.portal import standing, updater, usage_limits, worker_view
 
 
 PAGES = config.HERE + '/portal'   # what it serves; its code stays out of that folder, so no page can fetch it
@@ -95,6 +95,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json(worker_view.view({a: settings_api.RUNNING[2].get(a, 0) for a in settings_api.fleet_running()}))
         if path == '/api/settings':
             return self.send_json(settings_api.settings_view())
+        if path == '/api/update':   # Settings > Update: this copy's version against main's newest (asks GitHub)
+            return self.send_json(updater.check())
         if path == '/api/acl':   # the settings page's folder check, read on its own: it takes seconds the first time
             return self.send_json(settings_api.acl_view(config.load()))
         if path.startswith('/js/') and portal_build.stale():   # never old code: the page's note says how to build it
@@ -152,6 +154,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 settings_api.programs_held('not run')
                 settings_api.run_job('%s:%s' % (kind, agent) if agent else kind, fn)
                 return self.send_json(settings_api.settings_view())
+            if path == '/api/update':   # Update now: a job; it ends this portal, which starts again from the new code
+                settings_api.run_job('update', updater.update)
+                return self.send_json({'output': 'updating'})
             if path == '/api/quit':   # never held, as stopping isn't
                 threading.Thread(target=settings_api.quit_all).start()
                 return self.send_json({'output': 'stopping every agent, then this page: start.cmd starts the fleet program again'})
