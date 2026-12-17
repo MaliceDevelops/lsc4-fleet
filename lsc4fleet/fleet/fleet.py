@@ -44,6 +44,8 @@ def compile_held():
     asked meanwhile spends its tokens for nothing: a clone left at an older main than the matches.csv flags you OK'd
     cost ~370k tokens a row. A full check of main moves the clone to the newest main, often the fix: one starts, at
     most every 10 minutes (it does nothing when main is already checked, or its tools/ wait for your OK)."""
+    if not common.CPP_CLONE:   # no C++ clone set up yet (tests, first start): nothing to compile, so nothing held
+        return ''
     why = tools_hold.flags_held(common.CPP_CLONE) or pinning.compiler_changed()
     with KICK_LOCK:
         kick = why and not common.CHECK_LOCK.locked() and time.time() - KICKED[0] > 600

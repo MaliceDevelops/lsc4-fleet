@@ -13,7 +13,8 @@ class CompileHeld(unittest.TestCase):
         for p in (patch.object(fleet.holds, 'fetch_main', lambda: None),
                   patch.object(fleet.common, 'git', lambda *a: 'abc\n'),
                   patch.object(fleet.checks, 'full_check', t.checked.append),
-                  patch.object(fleet.pinning, 'compiler_changed', lambda: '')):
+                  patch.object(fleet.pinning, 'compiler_changed', lambda: ''),
+                  patch.object(fleet.common, 'CPP_CLONE', 'clone')):
             p.start(); t.addCleanup(p.stop)
 
     def wait(t):
@@ -32,6 +33,10 @@ class CompileHeld(unittest.TestCase):
         with patch.object(fleet.tools_hold, 'flags_held', lambda wt: ''), \
              patch.object(fleet.pinning, 'compiler_changed', lambda: 'cl changed'):
             t.assertEqual(fleet.compile_held(), 'cl changed')
+
+    def test_no_clone_not_held(t):
+        with patch.object(fleet.common, 'CPP_CLONE', None):
+            t.assertEqual(fleet.compile_held(), '')
 
     def test_not_held(t):
         with patch.object(fleet.tools_hold, 'flags_held', lambda wt: ''):
