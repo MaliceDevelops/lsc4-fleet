@@ -101,9 +101,25 @@ def release():
             'title': r.get('name') or tag, 'notes': notes[:600] + ('\u2026' if len(notes) > 600 else '')}
 
 
+CACHE = {}   # check()'s last answer {'v', 'at'}: the map's board reads it (cached), at most once in 10 minutes
+
+
+def cached(age=600):
+    """check()'s answer from the last `age` seconds (asked again when the channel changed since), else a new one."""
+    if not CACHE or time.time() - CACHE['at'] > age or CACHE['v'].get('channel') != channel():
+        check()
+    return CACHE['v']
+
+
 def check():
     """/api/update: this copy's version, the newest on its channel (main's newest commit, or the latest release), and
-    the titles of the commits in between."""
+    the titles of the commits in between. Kept in CACHE."""
+    out = ask()
+    CACHE.update(v=out, at=time.time())
+    return out
+
+
+def ask():
     ch = channel()
     out = {'channel': ch, 'current': current(), 'tag': current_tag(), 'git': is_git(), 'commits': [], 'more': 0,
            'last': last()}
@@ -340,5 +356,5 @@ def restart(up):
     port = str(int(config.load()['portal_port']))
     runner.launch([config.PY, '-I', '-c', RESTART, config.PY, port, 'up' if up else 'no'], config.HERE,
                   config.STATE + '/update.log')
-    time.sleep(2)   # the page reads the job's last lines
+    time.sleep(5)   # the page, and the map's board (map_commands.follow), read the job's last lines
     os._exit(0)
