@@ -47,6 +47,7 @@ let controlError = '';
 
 function renderFleet(workers: WorkersView): void {
   const running = workers.agents.filter(a => a.up);
+  const external = workers.astra?.workers.filter(r => r.status === 'running' && !r.stale).length ?? 0;
   const paused = workers.paused && !workers.draining;
   const finishing = workers.draining && running.length > 0;
   toggleButton.hidden = !workers.agents.length || running.length > 0 || paused;
@@ -56,9 +57,10 @@ function renderFleet(workers: WorkersView): void {
   finishAll.disabled = regularPause.disabled = toggleButton.disabled = demo || page.frozen || page.saving || finishing || !page.connected;
   const active = page.rows.filter(r => r.status === 'Active').length;
   const queued = page.rows.filter(r => r.status === 'Queued').length;
-  byId('mode', HTMLElement).textContent = finishing ? 'Finishing' : !running.length ? 'Stopped'
+  byId('mode', HTMLElement).textContent = finishing ? 'Finishing' : !running.length ? (external ? 'Fleet stopped' : 'Stopped')
     : paused ? 'Pausing assignments' : 'Running';
   byId('headline', HTMLElement).textContent = page.frozen ? 'Screen updates are frozen.'
+    : external ? external + ' Astra / Codex workers reporting activity. Controls apply only to fleet-managed jobs.'
     : !workers.agents.length ? 'Add an agent in Settings to get started.'
     : !running.length ? 'Saved batches appear below. Start the fleet when ready.'
     : `${running.length} of ${workers.agents.length} agents running · ${active} active · ${queued} queued`;

@@ -1,0 +1,475 @@
+{
+  "schema": 1,
+  "title": "gta4-xbox360-tu8",
+  "abi": "xenon-ppc32be-xdk14",
+  "image_sha256": "f2ec1b4b1feb561b1ea2962c77801094dc28fb70774406813ab83a4914b5e8a5",
+  "index_revision": "abe4bcaf4e909e119c0004b5dc126b263405849d",
+  "records": [
+    {
+      "address": "821E4C90",
+      "extent": {
+        "bytes": 120,
+        "method": "indexed-leaf-return",
+        "body_sha256": "ce209d92b9dd5dc6f4a7eb8a62bb2b060d2daa0d4dc512f27da592828579018f"
+      },
+      "quality": "matched-callee-native-call",
+      "sources": [
+        {
+          "address": "821E4C90",
+          "revision": "0ffde01793fed6f256bd9294899f2a77e7a8eaf7",
+          "source_sha256": "e6707764c125a9d2ae278f5ab8d7458e51ebe8fd4c236cc311e555acfff60470",
+          "row_sha256": "0c20d7f6a3fee520ae29c4e380833ea87152e4111d5f7248078831c5c900d6c4"
+        }
+      ],
+      "calls": [
+        [
+          "821E7A40",
+          "821E7AA4"
+        ],
+        [
+          "821E7A40",
+          "821EA3C4"
+        ]
+      ],
+      "facts": [
+        {
+          "kind": "argument",
+          "location": "r3",
+          "type": "ptr-i8",
+          "role": "source"
+        },
+        {
+          "kind": "argument",
+          "location": "r4",
+          "type": "ptr-i8",
+          "role": "destination"
+        },
+        {
+          "kind": "result",
+          "location": "r3",
+          "type": "ptr-i8",
+          "role": "cursor"
+        }
+      ]
+    },
+    {
+      "address": "821E4E00",
+      "extent": {
+        "bytes": 224,
+        "method": "indexed-leaf-return",
+        "body_sha256": "b83927449b1bfd962ce4f89d79812b49c87c421698c01ba9d4de41f9521205ff"
+      },
+      "quality": "matched-callee-native-call",
+      "sources": [
+        {
+          "address": "821E4E00",
+          "revision": "def39970b27bf6fb67ff6bb1421ba3a07289e6d4",
+          "source_sha256": "1671314c760113739e6d61f578a9e1c51578570a68fa198c36a90970e4a12172",
+          "row_sha256": "ea599df0f1df72c54ca73cf3d5d0bd9843dde91758a9dde59f670fd75d6e4713"
+        }
+      ],
+      "calls": [
+        [
+          "821E7A40",
+          "821E8604"
+        ],
+        [
+          "821E7A40",
+          "821E8F98"
+        ]
+      ],
+      "facts": [
+        {
+          "kind": "argument",
+          "location": "r3",
+          "type": "ptr-opaque",
+          "role": "record"
+        },
+        {
+          "kind": "field",
+          "offset": 16,
+          "type": "f32",
+          "role": "float-field"
+        },
+        {
+          "kind": "array",
+          "offset": 64152,
+          "type": "i32",
+          "count": 570,
+          "stride": 4,
+          "role": "index-array"
+        },
+        {
+          "kind": "field",
+          "offset": 66564,
+          "type": "i32",
+          "role": "word-field"
+        },
+        {
+          "kind": "field",
+          "offset": 66568,
+          "type": "i32",
+          "role": "word-field"
+        },
+        {
+          "kind": "field",
+          "offset": 66572,
+          "type": "u8",
+          "role": "byte-field"
+        }
+      ]
+    },
+    {
+      "address": "82975960",
+      "extent": {
+        "bytes": 116,
+        "method": "pdata",
+        "body_sha256": "5a5b074953e2a03d76d55c7ecf6470d2668eb0e01ab36c16cd4491d73bd77042"
+      },
+      "quality": "matched-callee-native-call",
+      "sources": [
+        {
+          "address": "82975960",
+          "revision": "0ffde01793fed6f256bd9294899f2a77e7a8eaf7",
+          "source_sha256": "149a7cf5bcccc58c6acfedcecbb0ffc4425bd72571afcfdf1acd91c8496c7d31",
+          "row_sha256": "bd6372b935a713f9d2b1b9da0e0cec21c32b57925f03c8e099f0f92cac9e76d0"
+        }
+      ],
+      "calls": [
+        [
+          "82978138",
+          "829796C8"
+        ],
+        [
+          "82978138",
+          "8297A280"
+        ]
+      ],
+      "facts": [
+        {
+          "kind": "argument",
+          "location": "r3",
+          "type": "ptr-opaque",
+          "role": "record"
+        },
+        {
+          "kind": "argument",
+          "location": "r4",
+          "type": "ptr-opaque",
+          "role": "source"
+        },
+        {
+          "kind": "field",
+          "offset": 12,
+          "type": "ptr-opaque",
+          "role": "counter-link"
+        },
+        {
+          "kind": "field",
+          "offset": 20,
+          "type": "i32",
+          "role": "size"
+        },
+        {
+          "kind": "field",
+          "offset": 24,
+          "type": "i32",
+          "role": "count"
+        },
+        {
+          "kind": "field",
+          "offset": 32,
+          "type": "ptr-opaque",
+          "role": "write-cursor"
+        }
+      ]
+    },
+    {
+      "address": "82986628",
+      "extent": {
+        "bytes": 100,
+        "method": "pdata",
+        "body_sha256": "b9365b5915fdf85560d47e8d8286ec5dd307002eef4ca184741a273158b98927"
+      },
+      "quality": "matched-callee-native-call",
+      "sources": [
+        {
+          "address": "82986628",
+          "revision": "55fa53207bac195b9b1ab0737ac6ac6d36ec3adb",
+          "source_sha256": "05ff9d1eb8ea6d6aec659cb3920fb57dee1c17f9cebda4f56582569abd36dd8d",
+          "row_sha256": "990e0013f360d459ae7886573a7d362ba242a1b03fb3d9649461dfc0f6ff470d"
+        }
+      ],
+      "calls": [
+        [
+          "82991270",
+          "82991ECC"
+        ]
+      ],
+      "facts": [
+        {
+          "kind": "argument",
+          "location": "r5",
+          "type": "ptr-opaque",
+          "role": "forwarded-pointer"
+        },
+        {
+          "kind": "argument",
+          "location": "r6",
+          "type": "ptr-opaque",
+          "role": "forwarded-pointer"
+        },
+        {
+          "kind": "argument",
+          "location": "r7",
+          "type": "ptr-opaque",
+          "role": "forwarded-pointer"
+        },
+        {
+          "kind": "argument",
+          "location": "r8",
+          "type": "ptr-opaque",
+          "role": "forwarded-pointer"
+        },
+        {
+          "kind": "argument",
+          "location": "f1",
+          "type": "f32",
+          "role": "splat-input-x"
+        },
+        {
+          "kind": "argument",
+          "location": "f2",
+          "type": "f32",
+          "role": "splat-input-y"
+        },
+        {
+          "kind": "argument",
+          "location": "f3",
+          "type": "f32",
+          "role": "splat-input-z"
+        },
+        {
+          "kind": "incoming-home",
+          "offset": 100,
+          "type": "f32",
+          "role": "splat-input-x"
+        },
+        {
+          "kind": "incoming-home",
+          "offset": 108,
+          "type": "f32",
+          "role": "splat-input-y"
+        },
+        {
+          "kind": "incoming-home",
+          "offset": 172,
+          "type": "f32",
+          "role": "splat-input-z"
+        }
+      ]
+    },
+    {
+      "address": "8298EC68",
+      "extent": {
+        "bytes": 1444,
+        "method": "pdata",
+        "body_sha256": "ac94420d77a4c461eebb1f08be2a7b0ecfd028311b67563624e52eafff21bf43"
+      },
+      "quality": "matched-callee-native-call",
+      "sources": [
+        {
+          "address": "8298EC68",
+          "revision": "86874b92da02ed261c32ed25c024126515cef180",
+          "source_sha256": "aa01d51dfa101f661b0da16ea7efe2660c71c2994249d135102ac3e8d0e6de57",
+          "row_sha256": "84449fe5bf92bea936a6ebe3acf5e09002726275a7455b9012c1e22bf4c27414"
+        }
+      ],
+      "calls": [
+        [
+          "82991270",
+          "829919A0"
+        ],
+        [
+          "82991270",
+          "829919DC"
+        ]
+      ],
+      "facts": [
+        {
+          "kind": "argument",
+          "location": "f1",
+          "type": "f32",
+          "role": "fraction"
+        },
+        {
+          "kind": "argument",
+          "location": "r4",
+          "type": "i32",
+          "role": "face"
+        },
+        {
+          "kind": "argument",
+          "location": "r5",
+          "type": "ptr-f32",
+          "role": "half-extents"
+        },
+        {
+          "kind": "argument",
+          "location": "f2",
+          "type": "f32",
+          "role": "radius"
+        },
+        {
+          "kind": "argument",
+          "location": "r7",
+          "type": "ptr-v128",
+          "role": "segment-start"
+        },
+        {
+          "kind": "argument",
+          "location": "r8",
+          "type": "ptr-v128",
+          "role": "segment-end"
+        },
+        {
+          "kind": "argument",
+          "location": "r9",
+          "type": "ptr-v128",
+          "role": "segment-delta"
+        },
+        {
+          "kind": "argument",
+          "location": "r10",
+          "type": "ptr-i32",
+          "role": "kind-output"
+        },
+        {
+          "kind": "incoming-home",
+          "offset": 84,
+          "type": "ptr-i32",
+          "role": "index-output"
+        },
+        {
+          "kind": "incoming-home",
+          "offset": 95,
+          "type": "bool8",
+          "role": "swept"
+        }
+      ]
+    },
+    {
+      "address": "8299B768",
+      "extent": {
+        "bytes": 156,
+        "method": "indexed-leaf-return",
+        "body_sha256": "4be5dd355eb75d0a789ff0a8b303c59353efc527d7e40841e443dac694968ca4"
+      },
+      "quality": "matched-callers-native-slots",
+      "sources": [
+        {
+          "address": "82985BF8",
+          "revision": "742ba99f8be1014ea6a0c41afa34e8f813ca1dda",
+          "source_sha256": "901e94fc07e73983fc432c99b377d925aa0c7cb1102a9a01883a615f253d06a2",
+          "row_sha256": "60486cfffdf797e1fc666640ac5a8e0b1cf08f42e6430f5d91f9e4e659326527"
+        },
+        {
+          "address": "82957880",
+          "revision": "b98938be85dc93ef37a549c84b73c466f04de88a",
+          "source_sha256": "70856784edf15da3173f20885033f0bb3532bb0ad05ed804200bf95eaa235f30",
+          "row_sha256": "7103c0b111e9234f36bdc3f78f26a76241394160c2e3148f17daef1d4bfff488"
+        }
+      ],
+      "calls": [
+        [
+          "82985BF8",
+          "82985CE4"
+        ],
+        [
+          "82957880",
+          "8295790C"
+        ]
+      ],
+      "facts": [
+        {
+          "kind": "argument",
+          "location": "r3",
+          "type": "ptr-opaque",
+          "role": "record"
+        },
+        {
+          "kind": "argument",
+          "location": "r4",
+          "type": "i32",
+          "role": "word-field"
+        },
+        {
+          "kind": "argument",
+          "location": "r5",
+          "type": "i32",
+          "role": "word-field"
+        },
+        {
+          "kind": "argument",
+          "location": "r6",
+          "type": "i32",
+          "role": "word-field"
+        },
+        {
+          "kind": "argument",
+          "location": "f1",
+          "type": "f32",
+          "role": "depth"
+        },
+        {
+          "kind": "argument",
+          "location": "r8",
+          "type": "ptr-v128",
+          "role": "vector-input"
+        },
+        {
+          "kind": "argument",
+          "location": "r9",
+          "type": "ptr-v128",
+          "role": "vector-input"
+        },
+        {
+          "kind": "argument",
+          "location": "r10",
+          "type": "ptr-v128",
+          "role": "vector-input"
+        },
+        {
+          "kind": "incoming-home",
+          "offset": 84,
+          "type": "ptr-v128",
+          "role": "vector-input"
+        },
+        {
+          "kind": "incoming-home",
+          "offset": 95,
+          "type": "bool8",
+          "role": "flag"
+        },
+        {
+          "kind": "field",
+          "offset": 80,
+          "type": "v128",
+          "role": "vector-field"
+        },
+        {
+          "kind": "field",
+          "offset": 96,
+          "type": "f32",
+          "role": "depth"
+        },
+        {
+          "kind": "field",
+          "offset": 108,
+          "type": "u8",
+          "role": "flag"
+        }
+      ]
+    }
+  ]
+}

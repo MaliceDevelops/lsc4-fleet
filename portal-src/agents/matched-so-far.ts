@@ -73,14 +73,14 @@ function allSizes(sizes: SizeRow[]): SizeRow {
 
 /** One size's row: its bar, its share matched, what is left (with C++ to write), and Muse's record there. `all`: the
  *  every-size row, set apart, whose Muse figure has no typical compiles or minutes (they don't add up across sizes). */
-function sizeRowHtml(size: SizeRow, all = false): string {
+function sizeRowHtml(size: SizeRow, all = false, snapshot = false): string {
   const parts = partsOf(size);
   const sorted = Object.values(parts).reduce((n, v) => n + v, 0);
   const rest = Math.max(0, size.total - sorted);
   const segments: [kind: Part | 'rest', name: string, count: number][] = PARTS
     .map(([part, name]): [Part, string, number] => [part, name, parts[part] ?? 0])
     .filter(([, , count]) => count > 0);
-  if (rest) segments.push(['rest', size.held ? 'Not sorted' : 'Who holds these is still loading', rest]);
+  if (rest) segments.push(['rest', snapshot ? 'Remaining after SDK or linker' : size.held ? 'Not sorted' : 'Who holds these is still loading', rest]);
   const bar = segments.map(([kind, name, count]) =>
     `<i class="seg s-${kind}" style="flex-grow:${count}" ` +
     `title="${escapeHtml(`${name}: ${formatCount(count)} of ${formatCount(size.total)} (${percentOf(count, size.total)})`)}"></i>`)
@@ -113,6 +113,23 @@ function sizeTableHtml(sizes: SizeRow[]): string {
   const rows = sizes.map(size => `<tr${completed(size) ? ` class="completed" title="${MATCHED_TITLE}"` : ''}><th>${escapeHtml(size.label)}</th>` +
     TABLE.map(([, cell]) => `<td>${cell(size)}</td>`).join('') + '</tr>');
   return `<table><thead><tr><th>Size</th>${head}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+}
+
+/** The same Fleet bars, with no ownership or eligibility claims in offline snapshots. */
+export function sizeSnapshotHtml(sizes: SizeRow[]): string {
+  const rows = [...sizes, allSizes(sizes)];
+  const legend: [string, string, string][] = [...PARTS.slice(0, 2), ['rest', 'Left', 'Unmatched after SDK or linker. Not a claim count.']];
+  const table = rows.map((r, i) => `<tr class="${i === rows.length - 1 ? 'aBandTotal' : ''}"><th scope="row">${escapeHtml(r.label)}</th>` +
+    `<td>${formatCount(r.matched)}</td><td>${formatCount(r.sdk)}</td><td>${formatCount(r.total - r.matched - r.sdk)}</td>` +
+    `<td>${formatCount(r.total)}</td><td>${formatCount(r.matched_bytes)} / ${formatCount(r.bytes)}</td></tr>`).join('');
+  return '<div class="sizeLegend">' + legend.map(([part, name, note]) =>
+    `<span title="${escapeHtml(note)}"><i class="sw s-${part}"></i>${name}</span>`).join('') +
+    '</div><div class="aSizeRows">' + rows.map((r, i) => sizeRowHtml(r, i === rows.length - 1, true)).join('') + '</div>' +
+    '<details id="astraSizeTable"><summary>Show exact counts by size</summary><div class="aScroll aBandTable">' +
+    '<table><caption>C++ functions and matched bytes per Fleet size band</caption><thead><tr><th scope="col">Size</th>' +
+    '<th scope="col">Matched</th><th scope="col">SDK or linker</th><th scope="col">Left</th>' +
+    '<th scope="col">Indexed total</th><th scope="col">Matched / total bytes</th></tr></thead>' +
+    '<tbody>' + table + '</tbody></table></div></details>';
 }
 
 /** Redraws the card; until the sizes or your matches have been counted once, it says it is counting, or why it

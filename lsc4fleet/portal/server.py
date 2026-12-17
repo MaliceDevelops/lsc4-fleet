@@ -14,7 +14,7 @@ and never returns a key.
 import argparse, glob, hmac, http.server, json, os, re, threading, time
 from lsc4fleet.core import config, game_files, pinning
 from lsc4fleet.fleet import lifecycle
-from lsc4fleet.portal import batch_views, page_state, portal_build, pr_alerts
+from lsc4fleet.portal import astra_feed, batch_views, page_state, portal_build, pr_alerts
 from lsc4fleet.map import board_payload, map_pairing, report
 from lsc4fleet.portal import agy_auth, sessions, settings_api
 from lsc4fleet.batches import tools_hold
@@ -91,8 +91,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == '/api/state':
             with page_state.LOCK:
                 return self.send_json(dict(page_state.LATEST, now=time.time()))
+        if path == '/api/astra':
+            return self.send_json(astra_feed.snapshot(page_state.STATE_DIR))
         if path == '/api/workers':
-            return self.send_json(worker_view.view({a: settings_api.RUNNING[2].get(a, 0) for a in settings_api.fleet_running()}))
+            view = worker_view.view({a: settings_api.RUNNING[2].get(a, 0) for a in settings_api.fleet_running()})
+            # Do not mutate the cached worker_view: map reporting also reads it.
+            astra = astra_feed.snapshot(page_state.STATE_DIR)
+            return self.send_json(dict(view, astra=astra) if astra['workers'] or astra['notes'] else view)
         if path == '/api/settings':
             return self.send_json(settings_api.settings_view())
         if path == '/api/acl':   # the settings page's folder check, read on its own: it takes seconds the first time

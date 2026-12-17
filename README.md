@@ -30,6 +30,8 @@ something else.
   released row back to you. The log says which rows went: `state/fleet-<agent>.log`, or `state/idle.log` for agents
   that weren't running.
 - A page on your PC shows each agent, a timeline of every batch, and your PRs.
+- [Astra Fleet: start here](docs/astra/README.md) covers the local monitor, verified matching tools,
+  a structure worksheet, and seven copyable prompts. See [the reporting reference](docs/ASTRA.md) for feed fields.
 
 It works with:
 - any model that has an API key: Muse, DeepSeek, OpenAI, Gemini, OpenRouter, OpenCode, or

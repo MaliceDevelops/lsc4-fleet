@@ -1,0 +1,164 @@
+/* External reports are read only, distinct from the fleet's own batch controls. */
+#astra{margin-bottom:20px}
+#astra h2 small{letter-spacing:0}
+#astra .aSummary{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;padding:0 18px 12px}
+#astra .aTile{display:flex;flex-direction:column;gap:2px;padding:12px 14px;background:#12181f;border:1px solid var(--line);border-radius:10px}
+#astra .aTile>small:first-child{text-transform:uppercase;font-weight:600;font-size:11px;letter-spacing:.6px}
+#astra .aTile b{font-size:clamp(22px,2vw,28px);letter-spacing:-.7px;line-height:1.28;color:var(--mint)}
+#astra .aTile:first-child b,#astra .aTile:last-child b{color:var(--blue)}
+#astra .aTile:nth-child(3) b{color:var(--orange)}
+#astra .aTile em{font-size:15px;font-style:normal;letter-spacing:0;font-weight:500;color:var(--muted)}
+#astra .aTile span{font-size:13px}
+#astra .aTile>small:last-child{margin-top:auto}
+#astra .aBar{background:#354150;border-radius:4px;height:4px;margin:5px 0;overflow:hidden}
+#astra .aBar i{display:block;height:100%;background:var(--mint)}
+#astra .aTile:first-child i{background:var(--blue)}
+#astra .aMeta{padding:0 20px 12px;font-size:12px;color:var(--muted)}
+#astra .aMeta b{color:var(--fg)}
+#astra .aMeta span{display:inline-block;margin-left:12px}
+#astra .aUpstream{border:1px solid var(--line);border-radius:6px;margin:0 18px 10px;padding:5px 9px;background:var(--bg)}
+#astra .aUpstreamWarn{color:var(--orange)}
+#astra .aExact,#astra .a-merged,#astra .a-running{color:var(--mint)}
+#astra .aWait,#astra .a-blocked,#astra .a-Stale,#connection{color:var(--orange)}
+#astra .aCards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border-block:1px solid var(--line)}
+#astra .aCard{display:flex;flex-direction:column;gap:3px;padding:12px 20px;background:var(--card);min-width:0;overflow-wrap:anywhere}
+#astra .aLine{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#astra .aStatus{font-weight:550;text-transform:capitalize;font-size:12px;background:var(--bg);padding:2px 7px;border-radius:5px}
+#astra .aCard p{margin:1px 0;font-size:13px}
+#astra .aWorkerTarget,#astra .aWorkerScore{min-height:18px}
+#astra .aCard .aWorkerActivity{min-height:2.8em}
+#astra .aTarget{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 6px}
+#astra .aTargetSize{font-weight:600;font-size:12px;white-space:nowrap}
+#astra .aBottom{margin-top:auto;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#astra .aBottom time{margin-left:auto}
+#astra code{font:600 14px var(--mono);color:var(--blue)}
+#astra strong{font-size:12px;font-weight:600}
+#astra summary{padding:12px 20px;cursor:pointer;color:var(--blue)}
+#astra .aHistory{overflow-x:auto;max-height:320px}
+#astra .aHistory>div{display:grid;grid-template-columns:85px 95px 1fr 1.5fr 1.25fr;gap:12px;align-items:center;padding:9px 20px;border-top:1px solid var(--line);min-width:690px;font-size:12px;overflow-wrap:anywhere}
+#astra .aNote{padding:12px 20px;color:var(--muted);font-size:12px;border-top:1px solid var(--line)}
+#astra .aPanels{display:grid;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);border-bottom:1px solid var(--line)}
+#astra .aPanels>div+div{border-left:1px solid var(--line)}
+#astra .aPanels h3{padding:12px 20px;font-size:15px;display:flex;align-items:center;justify-content:space-between;margin:0;gap:6px}
+#astra .aPanels ol{margin:0;padding:0;list-style:none;max-height:242px;overflow-y:auto;scrollbar-width:thin}
+#astra .aPanels li{padding:9px 20px}
+#astra .aPanels .aLine>small{flex:none}
+#astra .aPanels p{margin:2px 0 0;font-size:13px}
+#astra .aPanels code{font-size:12px;margin:0 6px}
+#astra .aPanels a{color:var(--blue);font-weight:600}
+#astra .aPanels a:hover{text-decoration:underline}
+#astra .a-opened{color:var(--blue)}
+#astra .a-closed{color:var(--red)}
+@media(max-width:1160px) and (min-width:1011px){
+ #astra .aSummary{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:1010px){
+ #astra .aSummary,#astra .aCards{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #astra .aPanels{grid-template-columns:1fr}
+ #astra .aPanels>div+div{border-left:none;border-top:1px solid var(--line)}
+}
+@media(max-width:600px){
+ #astra .aSummary,#astra .aCards{grid-template-columns:1fr}
+ #astra .aSummary{gap:7px;padding-inline:12px}
+ #astra .aMeta span{margin-left:0}
+ #astra .aPanels .aLine{align-items:start;flex-wrap:wrap;gap:2px}
+ #astra .aTile{padding:9px 12px}
+}
+
+#astra .aSizes{border-block:1px solid var(--line);padding:10px 20px;margin-bottom:12px}
+#astra .aSizeHead{display:flex;gap:8px;align-items:baseline;justify-content:space-between;flex-wrap:wrap}
+#astra h3{font-size:15px;margin:0}
+#astra .aSizes .sizeLegend{margin:6px 0}
+#astra .aSizes .sizeRow{grid-template-columns:104px minmax(60px,1fr) 52px 88px;gap:10px;padding:1px 0}
+#astra .aSizes .sizeRow.all{padding-top:8px}
+#astra .aSizes .segbar{height:17px}
+#astra .aSizes .s-rest{--c:var(--c-others)}
+#astra .aSizes .seg::before{inset:4px 0}
+#astra .aSizes .sub{text-align:right}
+#astra .aSizes summary{padding:8px 0 0}
+#astra .aSizes p,#astra .aSizeEmpty{margin:4px 0 0;color:var(--muted);font-size:12px}
+#astra .aSizeEmpty{padding:0 20px 10px}
+#astra .aBandTable{overflow-x:auto}
+#astra .aBandTable table{width:100%;min-width:500px;border-collapse:collapse;font-size:12px}
+#astra .aBandTable caption{text-align:left;color:var(--muted);padding-block:6px}
+#astra .aBandTable :is(th,td){padding:4px 8px;text-align:right;border-top:1px solid var(--line);white-space:nowrap}
+#astra .aBandTable th:first-child{text-align:left}
+#astra .aBandTotal{font-weight:700}
+#astra .aProofs{padding:10px 20px;border-bottom:1px solid var(--line)}
+#astra .aProofs ol{list-style:none;margin:4px 0 0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 24px;max-height:126px;overflow-y:auto;scrollbar-width:thin}
+#astra .aProofs li{display:grid;grid-template-columns:78px 50px 1fr;gap:8px;align-items:center;min-width:0;padding:5px 0}
+#astra .aProofs code{font-size:13px}
+#astra .aProofs li b{font-weight:550}
+@media(max-width:850px){#astra .aProofs ol{grid-template-columns:1fr}}
+@media(max-width:540px){
+ #astra .aSizes .sizeRow{grid-template-columns:1fr 50px 70px;gap:0 6px}
+ #astra .aSizes .segbar{grid-column:1/-1;grid-row:2}
+ #astra .aSizes .pctv{grid-column:2;grid-row:1}
+ #astra .aSizes .sub{grid-column:3;grid-row:1}
+ #astra .aProofs li{grid-template-columns:72px 44px 1fr;gap:4px}
+}
+
+
+/* Structure notes use an overlay sidebar on wide screens, and a native drawer on phones.
+   Neither mode changes the order or width of the worker roster. */
+#astra .aStructShelf{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:7px 20px;background:#12181f;border-bottom:1px solid var(--line)}
+#astra .aStructTeaser{display:flex;align-items:baseline;gap:6px 10px;flex-wrap:wrap;min-width:0}
+#astra .aStructTeaser small:first-child{color:var(--muted);font-weight:600}
+#astra .aStructButton{appearance:none;background:none;border:0;border-radius:4px;color:var(--blue);font:inherit;font-size:12px;padding:2px 4px;min-height:20px;cursor:pointer;white-space:nowrap}
+#astra .aStructButton:hover{text-decoration:underline}
+#astra .aStructButton:focus-visible,#astra #astraStructure summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#astra .aStructTeaser button{white-space:normal;text-align:left}
+#astra .aStructTeaser code{font-size:12px}
+#astra .aWorkerScore{min-height:22px}
+#astra #astraStructure{margin-left:auto}
+#astra #astraStructure>summary{padding:3px 0;color:var(--blue);font-size:13px;white-space:nowrap}
+#astra #astraStructure>summary small{margin-left:4px}
+#astra .aStructPane{position:fixed;right:18px;top:65px;width:min(430px,48vw);max-height:calc(100vh - 82px);max-height:calc(100dvh - 82px);z-index:30;box-sizing:border-box;overflow:auto;scrollbar-width:thin;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 16px 38px #0008;overscroll-behavior:contain}
+#astra .aStructHeader{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 14px;background:#12181f;border-bottom:1px solid var(--line)}
+#astra .aStructIntro{padding:9px 13px;color:var(--muted);font-size:12px}
+#astra .aStructIntro p{margin:5px 0 0}
+#astra .aStructPane section{padding:6px 12px 9px;border-top:1px solid var(--line)}
+#astra .aStructPane h4{font-size:12px;letter-spacing:.3px;margin:0 0 4px}
+#astra .aStructTarget summary{padding:5px 3px;overflow-wrap:anywhere}
+#astra .aStructTarget summary b{font-size:13px;color:var(--fg);margin-left:4px}
+#astra .aStructTarget summary small{margin-left:6px}
+#astra .aStructBody{padding:5px 7px 12px;font-size:12px;overflow-wrap:anywhere}
+#astra .aStructBody p{margin:6px 0}
+#astra .aStructMeta{display:flex;justify-content:space-between;gap:5px;flex-wrap:wrap}
+#astra .aStructMeta strong{color:var(--blue)}
+#astra .aStructCheckpoint{color:var(--muted)}
+#astra .aStructSteps{display:grid;gap:3px;padding:0;margin:3px 0;list-style:none;color:var(--fg);font-size:12px}
+#astra .aStructSteps li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:4px;align-items:baseline}
+#astra .aStructSteps i{font-style:normal;color:var(--muted);font-size:12px}
+#astra .aStep-checked i,#astra .aStep-checked small{color:var(--mint)}
+#astra .aStep-working i,#astra .aStep-working small{color:var(--orange)}
+#astra .aStructNext{border-left:2px solid var(--line);padding-left:6px}
+#astra .aStructReport{color:var(--muted);display:block}
+@media(max-width:850px){
+ #astra .aStructShelf{align-items:start;flex-wrap:wrap}
+ #astra #astraStructure{margin-left:0;flex:1 1 100%;min-width:0}
+ #astra .aStructPane{position:static;width:100%;max-height:65dvh;margin:5px 0;box-shadow:none}
+}
+
+
+/* The roster legend and work phase are separate from freshness and exact evidence. */
+#astra .aRosterLegend{margin:0 18px 8px;background:#12181f;border:1px solid var(--line);border-radius:7px}
+#astra .aRosterLegend summary{padding:6px 10px;font-size:12px}
+#astra .aLegendStates{display:inline-flex;align-items:center;gap:3px 6px;flex-wrap:wrap;margin-left:6px;max-width:100%;vertical-align:middle}
+#astra .aLegendStates .aStatus{font-size:11px;background:var(--card)}
+#astra .aLegendDetail{border-top:1px solid var(--line);padding:8px 11px 7px;font-size:12px}
+#astra .aLegendDetail dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px 12px;margin:0}
+#astra .aLegendDetail dt{font-weight:600}
+#astra .aLegendDetail dd{color:var(--muted);margin:0}
+#astra .aLegendDetail p{margin:6px 0 0;color:var(--muted)}
+#astra .aLegendDetail p b{color:var(--fg)}
+#astra .aLifeBadges{display:flex;justify-content:flex-end;align-items:baseline;gap:4px;flex-wrap:wrap}
+#astra .aStatus.a-Stale{border:1px dashed currentColor;padding:1px 6px}
+#astra .aWorkerPhase{font-size:12px;min-height:18px;overflow-wrap:anywhere}
+#astra .aWorkerPhase small{color:var(--muted);margin-right:3px}
+#astra .aReporterClock{margin-left:auto}
+@media(max-width:600px){
+ #astra .aRosterLegend{margin-inline:12px}
+ #astra .aLegendStates{margin:3px 0 0}
+ #astra .aLegendDetail dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+}

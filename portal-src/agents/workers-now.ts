@@ -10,6 +10,7 @@ import { countOf, escapeHtml, formatCount } from '../shared/text.js';
 import { minutes } from './work-clock.js';
 import { tokens, totalTokens } from './worker-display.js';
 import { page } from './state.js';
+import { renderAstra } from './astra.js';
 
 /** How often to read /api/workers: the workers' logs move every few seconds. Three times slower in a hidden tab. */
 const POLL_MS = 5000;
@@ -67,6 +68,7 @@ function agentHtml(agent: AgentNow): string {
 
 /** The "Models now" card: totals for the rows in hand, then one line per agent. */
 function draw(current: WorkersView): void {
+  renderAstra(byId('astra', HTMLElement), current.astra);
   const rows = current.rows;
   const count = (state: WorkerRow['state']) => rows.filter(row => row.state === state).length;
   const sum = (part: (row: WorkerRow) => number | null | undefined) => rows.reduce((n, row) => n + (part(row) ?? 0), 0);

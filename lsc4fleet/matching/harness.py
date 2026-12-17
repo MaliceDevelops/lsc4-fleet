@@ -28,6 +28,7 @@ from lsc4fleet.core import config, runner
 from lsc4fleet.matching import cli_limits, compile_compare, harness_feedback, model_calls
 from lsc4fleet.matching import row_commit, rust_context, seeds, tricks
 from lsc4fleet.core import source_rules
+from lsc4fleet.matching import helper_notes
 from lsc4fleet.batches import tools_hold
 
 
@@ -120,14 +121,15 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None, frontier=False):
     try:
         calls, notes = harness_feedback.image_notes(words, image)
         sib = harness_feedback.examples(wt, matched, addr, calls, words, image, frontier)
+        abi = helper_notes.packet(wt, a0, image, size)
     finally:
         if image:
             image.close()
     literals = '\nImage reads (verify any literal, relocation masks can hide errors):\n' + '\n'.join(notes) if notes else ''
     return ('Function 0x%s, %d bytes (%d instructions)%s.\nThe game\'s words (address, word, instruction, note):\n%s\n'
-            '%s\nMatched examples:%s\nName the function Sub_%s unless you know its real name. '
+            '%s\n%sMatched examples:%s\nName the function Sub_%s unless you know its real name. '
             'Base budget per pass: %d compiles.'
-            % (addr, size, size // 4, '; issue name: ' + hint if hint else '', '\n'.join(words), literals, sib, addr, cap(size)))
+            % (addr, size, size // 4, '; issue name: ' + hint if hint else '', '\n'.join(words), literals, abi, sib, addr, cap(size)))
 
 
 def profile_packet(wt, row, matched, row_pin, profile):

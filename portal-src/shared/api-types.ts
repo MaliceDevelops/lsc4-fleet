@@ -135,6 +135,7 @@ export interface AgentNow {
 
 /** /api/workers. */
 export interface WorkersView {
+  astra?: import('../agents/astra.js').AstraView;  // only the local authenticated portal; never the map
   bands: Bands;
   targets: string[];
   repo: string;
