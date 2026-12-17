@@ -45,6 +45,10 @@ Run the separate read-only updater from the Fleet checkout using your existing *
 
 The updater reads the C++ and Rust main revisions and rebuilds the snapshot only when a revision changed. It does not claim work, push, stage, merge, or control matching jobs. Use one watcher per checkout. The page does not need the watcher just to show local reports.
 
+## Optional: share handoff notes
+
+Use [shared handoffs](SHARED_HANDOFFS.md) to exchange short, sanitized checkpoints through the private Fleet repository. Each person uses their own GitHub login and opts in separately. Reading a handoff does not change a match or schedule any work. Give a new agent the [first-start prompt and rules](AGENTS.md).
+
 ## Match a large function without guessing
 
 1. Start with the [structure worksheet](STRUCTURE-WORKSHEET.md). Pin the exact TU8 original, boundary, compiler settings, and best prior candidate before changing source.
