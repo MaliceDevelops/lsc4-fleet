@@ -1,21 +1,26 @@
-"""Settings > Update: this copy's version against main's newest commit, the commits in between, and Update now.
+"""Settings > Update: this copy's version against the newest on its channel, the changes in between, and Update now.
 
-Update now (a settings-page job) gets the new code first (git fetch, or the main zip unpacked whole into a temp folder),
-then stops the workers as Stop fleet does, runs pip only when requirements.txt changed, puts the new code in place (git
-merge --ff-only, or install(): all files or none), rebuilds the pages and starts the app again, and the workers if they
-ran. Only from github.com/MaliceDevelops/lsc4-fleet, and only when you press the button. settings.json, keys.json,
-state/, .venv/ and every file of yours that the repo doesn't have stay as they are.
+Two channels (settings.json update_channel): stable, the default, follows the repo's latest GitHub release; beta follows
+main. Update now (a settings-page job) gets the new code first (git fetch, or the release's or main's zip unpacked whole
+into a temp folder), then stops the workers as Stop fleet does, runs pip only when requirements.txt changed, puts the
+new code in place (git: checkout of the release tag, or merge --ff-only of main; a zip: install(), all files or none),
+rebuilds the pages and starts the app again, and the workers if they ran. Only from
+github.com/MaliceDevelops/lsc4-fleet, and only when you press the button. settings.json, keys.json, state/, .venv/
+and every file of yours that the repo doesn't have stay as they are.
 """
-import filecmp, io, json, os, re, shutil, subprocess, tempfile, time, urllib.error, urllib.request, zipfile
+import filecmp, io, json, os, re, shutil, subprocess, tempfile, time, zipfile
+import urllib.error, urllib.parse, urllib.request
 from lsc4fleet.core import config, runner
 from lsc4fleet.portal import settings_api
 
 REPO = 'MaliceDevelops/lsc4-fleet'
 API = 'https://api.github.com/repos/' + REPO
-RECORD = config.STATE + '/update.json'   # what the last Update now installed: {'sha', 'at', 'log'}
+RECORD = config.STATE + '/update.json'   # what the last Update now installed: {'sha', 'tag', 'at', 'log'}
 KEEP = ('settings.json', 'keys.json', 'state', '.venv', '.git')   # yours: an update never writes them
 NEVER = ('node_modules', '__pycache__')   # built here, anywhere
 NEW, OLD = '.lsc4-update-new', '.lsc4-update-old'   # install()'s files beside each one it replaces, while it runs
+TAG = re.compile(r'[\w.+-]{1,100}')   # a release tag as this goes by (v1.0.0)
+NO_RELEASE = 'No release yet; switch to Beta to follow main'
 ORIGIN = re.compile(r'(https://github\.com/|git@github\.com:|ssh://git@github\.com/)%s(\.git)?/?' % REPO, re.I)
 
 
@@ -50,6 +55,20 @@ def last():
         return {}
 
 
+def channel():
+    return 'beta' if config.load().get('update_channel') == 'beta' else 'stable'
+
+
+def current_tag():
+    """The release tag this copy runs, if any: a clone's tag at HEAD, else the one the last Update now installed."""
+    if is_git():
+        try:
+            return config.git('describe', '--tags', '--exact-match', 'HEAD', cwd=config.HERE, timeout=30).strip()
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            return None
+    return last().get('tag')
+
+
 def current():
     """The commit this copy runs: a clone's HEAD, else what the last Update now installed; None when unknown (a zip)."""
     if is_git():
@@ -67,11 +86,33 @@ def newest():
     return {'sha': c['sha'], 'date': c['commit']['committer']['date']}
 
 
-def check():
-    """/api/update: this copy's version, main's newest commit, and the titles of the commits in between."""
-    out = {'current': current(), 'git': is_git(), 'commits': [], 'more': 0, 'last': last()}
+def release():
+    """The latest GitHub release: {'sha', 'date', 'tag', 'title', 'notes' (shortened)}, or None when there is none."""
     try:
-        out['newest'] = newest()
+        r = json.loads(fetch(API + '/releases/latest'))
+    except LookupError:
+        return None
+    tag = r.get('tag_name', '')
+    if not TAG.fullmatch(tag):
+        raise RuntimeError('GitHub sent no tag for the latest release: try again later')
+    c = json.loads(fetch(API + '/commits/' + urllib.parse.quote('refs/tags/' + tag, safe='')))
+    notes = (r.get('body') or '').strip()
+    return {'sha': c['sha'], 'date': r.get('published_at') or c['commit']['committer']['date'], 'tag': tag,
+            'title': r.get('name') or tag, 'notes': notes[:600] + ('\u2026' if len(notes) > 600 else '')}
+
+
+def check():
+    """/api/update: this copy's version, the newest on its channel (main's newest commit, or the latest release), and
+    the titles of the commits in between."""
+    ch = channel()
+    out = {'channel': ch, 'current': current(), 'tag': current_tag(), 'git': is_git(), 'commits': [], 'more': 0,
+           'last': last()}
+    try:
+        top = newest() if ch == 'beta' else release()
+        if top is None:
+            out['note'] = NO_RELEASE
+            return out
+        out['newest'] = top
         if out['current'] and out['current'] != out['newest']['sha']:
             try:
                 c = json.loads(fetch('%s/compare/%s...%s' % (API, out['current'], out['newest']['sha'])))
@@ -185,13 +226,16 @@ def pip_install(req, tmp):
         raise RuntimeError('pip could not install the new requirements.txt: %s' % (r.stderr or r.stdout).strip()[-600:])
 
 
-def git_ready():
-    """A clone updates with git only on main, from the official repo, with no edits of yours to tracked files."""
+def git_ready(beta):
+    """A clone updates with git only from the official repo, with no edits of yours to tracked files; on beta, only on
+    main (stable checks out the release's tag)."""
     url = config.git('remote', 'get-url', 'origin', cwd=config.HERE, timeout=30).strip()
     if not ORIGIN.fullmatch(url):
         raise RuntimeError("this folder's git remote isn't github.com/%s: update it with git yourself" % REPO)
     branch = config.git('rev-parse', '--abbrev-ref', 'HEAD', cwd=config.HERE, timeout=30).strip()
-    if branch != 'main':
+    if beta and branch == 'HEAD':
+        raise RuntimeError('this folder has a release checked out: run git checkout main, then press Update now again')
+    if beta and branch != 'main':
         raise RuntimeError('this folder is on the git branch %s, not main: update it with git yourself' % branch)
     if config.git('status', '--porcelain', '--untracked-files=no', cwd=config.HERE, timeout=60).strip():
         raise RuntimeError('this folder has local edits (git status lists them): commit or undo them, then press '
@@ -206,22 +250,45 @@ def update(say):
     note = lambda x: (lines.append(x), say(x))
     with open(config.HERE + '/requirements.txt', 'rb') as f:
         req = f.read()
+    beta, tag = channel() == 'beta', None
+    if not beta:
+        rel = release()
+        if rel is None:
+            raise RuntimeError(NO_RELEASE)
+        tag = rel['tag']
     with tempfile.TemporaryDirectory(prefix='lsc4-update-') as tmp:
         if is_git():
-            git_ready()
-            note('git fetch of main from github.com/%s' % REPO)
-            config.git('fetch', '-q', 'origin', 'main', cwd=config.HERE, timeout=600)
-            sha = config.git('rev-parse', 'FETCH_HEAD', cwd=config.HERE, timeout=30).strip()
-            new_req = config.git('show', 'FETCH_HEAD:requirements.txt', cwd=config.HERE, timeout=30).encode()
+            git_ready(beta)
+            if beta:
+                note('git fetch of main from github.com/%s' % REPO)
+                config.git('fetch', '-q', 'origin', 'main', cwd=config.HERE, timeout=600)
+                ref = 'FETCH_HEAD'
+            else:
+                note('git fetch of the release tags from github.com/%s' % REPO)
+                config.git('fetch', '-q', '--tags', 'origin', cwd=config.HERE, timeout=600)
+                ref = 'refs/tags/' + tag
+                try:
+                    config.git('merge-base', '--is-ancestor', 'HEAD', ref, cwd=config.HERE, timeout=60)
+                except RuntimeError:
+                    raise RuntimeError("release %s isn't a fast-forward from this folder's code: switch to Beta, or "
+                                       "update it with git yourself" % tag) from None
+            sha = config.git('rev-parse', ref + '^{commit}', cwd=config.HERE, timeout=30).strip()
+            new_req = config.git('show', ref + ':requirements.txt', cwd=config.HERE, timeout=30).encode()
         else:
-            sha = newest()['sha']
-            note('downloading main (%s) from github.com/%s' % (sha[:7], REPO))
-            src = unpack(fetch('https://github.com/%s/archive/%s.zip' % (REPO, sha)), tmp)
+            if beta:
+                sha = newest()['sha']
+                note('downloading main (%s) from github.com/%s' % (sha[:7], REPO))
+                url = 'https://github.com/%s/archive/%s.zip' % (REPO, sha)
+            else:
+                sha = rel['sha']
+                note('downloading release %s from github.com/%s' % (tag, REPO))
+                url = 'https://github.com/%s/archive/refs/tags/%s.zip' % (REPO, urllib.parse.quote(tag))
+            src = unpack(fetch(url), tmp)
             with open(src + '/requirements.txt', 'rb') as f:
                 new_req = f.read()
             note('unpacked it whole')
         if sha == current():
-            note('this copy is already %s: nothing to do' % sha[:7])
+            note('this copy is already %s: nothing to do' % (tag or sha[:7]))
             return True
         was = settings_api.fleet_running()
         if was:
@@ -231,9 +298,12 @@ def update(say):
             if new_req.replace(b'\r\n', b'\n') != req.replace(b'\r\n', b'\n'):
                 note('requirements.txt changed: pip installs it into .venv')
                 pip_install(new_req, tmp)
-            if is_git():
+            if is_git() and beta:
                 config.git('merge', '--ff-only', '-q', 'FETCH_HEAD', cwd=config.HERE, timeout=300)
                 note('git merge --ff-only: done')
+            elif is_git():
+                config.git('checkout', '-q', '--detach', ref, cwd=config.HERE, timeout=300)
+                note('git checkout of %s: done' % tag)
             else:
                 note('replaced %d files' % install(src, config.HERE))
         except BaseException:
@@ -241,14 +311,14 @@ def update(say):
                 say('starting the workers again, on the code as it was')
                 say(settings_api.fleet_cmd('--up'))
             raise
-    note('updated to %s' % sha[:7])
+    note('updated to %s' % (tag or sha[:7]))
     r = subprocess.run([config.PY, '-I', config.HERE + '/scripts/config.py', '--build-portal'], cwd=config.HERE,
                        capture_output=True, text=True, errors='replace', timeout=1200, creationflags=config.NOWIN)
     if r.returncode:
         note("the pages couldn't be rebuilt: run start.cmd (start.command on a Mac, start.sh on Linux) again. %s"
              % (r.stdout + r.stderr).strip()[-400:])
     note('restarting the app%s' % (' and the workers' if was else ''))
-    config.write(RECORD, {'sha': sha, 'at': time.time(), 'log': lines})
+    config.write(RECORD, {'sha': sha, 'tag': tag, 'at': time.time(), 'log': lines})
     restart(bool(was))
 
 

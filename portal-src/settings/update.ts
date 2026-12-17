@@ -1,13 +1,15 @@
-// The Update card: this copy's version against main's newest commit on GitHub, the commits in between, and Update now.
+// The Update card: the channel (Stable: the latest GitHub release; Beta: main), this copy's version against the newest
+// on it, the changes in between, and Update now.
 // The server runs the update as a job (lsc4fleet/portal/updater.py) that ends by restarting the portal from the new
 // code; this page follows the job's log, then reloads once the new portal answers.
 
-import type { SettingsView, UpdateView } from '../shared/api-types.js';
+import type { SettingsView, UpdateChannel, UpdateView } from '../shared/api-types.js';
 import { byId } from '../shared/dom.js';
 import { callPortal, demo, messageOf } from '../shared/portal-api.js';
 import { escapeHtml } from '../shared/text.js';
 
 const button = byId('b-update', HTMLButtonElement);
+const channel = byId('update-channel', HTMLSelectElement);
 const log = byId('update-log', HTMLElement);
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const short = (sha: string | null | undefined) => sha ? sha.slice(0, 7) : 'unknown';
@@ -15,14 +17,24 @@ const short = (sha: string | null | undefined) => sha ? sha.slice(0, 7) : 'unkno
 function draw(view: UpdateView): void {
   const newest = view.newest;
   const fresh = newest !== undefined && view.current === newest.sha;
-  const lines = [`This copy: <b class="mono">${short(view.current)}</b>${view.git ? ' (a git clone)' : ''}`];
-  if (newest) lines.push(`Newest: <b class="mono">${short(newest.sha)}</b>, ${new Date(newest.date).toLocaleString()}`);
-  if (view.error) lines.push(`<span class="bad">${escapeHtml(view.error)}</span>`);
+  channel.value = view.channel;
+  const lines = [`This copy: <b class="mono">${escapeHtml(view.tag ?? short(view.current))}</b>` +
+    (view.git ? ' (a git clone)' : '')];
+  if (newest) {
+    const titled = newest.title && newest.title !== newest.tag ? ` \u201c${newest.title}\u201d` : '';
+    const name = newest.tag ? newest.tag + titled : short(newest.sha);
+    lines.push(`Newest: <b class="mono">${escapeHtml(name)}</b>, ${new Date(newest.date).toLocaleString()}`);
+  }
+  if (view.note) lines.push(escapeHtml(view.note));
+  else if (view.error) lines.push(`<span class="bad">${escapeHtml(view.error)}</span>`);
   else if (!view.current) lines.push("This copy's version wasn't recorded (unpacked from a zip): no list of changes.");
   byId('update-versions', HTMLElement).innerHTML = lines.join('<br>');
   const titles = view.commits.map(title => `<li>${escapeHtml(title)}</li>`);
   if (view.more > 0) titles.push(`<li class="muted">and ${view.more} more</li>`);
   byId('update-commits', HTMLElement).innerHTML = titles.join('');
+  // a release's notes, shortened, when there is no list of commits to show
+  byId('update-notes', HTMLElement).innerHTML = !fresh && !titles.length && newest?.notes
+    ? escapeHtml(newest.notes).replace(/\n/g, '<br>') : '';
   const sum = byId('update-sum', HTMLElement);
   sum.className = `tag ${fresh ? 'MERGED' : newest ? 'OPEN' : ''}`;
   sum.textContent = fresh ? 'up to date' : newest ? 'update ready' : '';
@@ -33,6 +45,7 @@ function draw(view: UpdateView): void {
 }
 
 async function check(): Promise<void> {
+  byId('update-versions', HTMLElement).textContent = 'Asking GitHub for the newest version\u2026';
   try {
     draw(await callPortal<UpdateView>('/api/update'));
   } catch (error) {
@@ -81,11 +94,25 @@ async function updateNow(): Promise<void> {
   }
 }
 
+/** A new channel: saved to settings.json at once (it changes only what this card shows), then checked again. */
+async function changeChannel(): Promise<void> {
+  const chosen: UpdateChannel = channel.value === 'beta' ? 'beta' : 'stable';
+  try {
+    await callPortal('/api/settings', { update_channel: chosen });
+  } catch (error) {
+    byId('update-versions', HTMLElement).textContent = `Couldn't save the channel: ${messageOf(error)}`;
+    return;
+  }
+  log.textContent = '';
+  await check();
+}
+
 export function setUpUpdate(): void {
   if (demo) {
     byId('update', HTMLElement).hidden = true;
     return;
   }
   button.addEventListener('click', () => void updateNow());
+  channel.addEventListener('change', () => void changeChannel());
   void check();
 }

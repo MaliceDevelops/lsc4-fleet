@@ -151,10 +151,12 @@ the fleet once you say OK. Your part:
 
 ## Updating
 
-**Settings → Update** shows this copy's version, main's newest and the changes in between (it asks GitHub when the
-page opens). **Update now** stops the workers as Stop fleet does, updates this folder from
-`github.com/MaliceDevelops/lsc4-fleet` (`git pull --ff-only` in a git clone, else main's zip), runs pip only when
-`requirements.txt` changed, and starts the app again, with the workers if they were running. `settings.json`,
+**Settings → Update** shows this copy's version, the newest on its channel and the changes in between (it asks
+GitHub when the page opens). **Stable (releases)**, the default, follows the latest GitHub release; **Beta (latest
+main)** follows main. **Update now** stops the workers as Stop fleet does, updates this folder from
+`github.com/MaliceDevelops/lsc4-fleet` (Stable: the release's zip, or in a git clone a checkout of its tag when that is
+a fast-forward; Beta: main's zip, or `git pull --ff-only` in a clone), runs pip only when `requirements.txt` changed,
+and starts the app again, with the workers if they were running. `settings.json`,
 `keys.json`, `state/`, `.venv/` and files of yours that the repo doesn't have are never touched. Nothing updates by
 itself.
 

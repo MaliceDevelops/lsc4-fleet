@@ -64,11 +64,15 @@
 <section id="update">
   <h2>Update <span class="tag" id="update-sum"></span></h2>
   <div class="body">
+    <label class="small">Channel <select id="update-channel" aria-label="Update channel">
+      <option value="stable">Stable (releases)</option><option value="beta">Beta (latest main)</option></select></label>
     <p id="update-versions" class="muted">Asking GitHub for the newest version…</p>
     <ul id="update-commits" class="small"></ul>
+    <p id="update-notes" class="small muted"></p>
     <div class="btns"><button id="b-update" class="primary" hidden>Update now</button></div>
     <p class="muted small">Update now stops the workers as Stop fleet does (their running rows go back in their queue),
-      updates this folder from github.com/MaliceDevelops/lsc4-fleet, and starts the app again, and the workers if they
+      updates this folder from github.com/MaliceDevelops/lsc4-fleet (its latest release, or main on Beta),
+      and starts the app again, and the workers if they
       were running. settings.json, keys.json, state/, .venv/ and your own files stay as they are.</p>
     <pre id="update-log" class="joblog"></pre>
   </div>

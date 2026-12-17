@@ -124,7 +124,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `settings_api.py` | The settings page's API: settings and keys saved, OKs, the long jobs, starting or stopping the fleet |
 | `demo.py` | Sample data for both claim modes and work routing on `agents.html?demo` |
 | `worker_view.py` | `/api/workers`: every row of each agent's current batch, live (the Agents page, the map board) |
-| `updater.py` | Settings > Update: this copy's version against main's newest, and Update now (stop, update, restart) |
+| `updater.py` | Settings > Update: this copy against the latest release (or main, on Beta), and Update now |
 | `portal_build.py` | Builds the pages' scripts when their TypeScript changed (`start.cmd`), and tells the portal when the build is old |
 
 ### `map/`: the LSC4 map board
