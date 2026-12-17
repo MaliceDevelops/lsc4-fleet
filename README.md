@@ -159,6 +159,8 @@ a fast-forward; Beta: main's zip, or `git pull --ff-only` in a clone), runs pip 
 and starts the app again, with the workers if they were running. `settings.json`,
 `keys.json`, `state/`, `.venv/` and files of yours that the repo doesn't have are never touched. Nothing updates by
 itself.
+With **Show my board on the LSC4 map** on, the map's Fleet tab shows this PC's version and the newest on its channel
+(checked at most every 10 minutes), and **Update your PC** there runs the same Update now.
 
 ## Optional
 

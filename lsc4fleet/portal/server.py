@@ -95,8 +95,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json(worker_view.view({a: settings_api.RUNNING[2].get(a, 0) for a in settings_api.fleet_running()}))
         if path == '/api/settings':
             return self.send_json(settings_api.settings_view())
-        if path == '/api/update':   # Settings > Update: this copy's version against main's newest (asks GitHub)
-            return self.send_json(updater.check())
+        if path == '/api/update':   # Settings > Update: this copy's version against the newest (asks GitHub); the
+            # map's board takes ?cached=1: an answer from the last 10 minutes
+            return self.send_json(updater.cached() if self.path.endswith('?cached=1') else updater.check())
         if path == '/api/acl':   # the settings page's folder check, read on its own: it takes seconds the first time
             return self.send_json(settings_api.acl_view(config.load()))
         if path.startswith('/js/') and portal_build.stale():   # never old code: the page's note says how to build it

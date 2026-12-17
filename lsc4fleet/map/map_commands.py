@@ -4,6 +4,7 @@ portal's own API (the same calls its pages make). From the map, an agent that ha
 elsewhere waits for an OK on this PC's settings page: a new address that isn't this PC's model ports or a provider's
 own, a repo that isn't the project's, the XDK folder or game image, and an AI app on this PC (a *-cli connection).
 Paths must be on a drive letter (never \\\\server\\share). The mailbox drops a command nobody picked up in 2 minutes.
+"update" runs Settings > Update's Update now, on this PC's channel, only from the app's own repo (portal/updater.py).
 With a file state/map.dryrun there, start and restart only say what they would do."""
 import hashlib, json, os, re, subprocess, threading, time
 from lsc4fleet.core import config
@@ -26,7 +27,8 @@ OK = {'agent': s_(AGENT), 'name': s_(AGENT), 'helps': s_(re.compile(r'^([a-z][a-
       'cpp_repo': s_(REPO), 'rust_repo': s_(REPO), 'portal_port': i_(1024, 65535), 'max_prs': i_(1, 3),
       'field': lambda v: v in ('xdk', 'image')}
 EDIT = {'name', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'max_tokens', 'jobs', 'batch', 'enabled', 'helps'}
-ARGS = {'start': set(), 'stop': set(), 'drain': set(), 'alerts': set(), 'restart': {'agent'}, 'set': {'agent'} | EDIT,
+ARGS = {'start': set(), 'stop': set(), 'drain': set(), 'alerts': set(), 'update': set(),
+        'restart': {'agent'}, 'set': {'agent'} | EDIT,
         'add': {'preset'}, 'remove': {'agent'}, 'key': {'agent', 'kid', 'ct'}, 'dropkey': {'agent', 'key'}, 'job': {'kind', 'agent'},
         'files': {'cpp_repo', 'rust_repo', 'portal_port', 'max_prs'}, 'path': {'kid', 'ct'}, 'browse': {'field'}}
 NEED = {'restart': {'agent'}, 'set': {'agent'}, 'add': {'preset'}, 'remove': {'agent'}, 'key': {'agent', 'kid', 'ct'},
@@ -40,6 +42,7 @@ HOME = re.compile(r'https?://(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?(/[\w.~/
 # a model on this PC: Ollama, LM Studio, and this app's own LiteLLM proxies (one port each from LITELLM_PORT up)
 MODEL_PORTS = {11434, 1234} | set(range(config.LITELLM_PORT, config.LITELLM_PORT + 100))
 PICKED = [0.0]   # when Browse last opened the picker: at most once a minute
+UPDATE_SECS = 1800   # the longest the board's update waits for its answer (pip and the pages' build can take minutes)
 
 
 def near(url, presets):
@@ -150,6 +153,29 @@ def browse(field):
     return '%s picked on your PC: %s' % (LABEL[field], SAID[board_payload.found(field, s[field])])
 
 
+def follow(to):
+    """The answer to the board's "update": how Update now (the portal's job) went. A failed step comes back as the
+    error, with this PC's code as it was; once the job is restarting the app, the answer goes before the portal ends."""
+    end = time.time() + UPDATE_SECS
+    while time.time() < end:
+        time.sleep(0.5)
+        try:
+            job = board_payload.portal('/api/settings')['jobs'].get('update') or {}
+        except (RuntimeError, OSError, ValueError):   # the portal is already restarting
+            return 'updating your PC to %s: the app is restarting' % to
+        log = job.get('log') or []
+        if any(x.startswith('restarting the app') for x in log):
+            return 'updated your PC to %s (%s). It restarts now: the board shows the new version once it is back.' % (
+                to, '; '.join(x for x in log if not x.startswith('restarting the app'))[-600:])
+        if not job.get('running'):
+            errors = [x for x in log if x.startswith('error')]
+            if errors:
+                raise ValueError('the update failed, and your PC keeps its code as it was: %s' % errors[-1][7:])
+            return log[-1] if log else 'the update ended'
+    raise ValueError("the update still runs after %d minutes: look at your PC's Settings > Update"
+                     % (UPDATE_SECS // 60))
+
+
 def check(cmd, a):
     """A command from the board as the mailbox let it in; anything else raises."""
     if cmd not in ARGS or not isinstance(a, dict) or set(a) - ARGS[cmd] or NEED.get(cmd, set()) - set(a):
@@ -188,6 +214,16 @@ def run(cmd, a):
             else board_payload.portal('/api/fleet', {'action': 'restart', 'agent': a['agent']})['output']
     if cmd in ('stop', 'drain'):
         return board_payload.portal('/api/fleet', {'action': cmd})['output']
+    if cmd == 'update':   # Settings > Update's own check (kept 10 minutes) and its Update now
+        u = board_payload.version(board_payload.portal('/api/update?cached=1'))
+        if not u['available']:
+            return 'nothing to update: %s' % (
+                u['note'] or 'your PC runs %s, the newest on its %s channel' % (u['current'], u['channel']))
+        if dry:
+            return ('dry run (state/map.dryrun): nothing updated; it would update your PC from %s to %s'
+                    % (u['current'], u['newest']))
+        board_payload.portal('/api/update', {})
+        return lambda: follow(u['newest'])   # it takes minutes: tick answers when it has gone one way or the other
     if cmd == 'alerts':
         return board_payload.portal('/api/test-alert', {})['output']
     if cmd == 'job':
