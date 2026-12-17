@@ -133,7 +133,10 @@ the fleet once you say OK. Your part:
    pages with Node.js when they changed (`npm ci` installs only what `portal-src/package-lock.json` pins), starts the
    portal and stays open as the fleet program's window: the LSC4 FLEET banner, links to this PC's pages (settings is
    http://127.0.0.1:8787/settings.html) with this start's pass after `#`, then a live feed of what the program does.
-   No browser opens by itself: press a page's number, or Ctrl+click its link. The portal makes a new pass each start
+   No browser opens by itself: press a page's number, or Ctrl+click its link. A number opens the page in the browser
+   **Open pages in** on the Settings page names (Firefox, Chrome, Edge, Brave, Opera, Vivaldi, Chromium or Safari,
+   those installed on your PC), else in your default one; Ctrl+click always uses the default browser.
+   The portal makes a new pass each start
    and answers only calls that carry it, so other programs and other users of this PC can't drive it. If something else
    holds the port and can't prove it's this app's page, start.cmd stops and shows no links.
    **To stop the program** (every agent, then the pages): Ctrl+C in that window, close it, press **KILL FLEET PROGRAM**

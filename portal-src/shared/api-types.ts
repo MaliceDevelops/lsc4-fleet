@@ -309,6 +309,7 @@ export interface Settings {
   max_prs: number | string;
   report_to_map: boolean;
   held_popups: boolean;
+  browser?: string;   // where start.cmd's window opens a page (browsers.NAMES); '': the default browser
   usage_cutoffs?: UsageCutoffs;
   agents: AgentSettings[];
 }
@@ -402,7 +403,14 @@ export interface SettingsView {
   running: string[];      // the agents whose fleet runs
   wait: Record<string, MapAsk>;
   tools: Partial<Record<'cpp' | 'rust', ToolsChange>>;
+  browsers?: BrowserChoice[];   // the popular browsers found on this PC (browsers.found)
   map: MapState;
+}
+
+/** A browser "Open pages in" offers: its settings name and what the list shows. */
+export interface BrowserChoice {
+  name: string;
+  label: string;
 }
 
 /** What /api/fleet and /api/settings' fleet buttons answer: the view, and what the command printed. */

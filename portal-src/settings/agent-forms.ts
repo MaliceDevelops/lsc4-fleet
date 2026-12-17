@@ -413,6 +413,7 @@ export function readForm(view: SettingsView): Settings {
   for (const id of TOP_FIELDS) settings[id] = byId(id, HTMLInputElement).value;
   settings.report_to_map = byId('report_to_map', HTMLInputElement).checked;
   settings.held_popups = byId('held_popups', HTMLInputElement).checked;
+  settings.browser = byId('browser', HTMLSelectElement).value;
   settings.agents = queryAll('.agent-form', HTMLElement).flatMap(form => {
     const saved = view.settings.agents[Number(form.dataset.i)];
     return saved ? [readAgent(form, saved)] : [];
@@ -425,6 +426,18 @@ export function fillTopFields(settings: Settings): void {
   for (const id of TOP_FIELDS) byId(id, HTMLInputElement).value = String(settings[id] ?? '');
   byId('report_to_map', HTMLInputElement).checked = settings.report_to_map;
   byId('held_popups', HTMLInputElement).checked = settings.held_popups;
+}
+
+/** The "Open pages in" list: the default browser, then each one found on this PC, and the saved one if it is gone. */
+export function fillBrowser(view: SettingsView): void {
+  const saved = view.settings.browser ?? '';
+  const choices = [{ name: '', label: 'Default browser' }, ...(view.browsers ?? [])];
+  if (saved && !choices.some(c => c.name === saved)) {
+    choices.push({ name: saved, label: saved + ' (not found: the default opens)' });
+  }
+  const box = byId('browser', HTMLSelectElement);
+  box.innerHTML = choices.map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.label)}</option>`).join('');
+  box.value = saved;
 }
 
 /** Start with the chosen model's suggested sizes. Each entry has its own name and can override every band. */
