@@ -149,6 +149,15 @@ the fleet once you say OK. Your part:
 6. Press **Start fleet**. The portal, http://127.0.0.1:8787, shows it working; its **Workers** tab shows every row of the
    current batches live, and how each provider is answering.
 
+## Updating
+
+**Settings → Update** shows this copy's version, main's newest and the changes in between (it asks GitHub when the
+page opens). **Update now** stops the workers as Stop fleet does, updates this folder from
+`github.com/MaliceDevelops/lsc4-fleet` (`git pull --ff-only` in a git clone, else main's zip), runs pip only when
+`requirements.txt` changed, and starts the app again, with the workers if they were running. `settings.json`,
+`keys.json`, `state/`, `.venv/` and files of yours that the repo doesn't have are never touched. Nothing updates by
+itself.
+
 ## Optional
 
 - **On Linux:** double-click `start.sh` (choose Run if your file manager asks; it opens in a terminal) or run

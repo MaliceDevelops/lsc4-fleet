@@ -1,0 +1,140 @@
+"""Settings > Update (lsc4fleet/portal/updater.py): the copy skips your files; a failure changes nothing."""
+import email.message
+import io
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import urllib.error
+import zipfile
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from lsc4fleet.portal import updater
+
+
+def tree(root, files):
+    for rel, data in files.items():
+        os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+        with open(os.path.join(root, rel), 'wb') as f:
+            f.write(data)
+
+
+def snapshot(root):
+    out = {}
+    for d, _, names in os.walk(root):
+        for n in names:
+            with open(os.path.join(d, n), 'rb') as f:
+                out[os.path.relpath(f.name, root).replace('\\', '/')] = f.read()
+        if not names and d != root:
+            out[os.path.relpath(d, root).replace('\\', '/') + '/'] = None   # an empty folder counts too
+    return out
+
+
+UPSTREAM = {'fleet.py': b'new fleet', 'requirements.txt': b'same', 'lsc4fleet/a.py': b'same a',
+            'lsc4fleet/new/b.py': b'new b', 'portal/settings.html': b'new page',
+            # never in the repo's zip, but never written if they were
+            'settings.json': b'{"theirs": 1}', 'keys.json': b'{}', 'state/x.json': b'theirs',
+            '.venv/pyvenv.cfg': b'theirs', 'portal/js/main.js': b'theirs',
+            'portal-src/node_modules/t/index.js': b'theirs'}
+MINE = {'fleet.py': b'old fleet', 'requirements.txt': b'same', 'lsc4fleet/a.py': b'same a',
+        'portal/settings.html': b'old page', 'settings.json': b'{"mine": 1}', 'keys.json': b'{"k": "mine"}',
+        'state/fleet-ed.log': b'mine', '.venv/pyvenv.cfg': b'mine', 'portal/js/main.js': b'built here',
+        'my-notes.txt': b'mine only'}
+
+
+class Install(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.src, self.dst = self.tmp + '/src', self.tmp + '/dst'
+        tree(self.src, UPSTREAM)
+        tree(self.dst, MINE)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_copy_skips_user_files(self):
+        self.assertEqual(updater.install(self.src, self.dst), 3)   # fleet.py, the page and the new b.py
+        new = {'fleet.py': b'new fleet', 'lsc4fleet/new/b.py': b'new b', 'portal/settings.html': b'new page'}
+        self.assertEqual(snapshot(self.dst), dict(MINE, **new))
+
+    def test_failure_leaves_install_unchanged(self):
+        before = snapshot(self.dst)
+        real_copy, real_replace = shutil.copy2, os.replace
+        calls = []
+
+        def copy_fails(*a, **k):   # the disk fills up on the second file
+            calls.append(a)
+            if len(calls) == 2:
+                raise OSError('disk full')
+            return real_copy(*a, **k)
+
+        def swap_fails(a, b):   # Windows: a file in use, part way through the renames
+            calls.append(a)
+            if len(calls) == 4:
+                raise PermissionError('in use')
+            return real_replace(a, b)
+
+        for what, fake in (('copy2', copy_fails), ('replace', swap_fails)):
+            with self.subTest(what):
+                calls.clear()
+                with patch.object(updater.shutil if what == 'copy2' else updater.os, what, fake):
+                    with self.assertRaises(OSError):
+                        updater.install(self.src, self.dst)
+                self.assertEqual(snapshot(self.dst), before)
+
+
+def zipped(files, top='lsc4-fleet-' + 'a' * 40):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, 'w') as z:
+        for rel, data in files.items():
+            z.writestr(top + '/' + rel, data)
+    return b.getvalue()
+
+
+class Update(unittest.TestCase):
+    def test_failed_copy_restarts_the_workers_on_the_old_code(self):
+        with tempfile.TemporaryDirectory() as dst:
+            tree(dst, MINE)
+            before = snapshot(dst)
+            cmds = []
+            with patch.object(updater.config, 'HERE', dst), \
+                 patch.object(updater, 'is_git', return_value=False), \
+                 patch.object(updater, 'current', return_value=None), \
+                 patch.object(updater, 'newest', return_value={'sha': 'a' * 40, 'date': ''}), \
+                 patch.object(updater, 'fetch', return_value=zipped(UPSTREAM)), \
+                 patch.object(updater.settings_api, 'fleet_running', return_value=['ed']), \
+                 patch.object(updater.settings_api, 'fleet_cmd', side_effect=lambda *a: cmds.append(a) or ''), \
+                 patch.object(updater.shutil, 'copy2', side_effect=OSError('disk full')), \
+                 patch.object(updater, 'restart') as restart:
+                with self.assertRaises(OSError):
+                    updater.update(lambda line: None)
+            self.assertEqual(cmds, [('--stop',), ('--up',)])
+            restart.assert_not_called()
+            self.assertEqual(snapshot(dst), before)
+
+    def test_unpack_refuses_a_zip_that_isnt_the_app(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(RuntimeError):
+                updater.unpack(zipped({'README.md': b'x'}), tmp)
+            with self.assertRaises(RuntimeError):
+                updater.unpack(b'not a zip', tmp)
+            self.assertTrue(updater.unpack(zipped(UPSTREAM), tmp).endswith('lsc4-fleet-' + 'a' * 40))
+
+
+class Check(unittest.TestCase):
+    def test_plain_messages(self):
+        limit = email.message.Message()
+        limit['X-RateLimit-Remaining'], limit['X-RateLimit-Reset'] = '0', '2000000000'
+        for err, says in ((urllib.error.HTTPError('u', 403, 'rate', limit, None), '60 checks an hour'),
+                          (urllib.error.URLError('no network'), "Couldn't reach GitHub")):
+            with self.subTest(says), patch.object(updater.urllib.request, 'urlopen', side_effect=err), \
+                 patch.object(updater, 'current', return_value=None):
+                view = updater.check()
+                self.assertIn(says, view['error'])
+                self.assertNotIn('newest', view)
+
+
+if __name__ == '__main__':
+    unittest.main()

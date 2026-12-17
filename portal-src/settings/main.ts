@@ -20,6 +20,7 @@ import { anyJobRunning, drawFleetStatus } from './fleet-status.js';
 import { showAntigravity } from './agy-sign-in.js';
 import { drawMapSignIn, setUpMapSignIn } from './map-sign-in.js';
 import { call, currentView, page } from './state.js';
+import { setUpUpdate } from './update.js';
 import { accessCheckFailed, drawAccess, drawWarnings, setUpWarnings } from './warnings.js';
 
 const JOB_POLL_MS = 1500;       // while a job runs, its log is read this often
@@ -336,6 +337,7 @@ function setUp(): void {
     setUpWarnings(draw);
     setUpMapSignIn(drawLive);
   }
+  setUpUpdate();
   setUpHelp();
   for (const field of queryAll('#you .f', HTMLElement)) {
     const text = field.querySelector('small');

@@ -61,6 +61,19 @@
      them down; the line under the page title says it is there -->
 <div id="aclwarn" role="alert" hidden></div>
 
+<section id="update">
+  <h2>Update <span class="tag" id="update-sum"></span></h2>
+  <div class="body">
+    <p id="update-versions" class="muted">Asking GitHub for the newest version…</p>
+    <ul id="update-commits" class="small"></ul>
+    <div class="btns"><button id="b-update" class="primary" hidden>Update now</button></div>
+    <p class="muted small">Update now stops the workers as Stop fleet does (their running rows go back in their queue),
+      updates this folder from github.com/MaliceDevelops/lsc4-fleet, and starts the app again, and the workers if they
+      were running. settings.json, keys.json, state/, .venv/ and your own files stay as they are.</p>
+    <pre id="update-log" class="joblog"></pre>
+  </div>
+</section>
+
 <section id="you" data-source="settings" aria-busy="true">
   <h2>You and your files</h2>
   <div class="body">

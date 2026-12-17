@@ -405,6 +405,17 @@ export interface SettingsView {
   map: MapState;
 }
 
+/** /api/update (updater.check): this copy's version against main's newest commit on GitHub. */
+export interface UpdateView {
+  current: string | null;   // the commit this copy runs; null: unknown (unpacked from a zip, never updated here)
+  git: boolean;             // a git clone: Update now pulls with git
+  newest?: { sha: string; date: string };   // main's newest commit; missing when GitHub couldn't be asked
+  commits: string[];        // the titles of the commits from `current` to `newest`, newest first
+  more: number;             // commits past those listed
+  error?: string;           // why GitHub couldn't be asked (offline, its hourly limit)
+  last: { sha?: string; at?: number; log?: string[] };   // what the last Update now did
+}
+
 /** What /api/fleet and /api/settings' fleet buttons answer: the view, and what the command printed. */
 export interface FleetAnswer extends SettingsView {
   output: string;
