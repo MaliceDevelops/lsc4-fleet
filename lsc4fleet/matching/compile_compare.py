@@ -304,7 +304,7 @@ VMX = {}   # a decoder's blob id -> its decode(word), or None when it can't be r
 
 def vmx(word):
     """The VMX128 instruction a word holds (lvx128 v0, r0, r11), read by the Rust repo's vmx128dis.py as the row's batch pinned
-    it (gx.py reads the game's words with the same file), or None. capstone, and so match.py, prints these words as .long."""
+    it (gx.py reads the game's words with the same file), or None. match.py printed them as .long before C++ #1673."""
     pin = getattr(model_calls.CALLER, 'pin', None)
     if not pin:
         return None

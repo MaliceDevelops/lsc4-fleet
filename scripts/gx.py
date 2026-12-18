@@ -81,8 +81,12 @@ def main():
     for k in range(0, n, 4):
         a = addr + k
         w = struct.unpack_from('>I', IMG, a - B)[0]
-        ins = list(md.disasm(struct.pack('>I', w), a))
-        txt = (ins[0].mnemonic + ' ' + ins[0].op_str) if ins else (vmx128dis.decode(w) or '.long 0x%08x' % w)
+        # VMX128 before capstone: capstone reads a few of these words as later PowerPC instructions the console
+        # doesn't have (lvx128 v32 and up as vcmpequd, stvlx128 as vcmpnezb., vsldoi128 as maddhd: 194 in TU8).
+        txt = vmx128dis.decode(w)
+        if not txt:
+            ins = list(md.disasm(struct.pack('>I', w), a))
+            txt = (ins[0].mnemonic + ' ' + ins[0].op_str) if ins else '.long 0x%08x' % w
         note = ''
         op = w >> 26
         if op == 18:  # b / bl
