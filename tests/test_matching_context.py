@@ -18,7 +18,7 @@ from lsc4fleet.matching import harness, harness_feedback, siblings
 
 
 class Listings(unittest.TestCase):
-    def gx(self, size, pdata=0):
+    def gx(self, size, pdata=0, words=(), decoder=b'def decode(w): return None'):
         with tempfile.TemporaryDirectory() as tmp:
             image = bytearray(4096)
             struct.pack_into('<I', image, 0x3c, 64)
@@ -27,6 +27,8 @@ class Listings(unittest.TestCase):
                 struct.pack_into('<8sII', image, 88, b'.pdata', 8, 192)
                 struct.pack_into('>II', image, 192, 0x82000100, pdata // 4 << 8)
             struct.pack_into('>I', image, 256, 0x48000021)
+            for k, word in enumerate(words):   # the words after that first one, at 0x82000104 on
+                struct.pack_into('>I', image, 260 + 4 * k, word)
             Path(tmp, 'test.bin').write_bytes(image)
             Path(tmp, 'matches.csv').write_text('address,symbol,flags\n')
             rows = 'address,name,system\n82000120,external,example\n'
@@ -35,7 +37,7 @@ class Listings(unittest.TestCase):
             with (patch.object(sys, 'argv', argv), patch.object(sys, 'path', sys.path.copy()),
                   patch.object(config, 'CPP_CLONE', tmp),
                   patch.object(config, 'load', return_value={'image': str(Path(tmp, 'test.bin'))}),
-                  patch.object(tools_hold, 'pinned_bytes', return_value=b'def decode(w): return None'),
+                  patch.object(tools_hold, 'pinned_bytes', return_value=decoder),
                   patch.object(tools_hold, 'batch_index', return_value=io.StringIO(rows)),
                   contextlib.redirect_stdout(output)):
                 runpy.run_path(str(ROOT / 'scripts/gx.py'))
@@ -48,6 +50,17 @@ class Listings(unittest.TestCase):
         self.assertNotIn('external', lines[0])
         self.assertIn('external', self.gx(16)[0])
         self.assertEqual(len(self.gx(16, pdata=32)), 8)
+
+    def test_vmx128_words_read_before_capstone(self):
+        # capstone reads these two VMX128 words as POWER8/9 instructions the console doesn't have: vcmpequd, maddhd
+        decoder = (b"def decode(w):\n"
+                   b"    return {0x100000c7: 'lvx128 v32, r0, r0', 0x10000030: 'vsldoi128 v0, v32, v0, 0'}.get(w)\n")
+        lines = self.gx(16, words=(0x100000c7, 0x10000030, 0x60000000), decoder=decoder)
+        self.assertIn('lvx128 v32, r0, r0', lines[1])
+        self.assertNotIn('vcmpequd', lines[1])
+        self.assertIn('vsldoi128 v0, v32, v0, 0', lines[2])
+        self.assertNotIn('maddhd', lines[2])
+        self.assertIn('nop', lines[3])   # a word the decoder doesn't read is still capstone's
 
     def test_invalid_range(self):
         for size in (-4, 0, 5, 4096):
