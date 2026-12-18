@@ -366,8 +366,8 @@ def excerpt(src, addr, anchors):
     return '\n'.join(('// ...\n' if i and i-1 not in take else '') + lines[i] for i in sorted(take))
 
 
-def examples(wt, matched, addr, calls, words, image, frontier=False):
-    """Prefer a real callee, then a nearby sibling sharing a call or opcode sequence."""
+def examples(wt, matched, addr, calls, words, image, frontier=False, sibling=None):
+    """Reserve one example for a long shared sequence, then show callees and nearby matches."""
     def read(key):
         try:
             return (Path(wt) / 'src' / (key + '.cpp')).read_text(encoding='utf8', errors='replace')
@@ -377,10 +377,15 @@ def examples(wt, matched, addr, calls, words, image, frontier=False):
     anchors = ['Sub_' + k for k in targets]
     anchors += ['field_' + m.upper() for line in words for m in re.findall(r'0x([\da-f]+)\(r', line)]
     choices = {}
+    if sibling:
+        key, reason = sibling
+        if key != addr and key in matched and (src := read(key)):
+            choices[key] = reason, src
+    callee_limit = len(choices) + (4 if frontier else 1)
     for key in targets:
-        if key in matched and (src := read(key)):
+        if key not in choices and key in matched and (src := read(key)):
             choices[key] = 'direct callee', src
-            if len(choices) >= (4 if frontier else 1):
+            if len(choices) >= callee_limit:
                 break
     near = []
     ops = [int(line.split()[1], 16) >> 26 for line in words]
@@ -407,6 +412,8 @@ def examples(wt, matched, addr, calls, words, image, frontier=False):
             break
     limit = 6 if frontier else 2
     for key, src, shared, sim in sorted(near, key=lambda r: (r[2], r[3]), reverse=True):
+        if len(choices) >= limit:
+            break
         if shared or sim >= .45:
             choices[key] = ('shared call' if shared else 'similar instructions'), src
         if not frontier or len(choices) >= limit:

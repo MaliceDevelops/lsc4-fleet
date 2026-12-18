@@ -30,6 +30,14 @@ check unchanged.
   The excerpt is limited to 6,000 characters and 200 lines. Git may download missing files on first use. If no
   eligible body is found or retrieval takes longer than five seconds, the row continues with its base profile.
 
+Both loops use the batch size for a function without a `.pdata` entry. The size is an estimate. If the listing
+is incomplete or inconsistent with the batch, the harness reports the error before making a model request.
+
+All profiles can use one example slot for a matched function anywhere in the pinned index sharing at least
+32 consecutive instructions. The search keeps registers and local branches but ignores some immediate fields
+and external branch destinations. The prompt shows the offsets and up to eight changed operands to check.
+The similarity is a hint only. The compiler and EXACT check are unchanged.
+
 All profiles check prior agents' results, saved local sources and the team's `near-misses/<ADDRESS>.cpp` on the
 locally fetched `origin/main`. They recompile candidates with the normal source and compiler checks. A verified EXACT
 can finish the row before a model request. Otherwise the first prompt includes the best usable source, its symbol,
