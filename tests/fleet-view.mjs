@@ -130,7 +130,7 @@ test('the model, connection and provider preset supply the displayed defaults', 
   const opus = newAgent('claude-cli', claude, new Set());
   const fable = { ...opus, api_model: 'claude-fable-5-2', rolling: true };
   assert.equal(fieldDefaults(opus, claude).harness_profile, 'standard');
-  assert.equal(fieldDefaults(opus, claude).cpu_preflight, false);
+  assert.equal(fieldDefaults(opus, claude).cpu_preflight, true);
   assert.equal(fieldDefaults(fable, claude).harness_profile, 'standard');
   assert.equal(fable.harness_profile, undefined);
   assert.equal(fieldDefaults(fable, claude).pr_rows, 20);
