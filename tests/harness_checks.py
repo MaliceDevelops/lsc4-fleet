@@ -569,7 +569,8 @@ def selftest_lockdown():
     deny = json.loads(ag[ag.index('--settings') + 1])
     assert set(deny['permissions']['deny']) == {x + '(*)' for x in ('command', 'read_file', 'write_file', 'read_url', 'execute_url', 'mcp')} and \
         'allow' not in deny['permissions'] and deny['toolPermission'] == 'strict' and '--sandbox' in ag and not [x for x in ag if 'skip-permissions' in x], ag
-    assert ag_env['AGY_CLI_DISABLE_AUTO_UPDATE'] == '1' and ag_env['USERPROFILE'] != os.environ.get('USERPROFILE') and not os.path.exists(ag_env['USERPROFILE'])
+    assert ag_env['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'true'
+    assert ag_env['USERPROFILE'] != os.environ.get('USERPROFILE') and not os.path.exists(ag_env['USERPROFILE'])
     u = [0, 0]
     assert cli_agents.agy_reply('note\n{"status":"SUCCESS","response":"hi","usage":{"input_tokens":5,"output_tokens":2,"cache_read_tokens":7}}', '', u) == 'hi' and u == [12, 2]
     for bad in ('', 'x {', '{"status":"ERROR","error":"usage limit reached"}', '{"status":"SUCCESS","response":" "}'):

@@ -34,7 +34,7 @@ def verify(exe, cancel):
 
 
 def login_env():
-    return dict(os.environ, AGY_CLI_DISABLE_AUTO_UPDATE='1')
+    return dict(os.environ, AGY_CLI_DISABLE_AUTO_UPDATE='true')
 
 
 def resume_account():

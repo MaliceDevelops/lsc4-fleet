@@ -61,7 +61,7 @@ class Auth(unittest.TestCase):
 
         def channel(cmd, cwd, env, options):
             self.assertEqual(cmd[0], str(exe))
-            self.assertEqual(env['AGY_CLI_DISABLE_AUTO_UPDATE'], '1')
+            self.assertEqual(env['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true')
             return real([sys.executable, '-I', *cmd], cwd, env, options)
 
         self.enterContext(patch.object(cli_process, 'channel', channel))
