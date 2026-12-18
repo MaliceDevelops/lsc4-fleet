@@ -269,6 +269,7 @@ export interface AgentSettings {
   helps?: string;
   loop?: string;
   cpu_preflight?: boolean;
+  cli_session?: boolean;
   harness_profile?: string;
   effort?: string;
   share_near?: boolean;
