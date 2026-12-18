@@ -100,6 +100,20 @@ def loaded_values(rows, most=4):
             "game's value and change nothing else." % ('; '.join(found[:most]), more))
 
 
+def marked_targets(rows, most=4):
+    """One line for the other pairs match.py marked with a reason: a call, branch or jump-table entry that goes elsewhere
+    than the original's (#1709 added jump tables). aligned() says a reason only on a pair at the same place in both
+    listings, so after one extra or missing instruction these went unsaid: on 12-19, 218 of the 287 jump-table reasons
+    in the C++ repo's near misses."""
+    found = ['+0x%X %s' % (4*i, why) for i, line in enumerate(rows)
+             for _, _, why in [split_row(line)] if line.startswith('**') and why and not loaded(why)]
+    if not found:
+        return ''
+    more = ' (and %d more)' % (len(found) - most) if len(found) > most else ''
+    return ("Targets (match.py checks where each call, branch and jump-table entry goes; the instructions are the "
+            "game's): %s%s." % (' | '.join(found[:most]), more))
+
+
 def positional(rows):
     return [(4*i, *split_row(line)[:2]) for i, line in enumerate(rows) if line.startswith('**')]
 

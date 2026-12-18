@@ -103,6 +103,31 @@ class FeedbackTests(unittest.TestCase):
         self.assertNotIn('Loaded values', compile_compare.feedback(out))
 
 
+class TargetsTests(unittest.TestCase):
+    CALL = 'calls Sub_82100000; the original goes to 82123450'
+    # one extra instruction in ours: the marked call at +0x4 lines up with the game's +0x0, so no diff line can name it
+    SHIFTED = listing([(True, 'li r4, 1', 'bl 0x82100000', ''),
+                       (True, 'bl 0', 'bl 0x82123450', CALL),
+                       (True, 'bl 0', 'blr', ''),
+                       (True, 'blr', '', '')])
+
+    def test_a_reason_the_alignment_cannot_place_is_still_said(self):
+        self.assertFalse([l for l in compile_compare.aligned(self.SHIFTED)[2] if 'Sub_82100000' in l])
+        text = compile_compare.feedback(self.SHIFTED)
+        self.assertIn('Targets (match.py checks where each call, branch and jump-table entry goes; '
+                      "the instructions are the game's): +0x4 %s." % self.CALL, text)
+        self.assertNotIn('   <- ', next(l for l in text.splitlines() if l.startswith('Targets')))
+
+    def test_values_stay_on_their_own_line_and_at_most_four_targets(self):
+        rows = [l for l in VALUE.splitlines() if compile_compare.ROW.match(l)]
+        self.assertEqual(harness_feedback.marked_targets(rows), '')
+        jumps = listing([(True, '.long 0x00000000', 'lwz r16, 0x%x(r29)' % (0x1d94 + 4*k),
+                          'jumps to 821D1D40; the original jumps to 821D%04X' % (0x1d94 + 4*k)) for k in range(6)])
+        line = harness_feedback.marked_targets([l for l in jumps.splitlines() if compile_compare.ROW.match(l)])
+        self.assertEqual(line.count('jumps to 821D1D40'), 4)
+        self.assertTrue(line.endswith('the original jumps to 821D1DA0 (and 2 more).'))
+
+
 class BetaTests(unittest.TestCase):
     def test_listing_accepts_a_known_note_on_an_accepted_row_and_nothing_else(self):
         known = listing([(False, 'lfs f1, 0(r11)', 'lfs f1, 0x2520(r11)', ONE_STEP + ' (known: #1616)'),
