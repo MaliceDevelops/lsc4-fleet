@@ -3,10 +3,12 @@
 The edits are the C++ repo's rewordings: tools/reword.py, called trick_pass.py until its #1710. There one edit at one
 place matched 17 of its 1,100 near misses (#1577, #1582) that thousands of searched variants had not, and four newer
 kinds that need a syntax tree (TREE_KINDS, the rewordings/ folder) matched 20 more (#1710), and reread 9 (#1722). Each
-keeps the function's meaning and changes what cl numbers, reloads or keeps in registers: a local bound to a const reference to a cast temporary (9 of the
-17), `volatile` on one global or field (3), `__restrict` on one pointer local, unused int locals, a callee declared
-as matched files declare it, a callee's integer widths, a local copied through a temporary. candidates() takes the
-kinds in turn in that order, each at every place it fits, then two edits of different kinds together."""
+keeps the function's meaning and changes what cl numbers, reloads or keeps in registers: a local bound to a const
+reference to a cast temporary (9 of the 17), `volatile` on one global or field (3), `__restrict` on one pointer local,
+unused int locals, a callee declared as matched files declare it, a callee's integer widths, a local copied through a
+temporary. candidates() takes the kinds in turn in that order, each at every place it fits, then two edits of different
+kinds together."""
+
 import collections
 import itertools
 import random
