@@ -25,7 +25,7 @@ matches.csv line inserted in address order, and the row committed alone with the
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
-from lsc4fleet.matching import beta_verifier, cli_limits, compile_compare, harness_feedback, model_calls
+from lsc4fleet.matching import beta_verifier, claude_sessions, cli_limits, compile_compare, harness_feedback, model_calls
 from lsc4fleet.matching import row_commit, rust_context, seeds, siblings, tricks
 from lsc4fleet.core import source_rules
 from lsc4fleet.batches import tools_hold
@@ -163,10 +163,11 @@ def work(args, guide, matched, row):
     model_calls.CALLER.addr = row[1]
     model_calls.CALLER.pin = (getattr(args, 'row_pin', None) or [None])[0]   # the batch's decoder, for vmx()
     try:
-        if BACKENDS.get(args.worker, {}).get('loop') == 'search':   # the agent's `loop` setting: several sources per reply
-            from lsc4fleet.matching import search
-            return search.work_row(args, guide, matched, row)
-        return work_row(args, guide, matched, row)
+        with claude_sessions.row():
+            if BACKENDS.get(args.worker, {}).get('loop') == 'search':   # the agent's `loop` setting: several sources per reply
+                from lsc4fleet.matching import search
+                return search.work_row(args, guide, matched, row)
+            return work_row(args, guide, matched, row)
     except cli_limits.Paused:
         raise   # usage hold: the fleet requeues the row, it is not an abandoned row
     except Exception:

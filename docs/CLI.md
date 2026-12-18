@@ -1,12 +1,31 @@
 # CLI operation and troubleshooting
 
-Workers use a fresh directory and conversation for every call. The model receives the transcript on stdin.
+Workers use a fresh directory and conversation for every call, unless the agent keeps one chat per function (below).
+The model receives the transcript on stdin.
 The fleet compiles and scores the answer. Workers share a per-CLI lock and the existing account and quota pauses.
 Before each model call it checks the subscription's remaining usage with `cli_agents.quota` and stops at the
 `usage_cutoffs` thresholds from the Agents page (5-hour and weekly for Claude, Codex and Antigravity; 5-hour, weekly
 and monthly for OpenCode). Antigravity's Claude and GPT budgets are ignored. A usage hold requeues the row and waits
 for the window's reset; it is logged as a hold, not a failed model call.
 Approving a new binary creates a new path, so cached capability and Codex feature checks for an old copy do not apply.
+
+## One chat per function (Claude, beta)
+
+By default each reply is a new `claude -p` that gets the whole conversation as one block of text. The block is different
+every time, so Claude Code writes it to the prompt cache on every reply and never reads it back.
+
+With **Run settings → One chat per function** (`"cli_session": true`), the first request of a function opens a Claude
+Code session and each later one sends only the newest message. Claude sees the same messages; the earlier ones are read
+from the cache at a tenth of the input price. A new session opens when the conversation is started over, when old
+replies are folded away (search loop), and after a failed call.
+
+- It needs a Claude Code with `--resume`, `--session-id` and `--system-prompt-file`. Older ones work as before.
+- Claude Code saves the session under `~/.claude/projects/` in a folder with `lsc4-row-` in its name. Fleet deletes it
+  when the function ends. What a killed fleet leaves is deleted by a later run once it is two days old.
+- A change of reasoning effort in the middle of a session makes Claude process the earlier messages again at full
+  price for that reply. The search loop does this on close functions when the agent has an effort set.
+- `calls.jsonl` has each Claude reply's `input_new`, `cache_write`, `cache_write_1h` and `cache_read` tokens, with the
+  setting on or off, and `session` (`new` or `resumed`) when it is on.
 
 ## Antigravity
 

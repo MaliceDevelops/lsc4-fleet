@@ -29,7 +29,7 @@ type TextField = typeof TEXT_FIELDS[number];
 
 /** The fields shown as on/off switches. */
 const SWITCH_FIELDS = [
-  'enabled', 'share_near', 'stream', 'adaptive', 'rolling', 'cpu_preflight',
+  'enabled', 'share_near', 'stream', 'adaptive', 'rolling', 'cpu_preflight', 'cli_session',
 ] as const satisfies readonly (keyof AgentSettings)[];
 type SwitchField = typeof SWITCH_FIELDS[number];
 
@@ -114,6 +114,9 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   cpu_preflight: 'For a close starting source, try up to 60 one-line edits (the C++ repo\'s trick_pass.py kinds) ' +
     'as local compiles in Docker before the first model reply. ' +
     'Does not reduce the existing Search compile budget or change what the model sees if there is no improvement.',
+  cli_session: 'Keep one Claude chat open per function instead of sending the whole conversation again for every reply. ' +
+    'Claude sees the same messages, and most of them are billed as cached input. Claude Code saves each chat on this PC ' +
+    'while the function runs; Fleet deletes it afterwards.',
   runs: 'Maximum code variants compiled per function. Leave blank to use a budget based on the function size.',
   early_stop: 'Release a function below 80% matched after this many tries without improvement. Leave blank to disable.',
   share_near: 'Include the best code from qualifying misses in the PR so others can build on it.',
@@ -227,6 +230,7 @@ function runSettings(agent: AgentSettings, preset: Preset | undefined, cli: bool
     helper ? helperFields(agent) : claimerFields(agent, cli),
     loop ? choiceHtml(agent, 'loop', 'Search mode', [['', 'One file per reply'], ['search', 'Multiple variants per reply']]) : '',
     variants ? switchHtml(agent, 'cpu_preflight', 'Local near-miss preflight') : '',
+    agent.connect === 'claude-cli' && loop ? switchHtml(agent, 'cli_session', 'One chat per function (beta)') : '',
     variants ? fieldHtml(agent, 'runs', 'Compile limit per function', 'type="number" min="1" max="1000"') : '',
     variants && !helper ? fieldHtml(agent, 'early_stop', 'Stop after stalled tries', 'type="number" min="0" max="1000"') : '',
     helper ? '' : switchHtml(agent, 'share_near', 'Share near misses'),

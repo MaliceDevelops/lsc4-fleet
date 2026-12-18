@@ -106,6 +106,10 @@ class TestRouting(unittest.TestCase):
         self.assertTrue(next(a for a in config.load()['agents'] if a['name'] == 'first')['cpu_preflight'])
         settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight=False))))
         self.assertFalse(next(a for a in config.load()['agents'] if a['name'] == 'first')['cpu_preflight'])
+        with patch.object(config, 'keys', return_value={}):
+            self.assertFalse(any(w['cli_session'] for w in config.workers().values()))   # off by default
+            settings_api.save_settings(dict(agent_updates=dict(first=dict(cli_session=True))))
+            self.assertEqual([w['cli_session'] for w in config.workers().values()].count(True), 1)
         with self.assertRaisesRegex(ValueError, 'cpu_preflight must be true or false'):
             settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight='true'))))
         for agent in (dict(api_model='claude-fable-5-2'), dict(api_model='claude-fable-5-2', harness_profile='auto'),

@@ -21,6 +21,8 @@ def probe(name, exe):
         if not help_text:
             raise RuntimeError('%s: failed to read CLI capabilities' % name)
         flags = set(re.findall(r'--[\w-]+', help_text))
+        if '--system-prompt[-file]' in help_text:   # how Claude Code's help names the two
+            flags.add('--system-prompt-file')
         if 'stream-json' in help_text:
             flags.add('stream-json')
         if name == 'agy' and re.search(r'(?m)^\s*acp\s', help_text):

@@ -2,7 +2,7 @@
 import contextlib, datetime, json, os, stat, subprocess, tempfile, threading, time
 from pathlib import Path
 from lsc4fleet.core import config, pinning
-from lsc4fleet.matching import agy_acp, cli_capabilities, cli_limits, cli_process
+from lsc4fleet.matching import agy_acp, claude_sessions, cli_capabilities, cli_limits, cli_process
 
 
 # Restrict tools and personal settings using the CLI's own flags and temporary directories (cli_cmd).
@@ -418,7 +418,9 @@ def stream_event(connect, line, first, schema):
         if item.get('type') == 'agent_message' and item.get('text'):
             first()
     elif connect == 'claude-cli':
-        partial = event.get('event') or {}
+        partial = event.get('event')
+        if not isinstance(partial, dict):   # a system event has a name there (ui.render, since 2.1.352)
+            partial = {}
         blocks = (event.get('message') or {}).get('content', []) if kind == 'assistant' else []
         for block in [*blocks, partial.get('content_block') or {}, partial.get('delta') or {}]:
             if not isinstance(block, dict):
@@ -502,6 +504,10 @@ def headless(b, cmd, prompt, tmp, env, usage, first):
             cli_failure(connect, r.stderr, r.stdout)
         u = o.get('usage') or {}
         usage[0] += u.get('input_tokens', 0) + u.get('cache_read_input_tokens', 0) + u.get('cache_creation_input_tokens', 0)
+        b.setdefault('metrics', {}).update(   # priced apart: in calls.jsonl, each one's tokens
+            input_new=u.get('input_tokens', 0), cache_read=u.get('cache_read_input_tokens', 0),
+            cache_write=u.get('cache_creation_input_tokens', 0),
+            cache_write_1h=(u.get('cache_creation') or {}).get('ephemeral_1h_input_tokens', 0))
         usage[1] += u.get('output_tokens', 0)
         if schema is not None:
             if 'structured_output' not in o:
@@ -575,8 +581,18 @@ def ask_cli(b, messages, usage):
                     env = agy_env(homes.enter_context(cli_home(connect)))  # no ACP settings or history
             if b.get('effort') and '--effort' not in caps:
                 raise RuntimeError('This agy CLI does not support --effort')
+        session = None
+        if connect == 'claude-cli' and claude_sessions.usable(b, caps, messages):
+            cmd, prompt, session, resumed = claude_sessions.start(cmd, messages, transcript)
+            metrics['session'] = 'resumed' if resumed else 'new'
         generation_flags(cmd, connect, caps, schema, home)
-        reply = headless(b, cmd, prompt, tmp, env, usage, first)
+        try:
+            reply = headless(b, cmd, prompt, session.cwd if session else tmp, env, usage, first)
+        except BaseException:
+            claude_sessions.end()   # it may hold half a turn
+            raise
+        if session:
+            claude_sessions.replied(session, messages, reply)
         first()
         if schema is not None:
             json.loads(reply)   # schema enforced by the CLI, never accepted as free-form prose
