@@ -80,6 +80,23 @@ class Tests(unittest.TestCase):
                 self.assertIn('.long 0x100058c3', compile_compare.feedback(out))
             finally:
                 model_calls.CALLER.pin = None
+        # one that capstone reads as a later PowerPC instruction is told as its VMX128 one too, in the listing only
+        words = {0x100000c7: 'lvx128 v32, r0, r0', 0x10000030: 'vsldoi128 v0, v32, v0, 0',
+                 0x10001507: 'stvlx128 v32, r0, r0'}
+        out = listing([('vcmpequd v0, v0, v0', 'vcmpequd v0, v0, v0'), ('maddhd r0, r0, r0, r0', 'vor v0, v13, v13'),
+                       ('vcmpnezb. v0, v0, v2', 'vcmpnezb. v0, v0, v2'), ('blr', 'blr')])
+        with patch.dict(compile_compare.VMX, {'c' * 40: words.get}):
+            model_calls.CALLER.pin = 'c' * 40
+            try:
+                text = str(compile_compare.decoded(out))
+                note = compile_compare.feedback(out)
+            finally:
+                model_calls.CALLER.pin = None
+        self.assertEqual(text.count('lvx128 v32, r0, r0'), 2)
+        self.assertIn('stvlx128 v32, r0, r0', text)
+        self.assertIn('`vsldoi128 v0, v32, v0, 0`', note)
+        self.assertNotIn('vcmpequd', text); self.assertNotIn('maddhd', note); self.assertNotIn('vcmpnezb', text)
+        self.assertIn('vcmpequd v0, v0, v0', str(compile_compare.decoded(out)))   # no row pin: as it was
         # an instruction in both listings, far apart, is named once as moved
         rows = [('li r3, 1',)*2, ('mr r30, r28', 'lwz r4, 0(r3)'), ('lwz r4, 0(r3)', 'li r5, 2'), ('li r5, 2', 'li r6, 3'),
                 ('li r6, 3', 'mr r30, r28'), ('blr',)*2]
@@ -125,6 +142,20 @@ class Tests(unittest.TestCase):
                       words('cmpwi cr6, r3, 0', 'beqlr cr6', 'lwz r3, 0(r13)', 'blr'),
                       words('b 0x82000040', 'lwz r3, 0(r31)')):
             self.assertEqual(harness_feedback.inside(whole), '', whole)
+
+    def test_misread_table_gives_capstones_words_back(self):
+        # each MISREAD mnemonic with random registers: capstone prints that mnemonic, and its text gives the word back
+        import random, struct
+        capstone = __import__('capstone')
+        md = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_BIG_ENDIAN | capstone.CS_MODE_64)
+        rng = random.Random(1)
+        for mnemonic, (fixed, n) in compile_compare.MISREAD.items():
+            for _ in range(200):
+                w = fixed | sum(rng.getrandbits(5) << s for s in compile_compare.SHIFTS[n])
+                ins = list(md.disasm(struct.pack('>I', w), 0))
+                self.assertEqual(ins[0].mnemonic if ins else None, mnemonic, hex(w))
+                m = compile_compare.MISREAD_TEXT.fullmatch('%s %s' % (ins[0].mnemonic, ins[0].op_str))
+                self.assertEqual(compile_compare.misread(m), w, hex(w))
 
     def test_image(self):
         buf = io.BytesIO(bytes(16) + bytes.fromhex('3f8000004008000000000000'))

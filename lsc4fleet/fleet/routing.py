@@ -69,6 +69,10 @@ def combine(previous, current):
         result['tried'] = list(dict.fromkeys(notes))[-20:]
     for field in ('runs', 'secs', 'replies'):
         result[field] = sum(r.get(field) or 0 for r in (previous, current))
+    if any('cpu_preflight_started' in r for r in (previous, current)):
+        result['cpu_preflight_started'] = any(r.get('cpu_preflight_started') for r in (previous, current))
+        for field in ('cpu_preflight_attempts', 'cpu_preflight_builds'):
+            result[field] = sum(r.get(field) or 0 for r in (previous, current))
     result['tokens'] = [a + b for a, b in zip(previous['tokens'], current['tokens'])]
     return result
 

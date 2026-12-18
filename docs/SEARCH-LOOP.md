@@ -8,6 +8,28 @@ saved source.
 Use it when the model's replies take much longer than a compile does: a slow or reasoning model, with
 [the Docker sandbox's open containers](DOCKER.md).
 
+### Local near-miss preflight (opt-in)
+
+Under **Run settings → Multiple variants per reply**, enable **Local near-miss preflight**, save and restart Fleet.
+It needs the configured Docker compiler sandbox. On a qualifying close seed, Fleet tries up to 60 extra
+local compiles before the first model request: the edits of the C++ repository's `tools/trick_pass.py`, which
+matched 17 of its 1,100 near misses with one edit each. In turn, each at every place it fits:
+- a local bound to a const reference to a cast temporary (`const float& x = (float)(e);`);
+- `volatile` on one global, field, local or read through a cast pointer;
+- `__restrict` on one pointer local;
+- one to six unused `int` locals at the top of the row's function;
+- a callee or global declared the way matched files declare it (read from `src/` with `git grep`);
+- a callee's integer parameter or return type;
+- a local copied through a temporary.
+
+Then two edits of different kinds together. A global, field or callee that no function in the file uses is
+left alone, and so is a local that a const reference can't hold (one that is changed or has its address
+taken). Fleet uses its normal source checks, the C++ repository's refusals, the pinned compiler and the stock
+EXACT verdict. It does not run the C++ repository's tool on the host, change the matching rules, shrink the
+prompt or reduce the normal search budget. If the pass cannot run or finds no exact match, the normal search
+continues; a better seed can carry forward. The option is off by default and does not apply to the one-file
+loop.
+
 ## Harness profiles
 
 **Settings → Agents → Harness profile** controls the information sent to a model in either loop. Save and restart the fleet
