@@ -304,7 +304,8 @@ VMX = {}   # a decoder's blob id -> its decode(word), or None when it can't be r
 
 def vmx(word):
     """The VMX128 instruction a word holds (lvx128 v0, r0, r11), read by the Rust repo's vmx128dis.py as the row's batch pinned
-    it (gx.py reads the game's words with the same file), or None. match.py printed them as .long before C++ #1673."""
+    it (gx.py reads the game's words with the same file), or None. match.py printed them as .long before C++ #1673,
+    and a few as other instructions (MISREAD)."""
     pin = getattr(model_calls.CALLER, 'pin', None)
     if not pin:
         return None
@@ -321,10 +322,39 @@ def vmx(word):
         return None
 
 
+# Capstone 5 reads some VMX128 words as POWER8/9 instructions the console doesn't have, and match.py before C++ #1673
+# prints them as such (lvx128 v32 as vcmpequd v0, v0, v0): each mnemonic's fixed bits and the shift of each register
+# it prints, in order, give the word back. Found by reading every op 4/5/6 word form with capstone and vmx128dis.py;
+# tests/test_harness.py checks each one against capstone.
+MISREAD = {'maddhd': (0x10000030, 4), 'maddhdu': (0x10000031, 4), 'maddld': (0x10000033, 4),
+           'vaddeuqm': (0x1000003C, 4), 'vaddecuq': (0x1000003D, 4), 'vsubeuqm': (0x1000003E, 4),
+           'vsubecuq': (0x1000003F, 4), 'vpermr': (0x1000003B, 4),
+           'vabsdub': (0x10000403, 3), 'vabsduh': (0x10000443, 3), 'vcmpequd': (0x100000C7, 3),
+           'vcmpgtsd': (0x100003C7, 3), 'vcmpgtud': (0x100002C7, 3), 'vcmpneb': (0x10000007, 3),
+           'vcmpneb.': (0x10000407, 3), 'vcmpneh': (0x10000047, 3), 'vcmpneh.': (0x10000447, 3),
+           'vcmpnew': (0x10000087, 3), 'vcmpnezb.': (0x10000507, 3), 'vcmpnezh.': (0x10000547, 3),
+           'vcmpnezw': (0x10000187, 3), 'vpopcntb': (0x10000703, 2), 'vpopcnth': (0x10000743, 2)}
+SHIFTS = {2: (21, 11), 3: (21, 16, 11), 4: (21, 16, 11, 6)}   # how many registers -> their fields
+MISREAD_TEXT = re.compile(r'(?<![\w.])(%s) ([rv]\d+(?:, [rv]\d+)*)(?![\w,])'
+                          % '|'.join(map(re.escape, sorted(MISREAD, key=len, reverse=True))))
+
+
+def misread(m):
+    """The word behind a MISREAD_TEXT match, or None."""
+    fixed, n = MISREAD[m[1]]
+    regs = [int(r[1:]) for r in m[2].split(', ')]
+    if len(regs) != n or max(regs) > 31:
+        return None
+    return fixed | sum(r << s for r, s in zip(regs, SHIFTS[n]))
+
+
 def decoded(out):
     """out with each .long word that is a VMX128 instruction written as one. In batches 15-38, 135 rows saw such words in
-    their feedback, theirs and the game's: 33% matched, against 77% of the rest; the model could not read them."""
+    their feedback, theirs and the game's: 33% matched, against 77% of the rest; the model could not read them.
+    In listing rows, a MISREAD instruction that is one too."""
     text = re.sub(r'\.long 0x([0-9a-f]{8})\b', lambda m: vmx(int(m[1], 16)) or m[0], out)
+    one = lambda m: (w := misread(m)) is not None and vmx(w) or m[0]
+    text = ''.join(MISREAD_TEXT.sub(one, line) if ROW.match(line) else line for line in text.splitlines(keepends=True))
     if text == out:
         return out
     r = Run(text)
