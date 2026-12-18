@@ -104,7 +104,8 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   pr_rows: 'Send a PR for review after this many exact matches. Unfinished work continues in a draft.',
   ramp: 'Minutes to build up to full concurrency after a restart. Set 0 to start all jobs immediately.',
   loop: 'Choose whether the model sends one code file per reply or several versions to compile and compare.',
-  cpu_preflight: 'For a close starting source, try up to 12 extra local compiles in Docker before the first model reply. ' +
+  cpu_preflight: 'For a close starting source, try up to 60 one-line edits (the C++ repo\'s trick_pass.py kinds) ' +
+    'as local compiles in Docker before the first model reply. ' +
     'Does not reduce the existing Search compile budget or change what the model sees if there is no improvement.',
   runs: 'Maximum code variants compiled per function. Leave blank to use a budget based on the function size.',
   early_stop: 'Release a function below 80% matched after this many tries without improvement. Leave blank to disable.',

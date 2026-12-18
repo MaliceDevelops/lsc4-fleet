@@ -15,7 +15,7 @@ harness.work() calls work_row() here for such an agent. It takes the same row an
 same files and events, and an EXACT is still match.py's verdict alone.
 
 Tests: python -I tests/test_search.py"""
-import collections, itertools, json, os, re, sys, time
+import collections, itertools, json, os, re, subprocess, sys, time
 from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness
@@ -305,8 +305,21 @@ def write(path, text):
         f.write(text)
 
 
+def borrowed(wt, src):
+    """cpu_preflight.forms() of the lines in wt's matched files that name a global or callee src declares, or {}."""
+    addrs = cpu_preflight.declared(src)
+    if not addrs:
+        return {}
+    try:
+        text = config.git('grep', '-h', '-i', '-I', '--no-color', '-F', *('-e' + a for a in addrs), '--', 'src/*.cpp',
+                          cwd=wt, timeout=60)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):   # (git grep finding none exits 1)
+        return {}
+    return cpu_preflight.forms(text)
+
+
 def preflight(args, row, best, files):
-    """Try one narrow source shape on a comparable close miss, preserving Search's model budget."""
+    """Try the C++ repo's trick_pass.py edits on a comparable close miss, preserving Search's model budget."""
     n, addr, _, _ = row
     _, src, sym, flags, out = best
     eq, tot, exact = compile_compare.score(out)
@@ -316,11 +329,15 @@ def preflight(args, row, best, files):
             (max(near(out)) < CLOSE and not (tot - eq <= 8 and max(near(out)) >= .70)) or not runner.boxed()):
         return best, False, 0, 0
     attempts = builds = 0
-    for variant, name in cpu_preflight.const_reference(src):
+    try:
+        tries = list(cpu_preflight.candidates(src, sym, borrowed(args.wt, src)))
+    except Exception:   # this optional pass cannot take over the stock loop (none in the C++ repo's 36,330 files)
+        tries = []
+    for variant, name in tries:
         if attempts >= cpu_preflight.MAX_BUILDS:
             break
         key = variant.strip(), sym, flags
-        if key in files or refused(variant):
+        if key in files or refused(variant) or compile_compare.team_refused(args.wt, variant, addr):
             continue
         if attempts == 0:
             model_calls.log_event(args, 'cpu_preflight_start', addr, n, best=best)

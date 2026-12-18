@@ -81,7 +81,8 @@ class Tests(unittest.TestCase):
             finally:
                 model_calls.CALLER.pin = None
         # one that capstone reads as a later PowerPC instruction is told as its VMX128 one too, in the listing only
-        words = {0x100000c7: 'lvx128 v32, r0, r0', 0x10000030: 'vsldoi128 v0, v32, v0, 0', 0x10001507: 'stvlx128 v32, r0, r0'}
+        words = {0x100000c7: 'lvx128 v32, r0, r0', 0x10000030: 'vsldoi128 v0, v32, v0, 0',
+                 0x10001507: 'stvlx128 v32, r0, r0'}
         out = listing([('vcmpequd v0, v0, v0', 'vcmpequd v0, v0, v0'), ('maddhd r0, r0, r0, r0', 'vor v0, v13, v13'),
                        ('vcmpnezb. v0, v0, v2', 'vcmpnezb. v0, v0, v2'), ('blr', 'blr')])
         with patch.dict(compile_compare.VMX, {'c' * 40: words.get}):
