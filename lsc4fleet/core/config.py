@@ -49,6 +49,7 @@ DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'agents': [], 'report_to_map': False, 'held_popups': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'usage_cutoffs': {},   # remaining % at which subscription CLIs stop (cli_limits.WINDOWS)
+            'browser': '',   # where start.cmd's window opens a page (browsers.NAMES); '': the default browser
             'update_channel': 'stable',   # Settings > Update follows: stable (the latest release) or beta (main)
             'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
 # (on for a new install, see load(); an older settings.json without it keeps it off)

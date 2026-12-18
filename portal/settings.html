@@ -92,6 +92,10 @@
       <label class="f"><span>Game image</span><input id="image" placeholder="C:\lsc4\image.bin" spellcheck="false"><small data-default="Detected by Find files">Use the TU8 <span class="mono">image.bin</span> you built from your own disc (Rust repo, JOIN.md).</small></label>
       <label class="f"><span>Show my board on the LSC4 map</span><div class="value"><input id="report_to_map" type="checkbox" class="switch"></div><small data-default="On for new installs">Sends this portal's board to the map every 30 s while the portal runs. Only you see it there, signed in with GitHub. Keys and paths stay here.</small></label>
       <label class="f"><span>Pop-up when a PR of mine is held</span><div class="value"><input id="held_popups" type="checkbox" class="switch"></div><small data-default="Off">A Windows notification when the team's checker or a reviewer comments on one of your open PRs. Off: it shows only on the Agents page.</small></label>
+      <label class="f"><span>Open pages in</span><select id="browser" aria-label="Open pages in"></select>
+        <small data-default="Default browser">The browser start.cmd's window opens a page in when you press its number,
+        from the popular ones installed on this PC. Ctrl+click on a link there always uses the default
+        browser.</small></label>
       <div id="mapsign" class="small"></div>
     </div>
     <details class="more"><summary>Repos, port and PR limit</summary>

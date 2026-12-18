@@ -2,7 +2,7 @@
 hide, program and map OKs, the long jobs (set up, check, test an agent, dry run), and starting or stopping
 the fleet."""
 import hashlib, json, os, re, subprocess, threading, time
-from lsc4fleet.core import acls, config, function_sizes, pinning, runner
+from lsc4fleet.core import acls, browsers, config, function_sizes, pinning, runner
 from lsc4fleet.matching import cli_limits, litellm_proxies
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.portal import page_state, sessions
@@ -92,6 +92,7 @@ def settings_view():
                      or k.startswith(('add_', 'pair_')) or k.startswith('addkey_') and x.get('agent') in names
                      or k[5:] in kn and k.startswith('drop_') or k in ('cpp_repo', 'rust_repo', 'portal_port', 'path_xdk', 'path_image')},
             'tools': tools,   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
+            'browsers': browsers.found(),   # what "Open pages in" offers: the popular ones installed here
             # (the folder check, acl_view, is /api/acl: it takes seconds the first time, and nothing else waits for it)
             'map': map_pairing.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
 
@@ -255,6 +256,11 @@ def _save_settings(new):
         s['report_to_map'] = new['report_to_map'] is True
     if 'held_popups' in new:   # pr_alerts reads it each minute: no restart
         s['held_popups'] = new['held_popups'] is True
+    if 'browser' in new:   # start.cmd's window reads it at each page-number key: no restart
+        name = str(new['browser'] or '').strip().lower()
+        if name and name not in browsers.NAMES:
+            raise ValueError('Open pages in: choose a browser from the list, or the default browser.')
+        s['browser'] = name
     if 'usage_cutoffs' in new:
         s['usage_cutoffs'] = cli_limits.clean_cutoffs(new['usage_cutoffs'])
     if 'update_channel' in new:   # Settings > Update (updater.py) reads it when it checks

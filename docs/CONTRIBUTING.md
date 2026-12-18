@@ -68,6 +68,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `runner.py` | Running programs with a time limit on the whole process tree; `match.py`'s compiles |
 | `pinning.py` | Which programs the fleet runs: found once, recorded by path and hash, checked before every use |
 | `acls.py` | Who besides you may change the folders the fleet runs from or keeps secrets in |
+| `browsers.py` | The browser start.cmd's window opens a page in (Settings: Open pages in), else the default one |
 | `source_rules.py` | What a reply's C++ may hold before it is compiled or committed |
 
 ### `matching/`: one function, from the prompt to the verdict

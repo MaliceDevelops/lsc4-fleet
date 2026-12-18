@@ -107,4 +107,5 @@ def snapshot():
         'ok Game image  TU8', 'ok Agents  Three models configured'])
     view = dict(settings=settings, bands=BANDS, sizes=groups, presets=PRESETS, me='demo-user', push='', running=workers['targets'],
                 jobs=dict(check=check), tools={}, wait={}, map=dict(login=None, paired=False, waiting=False, out=None, fp='DEMO ONLY'))
+    view['browsers'] = [dict(name='firefox', label='Firefox'), dict(name='edge', label='Microsoft Edge')]
     return {'/api/workers': workers, '/api/state': state, '/api/settings': view}
