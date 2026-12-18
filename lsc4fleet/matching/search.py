@@ -18,7 +18,7 @@ Tests: python -I tests/test_search.py"""
 import collections, itertools, json, os, re, sys, time
 from lsc4fleet.core import config, source_rules
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness
-from lsc4fleet.matching import beta_variants, harness_feedback, tricks
+from lsc4fleet.matching import beta_variants, beta_verifier, harness_feedback, tricks
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -67,7 +67,7 @@ def describe_budget(info, passes=2, rounds=8):
     if info.get('early_stop'):
         runs += (' (a row below %d%% stops after %d without a better score or %d in all, any row after %d hours)'
                  % (100 * CLOSE, info['early_stop'], max(GIVEUP, info['early_stop']), LONGEST // 3600))
-    beta = config.harness_profile(info) in config.FRONTIER_PROFILES and os.environ.get('LSC4_COMBINED_BETA') == '1'
+    beta = config.combined_beta(config.harness_profile(info))
     sources = VARIANTS + (beta_variants.MAX_COMPOSITIONS + 1 if beta else 0)
     return (('%s, plus up to %d more while its score is still rising; up to %d sources per reply '
              'and %d replies per row%s%s')
@@ -378,8 +378,15 @@ def write(path, text):
 
 def work_row(args, guide, matched, row):
     """One row from start to end: the same result as harness.work_row()."""
-    n, addr, size, hint = row
     info = harness.BACKENDS.get(args.worker, {})
+    profile = config.harness_profile(info)
+    beta = config.combined_beta(profile)
+    with beta_verifier.row_scope(beta):
+        return _work_row(args, guide, matched, row, info, profile, beta)
+
+
+def _work_row(args, guide, matched, row, info, profile, beta):
+    n, addr, size, hint = row
     d = '%s/%s/harness' % (harness.STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
     note = getattr(args, 'note', '')   # the fleet's: a review comment that holds this row in its PR (harness.work_row)
@@ -390,11 +397,9 @@ def work_row(args, guide, matched, row):
             return r
     os.makedirs(d, exist_ok=True)
     usage, t0, files = [0, 0], time.time(), {}
-    profile = config.harness_profile(info)
     frontier = profile in config.FRONTIER_PROFILES
     hints = tricks.Hints(frontier)
     seen = {'src': files}
-    beta = frontier and os.environ.get('LSC4_COMBINED_BETA') == '1'
     limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
     used = min(getattr(args, 'used', 0), limit)   # compiles before a restart count, including for the optional sibling
     pin = getattr(args, 'row_pin', None)

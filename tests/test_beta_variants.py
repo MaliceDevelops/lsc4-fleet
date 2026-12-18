@@ -124,22 +124,27 @@ class Loop(unittest.TestCase):
         def run(enabled, **kw):
             calls = []
             def compiler(wt, text, addr, sym, flags):
-                calls.append((text.strip(), flags))
+                calls.append((text.strip(), flags, compile_compare.beta_verifier.enabled()))
                 return stock.build(wt, text, addr, sym, flags)
             return self.row(enabled, answers, compiler=compiler, **kw), calls
         (off, _, _), control = run(False)
         (on, _, events), treatment = run(True)
         (standard, _, _), existing = run(True, harness_profile='standard')
+        (dropdown, _, _), dropdown_calls = run(False, harness_profile='combined-beta')
+        self.assertEqual(dropdown_calls, treatment)
+        self.assertEqual((dropdown['harness_profile'], dropdown['exact'], dropdown['beta_composition_runs']),
+                         ('combined-beta', True, 1))
         self.assertNotIn('beta_composition_runs', off)
         self.assertNotIn('beta_composition_runs', standard)
         self.assertEqual(existing, control)
         self.assertEqual((off['exact'], on['exact'], on['beta_composition_runs'], on['beta_primitive_runs']), (False, True, 1, 0))
-        self.assertEqual(treatment[:-1], control)
+        self.assertEqual([(src, flags, False) for src, flags, enabled in treatment[:-1]], control)
+        self.assertTrue(all(enabled for _, _, enabled in treatment))
         self.assertEqual(treatment[-1][0], base.replace('r3 = 9;', 'r3 = 1;').replace('r4 = 9;', 'r4 = 2;'))
         self.assertEqual((on['runs'], sum(e.get('builds', 0) for e in events)), (5, 5))
         self.assertEqual(on['before'].strip(), base)
         (no_room, _, _), limited = run(True, runs=4)
-        self.assertEqual((no_room['exact'], no_room['runs'], no_room['beta_composition_runs'], limited), (False, 4, 0, control))
+        self.assertEqual((no_room['exact'], no_room['runs'], no_room['beta_composition_runs'], limited), (False, 4, 0, treatment[:-1]))
         # Even a completely aligned synthesized candidate is NOT exact if the stock checker says no.
         r, _, _ = self.row(True, answers, compiler=lambda *a: stock.build(*a).replace('-> EXACT', '-> NOT EXACT'))
         self.assertEqual((r['exact'], r['score'], r['beta_composition_runs']), (False, '5/5', 1))

@@ -8,11 +8,27 @@ those facts. No value from this module is an input to ranking or acceptance.
 import hashlib
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import NamedTuple
 
 
+_ROW_BETA = ContextVar('matching_row_beta', default=None)
+
+
+@contextmanager
+def row_scope(enabled_for_row):
+    """Keep nested compiler and feedback helpers on this row's profile, even in parallel workers."""
+    token = _ROW_BETA.set(enabled_for_row)
+    try:
+        yield
+    finally:
+        _ROW_BETA.reset(token)
+
+
 def enabled():
-    return os.environ.get('LSC4_COMBINED_BETA') == '1'
+    active = _ROW_BETA.get()
+    return os.environ.get('LSC4_COMBINED_BETA') == '1' if active is None else active
 
 
 def source_id(name, raw, includes):

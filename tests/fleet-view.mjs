@@ -5,7 +5,7 @@ import { fleetRows, fleetEvents } from '../portal/js/agents/fleet-view.js';
 import { partsOf } from '../portal/js/agents/matched-so-far.js';
 import { demoRequest } from '../portal/js/shared/demo.js';
 import { defaultLabel, fieldDefaults, matchesDefault } from '../portal/js/settings/defaults.js';
-import { ALPHA_WARNING, chooseProfile, CONNECT_NAMES, newAgent } from '../portal/js/settings/agent-forms.js';
+import { ALPHA_WARNING, BETA_WARNING, chooseProfile, CONNECT_NAMES, harnessProfileHtml, newAgent } from '../portal/js/settings/agent-forms.js';
 import { completed, MATCHED_TITLE, routeLabel, routeOrder, routingHtml, suggestedSizes } from '../portal/js/shared/routing.js';
 import { columns, rowHtml, sortRows } from '../portal/js/agents/worker-display.js';
 import { inTab, page, rowId } from '../portal/js/agents/state.js';
@@ -144,6 +144,16 @@ test('the model, connection and provider preset supply the displayed defaults', 
   assert.equal(defaultLabel(api, 'adaptive', defaults.adaptive), 'On');
 });
 
+test('the Harness profile dropdown shows beta only selected when saved for that agent', () => {
+  const ordinary = harnessProfileHtml({});
+  const beta = harnessProfileHtml({ harness_profile: 'combined-beta' });
+  assert.match(ordinary, /<select[^>]*data-k="harness_profile"/);
+  assert.match(ordinary, /<option value="standard" selected>Standard<\/option>/);
+  assert.match(ordinary, /<option value="combined-beta" >Combined matching \(beta\)<\/option>/);
+  assert.match(beta, /<option value="combined-beta" selected>Combined matching \(beta\)<\/option>/);
+  assert.doesNotMatch(beta, /<option value="standard" selected>/);
+});
+
 test('an alpha profile is chosen only after a yes, and a no leaves the page unchanged', () => {
   function choose(before, value, answer) {
     const box = { value, dataset: { chosen: before } };
@@ -159,6 +169,9 @@ test('an alpha profile is chosen only after a yes, and a no leaves the page unch
   }
   assert.deepEqual(choose('frontier', 'frontier-rust', false), { asked: [], stopped: false, value: 'frontier-rust' });
   assert.deepEqual(choose('frontier', 'standard', false), { asked: [], stopped: false, value: 'standard' });
+  assert.deepEqual(choose('standard', 'combined-beta', true), { asked: [BETA_WARNING], stopped: false, value: 'combined-beta' });
+  assert.deepEqual(choose('frontier', 'combined-beta', false), { asked: [BETA_WARNING], stopped: true, value: 'frontier' });
+  assert.deepEqual(choose('combined-beta', 'standard', false), { asked: [], stopped: false, value: 'standard' });
   for (const part of ['increase your usage', 'not been intensively tested', '#contributors Discord channel']) {
     assert.ok(ALPHA_WARNING.includes(part), part);
   }

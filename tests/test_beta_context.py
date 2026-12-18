@@ -174,6 +174,21 @@ class Context(unittest.TestCase):
             self.assertEqual(notes.call_args.args[-1], 'base')
             switches.assert_called_once_with('base')
 
+    def test_dropdown_adds_context_without_env_or_rust_retrieval(self):
+        row = ('-', f'{TARGET:08X}', SIZE, '')
+        with (patch.dict(os.environ, {'LSC4_COMBINED_BETA': '0'}),
+              patch.object(bc, 'format_context', return_value='beta evidence') as notes,
+              patch.object(beta_switch, 'format_switch_notes', return_value=''),
+              patch.object(harness.rust_context, 'note') as rust,
+              patch.object(harness, 'packet', return_value='base') as packet):
+            self.assertEqual(harness.profile_packet('', row, {}, self.pin(), 'combined-beta'),
+                             ('base\n\nbeta evidence', '', 0))
+            self.assertIs(packet.call_args.args[-1], True)
+            self.assertEqual(harness.profile_packet('', row, {}, self.pin(), 'frontier'), ('base', '', 0))
+            notes.assert_called_once()
+            rust.assert_not_called()
+            self.assertEqual(os.environ['LSC4_COMBINED_BETA'], '0')
+
     def test_standalone_reuses_only_the_single_pin_from_the_checked_listing(self):
         pin = self.pin()
         rows = packet(self.img).splitlines()[2:2+SIZE//4]
@@ -199,6 +214,7 @@ class SiblingBudget(unittest.TestCase):
                                        wt=tmp, rounds=rounds, passes=1)
 
                 def seed(args, addr, seen, **kw):
+                    self.assertTrue(harness.beta_verifier.enabled())
                     if probes:
                         self.assertEqual(kw['sibling_row'], (row[2], args.row_pin))
                         self.assertGreaterEqual(seen['sibling_budget'], probes)
@@ -211,14 +227,15 @@ class SiblingBudget(unittest.TestCase):
                     self.assertGreater(left, 0)
                     return best, False, 1, False
 
-                with (patch.dict(os.environ, {'LSC4_COMBINED_BETA': '1'}), patch.object(harness, 'STATE_DIR', tmp),
-                      patch.object(harness, 'BACKENDS', {'worker': {'harness_profile': 'frontier'}}),
+                with (patch.dict(os.environ, {'LSC4_COMBINED_BETA': '0'}), patch.object(harness, 'STATE_DIR', tmp),
+                      patch.object(harness, 'BACKENDS', {'worker': {'harness_profile': 'combined-beta'}}),
                       patch.object(harness, 'cap', return_value=cap), patch.object(harness.seeds, 'seed', side_effect=seed),
                       patch.object(harness, 'profile_packet', return_value=('base', '', 0)),
                       patch.object(harness.tricks.Hints, 'before_reply', return_value=''),
                       patch.object(harness, 'one_round', side_effect=one) as model,
                       patch.object(harness.model_calls, 'log_event')):
                     result = harness.work_row(args, '', {}, row)
+                    self.assertFalse(harness.beta_verifier.enabled())
                 self.assertEqual(model.call_count, expected)
                 self.assertEqual((result['runs'], result['sibling_probes'], result['seed_probes']),
                                  (expected, probes, probes))

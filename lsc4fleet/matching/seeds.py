@@ -2,7 +2,7 @@
 near-misses/, with a note on how close it came."""
 import glob, hashlib, json, os, re, subprocess
 from lsc4fleet.core import config, pinning, source_rules
-from lsc4fleet.matching import compile_compare, harness, row_commit
+from lsc4fleet.matching import beta_verifier, compile_compare, harness, row_commit
 
 
 NEAR_DIR = 'near-misses'   # in the C++ repo: the best attempt at a function nobody has matched yet (its README.md)
@@ -135,7 +135,7 @@ def seed(args, addr, seen=None, *, sibling_row=None):
     # Callers reserve one normal compile and supply the row's extent/pin only on an opted-in frontier row.
     # Always try the ordinary prior, shared, and local seeds first; an exact prior never incurs another probe.
     if (sibling_row and seen.get('sibling_budget', 1) > 0 and not seen.get('sibling_probes')
-            and os.environ.get('LSC4_COMBINED_BETA') == '1'):
+            and beta_verifier.enabled()):
         from lsc4fleet.matching import beta_sibling_seed
         trial = beta_sibling_seed.candidate(args.wt, addr, *sibling_row)
         if trial:

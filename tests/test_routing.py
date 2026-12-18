@@ -91,7 +91,7 @@ class TestRouting(unittest.TestCase):
         settings_api.save_settings(dict(agent_updates=dict(first=dict(harness_profile='auto'),
                                                           owner=dict(api_model='astral', model='fable'))))
         self.assertEqual(profiles(), ['standard', 'standard', 'frontier'])
-        for profile in ('standard-rust', 'frontier-rust'):
+        for profile in ('standard-rust', 'frontier-rust', 'combined-beta'):
             settings_api.save_settings(dict(agent_updates=dict(first=dict(harness_profile=profile))))
             self.assertEqual(profiles(), ['standard', profile, 'frontier'])
             settings_api.save_settings(dict(agents=config.load()['agents']))

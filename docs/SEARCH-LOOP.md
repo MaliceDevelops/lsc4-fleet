@@ -30,6 +30,9 @@ check unchanged.
   The excerpt is limited to 6,000 characters and 200 lines. Git may download missing files on first use. If no
   eligible body is found or retrieval takes longer than five seconds, the row continues with its base profile.
 
+- **Combined matching (beta)** (`combined-beta`) adds experimental evidence, feedback and optional seed selection
+  to the Extended context profile. Select Multiple variants per reply to also try combined edits and narrow local
+  alternatives. It is opt-in per agent; see [the beta guide](COMBINED-MATCHING-BETA.md).
 Both loops use the batch size for a function without a `.pdata` entry. The size is an estimate. If the listing
 is incomplete or inconsistent with the batch, the harness reports the error before making a model request.
 
@@ -53,7 +56,7 @@ Treat those reports as suggestions. The fleet uses the installed GitHub CLI to r
 background for the default C++ repository. A cold cache or an unavailable issue can leave the current request without
 these examples. The work continues.
 
-In settings JSON, set `harness_profile` to `standard`, `standard-rust`, `frontier` or `frontier-rust`. The older value
+In settings JSON, set `harness_profile` to `standard`, `standard-rust`, `frontier`, `frontier-rust` or `combined-beta`. The older value
 `auto` is still accepted and means `standard`. Settings and `--harness-profile` don't ask for the confirmation the
 settings page does before an alpha profile.
 For one script run, use `--harness-profile standard-rust` or `--harness-profile frontier-rust` to try retrieval.

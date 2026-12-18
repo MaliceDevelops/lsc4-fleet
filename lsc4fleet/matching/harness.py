@@ -5,7 +5,7 @@ parallel (--jobs), and each conversation stays a few short turns, so it costs a 
 
   python -I scripts/harness.py --rows <tsv> --worker <worker from settings> --wt <worktree>
                        [--issue 105] [--rounds 8] [--jobs 3] [--commit] [--no-seed] [--passes N] [--max-tokens N]
-                       [--harness-profile auto|standard|frontier|standard-rust|frontier-rust]
+                       [--harness-profile auto|standard|frontier|standard-rust|frontier-rust|combined-beta]
   python -I tests/harness_checks.py   its checks
   python -I tests/test_harness.py   (offline, stub worker configuration)
 
@@ -25,7 +25,7 @@ matches.csv line inserted in address order, and the row committed alone with the
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
-from lsc4fleet.matching import cli_limits, compile_compare, harness_feedback, model_calls
+from lsc4fleet.matching import beta_verifier, cli_limits, compile_compare, harness_feedback, model_calls
 from lsc4fleet.matching import row_commit, rust_context, seeds, siblings, tricks
 from lsc4fleet.core import source_rules
 from lsc4fleet.batches import tools_hold
@@ -144,7 +144,7 @@ def profile_packet(wt, row, matched, row_pin, profile):
     """Common prompt for both loops and grouped helpers. Optional text never affects the listing checks."""
     n, addr, size, hint = row
     frontier = profile in config.FRONTIER_PROFILES
-    beta = frontier and os.environ.get('LSC4_COMBINED_BETA') == '1'
+    beta = config.combined_beta(profile)
     if beta and not row_pin:
         row_pin = _CapturePin()  # standalone/grouped helpers: reuse packet()'s validated pin, never re-fetch it
     text = packet(wt, n, addr, size, hint, matched, row_pin, frontier)
@@ -177,6 +177,13 @@ def work(args, guide, matched, row):
 
 
 def work_row(args, guide, matched, row):
+    profile = config.harness_profile(BACKENDS.get(args.worker, {}))
+    beta = config.combined_beta(profile)
+    with beta_verifier.row_scope(beta):
+        return _work_row(args, guide, matched, row, profile, beta)
+
+
+def _work_row(args, guide, matched, row, profile, beta):
     n, addr, size, hint = row
     d = '%s/%s/harness' % (STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
@@ -188,11 +195,9 @@ def work_row(args, guide, matched, row):
                 and not compile_compare.team_refused(args.wt, r['src'], addr)):
             return r
     usage, t0, limit = [0, 0], time.time(), cap(size)
-    profile = config.harness_profile(BACKENDS.get(args.worker, {}))
     frontier = profile in config.FRONTIER_PROFILES
     hints = tricks.Hints(frontier)
     seen = dict(frontier=frontier)
-    beta = frontier and os.environ.get('LSC4_COMBINED_BETA') == '1'
     row_pin = getattr(args, 'row_pin', None)
     seed_args = {}
     if beta and args.seed and args.rounds > 0 and args.passes > 0 and row_pin:
@@ -401,7 +406,7 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
         key = harness_feedback.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
         times = seen.get('lst', {}).get(key, 0)
         note = compile_compare.feedback(out, seen.get('packet', ''), repeated=times >= 3, frontier=seen.get('frontier', False))
-        if os.environ.get('LSC4_COMBINED_BETA') == '1' and seen.get('frontier'):
+        if beta_verifier.enabled() and seen.get('frontier'):
             note += compile_compare.beta_flag_note(files, src, sym, flags, frontier=True, repeated=times >= 3)
         if not used:
             note = 'This is the exact file you sent before or a seed. Reused the result without compiling.\n' + note

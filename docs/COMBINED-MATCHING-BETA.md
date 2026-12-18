@@ -1,6 +1,8 @@
 # Combined matching beta
 
-Opt in with the environment variable `LSC4_COMBINED_BETA=1` on a separate run. The default fleet path remains the control. The combined treatment only offers additional evidence or tightly bounded alternatives; canonical matching remains the target C++ repository's original `tools/match.py`, with the original source/include/flag restrictions and compiler environment.
+In **Settings → Agents → Harness profile**, choose **Combined matching (beta)** for an agent, confirm, save, and restart Fleet. No startup command or environment variable is required. Other agents keep their own profiles. To turn the experiment off, choose the previous profile and restart.
+
+The beta uses Extended context without Rust retrieval. Both matching loops get its evidence and diagnostics; for candidate combinations and narrow local alternatives, also select **Run settings → Search mode → Multiple variants per reply**. The existing `LSC4_COMBINED_BETA=1` override remains available for benchmark runs using either existing Extended context profile. The default fleet path remains the control. The combined treatment only offers additional evidence or tightly bounded alternatives; canonical matching remains the target C++ repository's original `tools/match.py`, with the original source/include/flag restrictions and compiler environment.
 
 ## Reference crosswalk and exclusions
 
