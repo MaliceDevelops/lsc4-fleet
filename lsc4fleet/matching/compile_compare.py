@@ -234,12 +234,30 @@ def global_keys(insns):
     return keys, hold
 
 
+TABLE = re.compile(r'lwz r(1[6-9]|2[0-3]), (-?(?:0x)?[0-9a-f]+)\(r(\d+)\)$')   # an image address, read as an instruction
+EMPTY = '.long 0x00000000'   # ours there: the linker fills it in
+
+
+def table_rows(mine, theirs, base):
+    """Where the game's words are a switch's jump table: {index} in theirs. A table holds addresses inside this function,
+    which its listing shows as `lwz r16, 0x257c(r21)`, where ours has an empty word. Empty when ours has no such word:
+    then the game's are instructions."""
+    found = set()
+    if base is not None and EMPTY in mine:
+        for j, text in enumerate(theirs):
+            if m := TABLE.match(text.partition('   <- ')[0]):   # (without match.py's reason)
+                to = 0x80000000 | int(m[1]) << 21 | int(m[3]) << 16 | int(m[2], 0) & 0xffff
+                if base <= to < base + 4 * len(theirs) and to % 4 == 0:
+                    found.add(j)
+    return found
+
+
 @lru_cache(maxsize=32)
 def aligned(out):
     """(instructions that line up, the longer side's count, difference lines) from match.py's listing, lined up by
     instruction rather than by position: one extra instruction near the top is one line, not every word after it.
     Local branch destinations are checked after alignment. A pair match.py marks equal counts
-    as equal wherever it lines up."""
+    as equal wherever it lines up, and so does a jump table's entry, unless match.py marks that very pair."""
     mine, theirs, same, marked = [], [], set(), set()
     base = None
     for l in out.splitlines():
@@ -259,7 +277,11 @@ def aligned(out):
     if not theirs:
         return 0, 0, []
     mk, ph = global_keys(mine)
-    sm = difflib.SequenceMatcher(None, mk, global_keys(theirs)[0], autojunk=False)
+    tk, tables = global_keys(theirs)[0], table_rows(mine, theirs, base)
+    if tables:
+        mk = [EMPTY if t == EMPTY else k for t, k in zip(mine, mk)]
+        tk = [EMPTY if j in tables else k for j, k in enumerate(tk)]
+    sm = difflib.SequenceMatcher(None, mk, tk, autojunk=False)
     lines, eq = [], 0
     edits = sm.get_opcodes()
     mapping = {i+k: j+k for op, i, end, j, stop in edits
@@ -273,7 +295,8 @@ def aligned(out):
                         if a.startswith('b') and (i != j or i in marked) else '')
                 if jump:
                     lines.append(jump)
-                elif branch_key(a) == branch_key(b) or ph[i] or a in same:
+                elif (branch_key(a) == branch_key(b) or ph[i] or a in same
+                      or a == EMPTY and j in tables and not (i == j and i in marked)):
                     eq += 1
                 else:
                     lines.append('+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), a, b))

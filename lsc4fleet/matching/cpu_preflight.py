@@ -1,8 +1,9 @@
 """Bounded CPU-only candidates; no matching, provider calls, or fixture knowledge here.
 
-The edits are the C++ repo's tools/trick_pass.py ones (#1590). There one edit at one place matched 17 of its 1,100
-near misses (#1577, #1582) that thousands of searched variants had not. Each keeps the function's meaning and changes
-what cl numbers, reloads or keeps in registers: a local bound to a const reference to a cast temporary (9 of the
+The edits are the C++ repo's rewordings: tools/reword.py, called trick_pass.py until its #1710. There one edit at one
+place matched 17 of its 1,100 near misses (#1577, #1582) that thousands of searched variants had not, and four newer
+kinds that need a syntax tree (TREE_KINDS, the rewordings/ folder) matched 20 more (#1710). Each keeps the function's
+meaning and changes what cl numbers, reloads or keeps in registers: a local bound to a const reference to a cast temporary (9 of the
 17), `volatile` on one global or field (3), `__restrict` on one pointer local, unused int locals, a callee declared
 as matched files declare it, a callee's integer widths, a local copied through a temporary. candidates() takes the
 kinds in turn in that order, each at every place it fits, then two edits of different kinds together."""
@@ -10,13 +11,17 @@ import collections
 import itertools
 import random
 import re
+from lsc4fleet.matching import rewordings
 
 
 MAX_BUILDS = 60   # compiles a row tries before its first model call (one match.py refuses counts; a source the
                   # fleet's own checks refuse, or one already built, isn't tried)
+END_BUILDS = 60   # and after its last one, on its best source. Of 35 known solves, 31 came within 60 compiles, 34 within 120
 KINDS = ('constref', 'volatile', 'restrict', 'dummies', 'borrow', 'functype', 'tempcopy')
+TREE_KINDS = ('callargs', 'fieldptr', 'floatconst', 'floatsplit')   # modules of rewordings/, most matches first
+TREE_EACH = 60   # of one of those kinds at most, as reword.py's --cap
 PAIR_KINDS = ('constref', 'volatile', 'restrict', 'dummies', 'borrow', 'tempcopy', 'refvar', 'swapdecl')
-PAIR_EACH, PAIRS = 40, 150   # trick_pass's: pairs from the first 40 edits of each kind, at most 150
+PAIR_EACH, PAIRS = 40, 150   # reword.py's: pairs from the first 40 edits of each kind, at most 150
 Edit = collections.namedtuple('Edit', 'kind label start stop new')
 Line = collections.namedtuple('Line', 'start code ctx fn')   # code: without its end, comments and strings blanked
 _NONCODE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
@@ -291,18 +296,28 @@ def _apply(source, edits):
     return source
 
 
-def candidates(source, symbol='', borrowed=None):
+def _tree_edits(kind, source, addr, symbol):
+    """[(source, label)] from one module of rewordings/. One that fails on a source takes nothing from the others."""
+    try:
+        return [(text, label) for label, text in rewordings.edits(kind, source, addr, symbol)[:TREE_EACH]]
+    except Exception:
+        return []
+
+
+def candidates(source, symbol='', borrowed=None, addr=''):
     """(source, label) for each single edit, the kinds in turn (each one's first place, then each one's second...),
-    then pairs of edits of different kinds that don't overlap. borrowed: forms() of matched files' declarations."""
+    then pairs of KINDS' edits that don't overlap. borrowed: forms() of matched files' declarations. addr: the row's,
+    for TREE_KINDS; without it, or without the parser, only KINDS."""
     edits = _edits(source, symbol, borrowed or {})
     if edits is None:
         return
     seen = {source}
-    for group in itertools.zip_longest(*(edits[k] for k in KINDS)):
-        for e in filter(None, group):
-            if (text := _apply(source, [e])) not in seen:
+    tree = [] if not addr or rewordings.missing() else [_tree_edits(k, source, addr, symbol) for k in TREE_KINDS]
+    for group in itertools.zip_longest(*tree, *([(_apply(source, [e]), e.label) for e in edits[k]] for k in KINDS)):
+        for text, label in filter(None, group):
+            if text not in seen:
                 seen.add(text)
-                yield text, e.label
+                yield text, label
     pool = [e for k in PAIR_KINDS for e in edits[k][:PAIR_EACH]]
     pairs = [(a, b) for a, b in itertools.combinations(pool, 2)
              if a.kind != b.kind and (a.stop <= b.start or b.stop <= a.start)]

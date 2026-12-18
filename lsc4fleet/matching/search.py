@@ -68,8 +68,9 @@ def describe_budget(info, passes=2, rounds=8):
     if info.get('early_stop'):
         runs += (' (a row below %d%% stops after %d without a better score or %d in all, any row after %d hours)'
                  % (100 * CLOSE, info['early_stop'], max(GIVEUP, info['early_stop']), LONGEST // 3600))
-    if info.get('cpu_preflight') is True:
-        runs += (' (optional Docker CPU preflight: up to %d extra builds on a close seed)' % cpu_preflight.MAX_BUILDS)
+    if info.get('cpu_preflight') is True and runner.boxed():
+        runs += (' (and, on a close source, up to %d rewordings before the first reply and %d after the last)'
+                 % (cpu_preflight.MAX_BUILDS, cpu_preflight.END_BUILDS))
     beta = config.combined_beta(config.harness_profile(info))
     sources = VARIANTS + (beta_variants.MAX_COMPOSITIONS + 1 if beta else 0)
     return (('%s, plus up to %d more while its score is still rising; up to %d sources per reply '
@@ -424,8 +425,10 @@ def borrowed(wt, src):
     return cpu_preflight.forms(text)
 
 
-def preflight(args, row, best, files):
-    """Try the C++ repo's trick_pass.py edits on a comparable close miss, preserving Search's model budget."""
+def preflight(args, row, best, files, most=cpu_preflight.MAX_BUILDS):
+    """Try the C++ repo's rewordings on a comparable close miss, up to most of them, without spending the model's compile
+    budget: (best, whether any was tried, tries, builds). Both loops run it before the first reply and after the last.
+    files: what the row has compiled, which isn't built again: a second pass on one source goes on from the first."""
     n, addr, _, _ = row
     _, src, sym, flags, out = best
     eq, tot, exact = compile_compare.score(out)
@@ -436,11 +439,11 @@ def preflight(args, row, best, files):
         return best, False, 0, 0
     attempts = builds = 0
     try:
-        tries = list(cpu_preflight.candidates(src, sym, borrowed(args.wt, src)))
+        tries = list(cpu_preflight.candidates(src, sym, borrowed(args.wt, src), addr))
     except Exception:   # this optional pass cannot take over the stock loop (none in the C++ repo's 36,330 files)
         tries = []
     for variant, name in tries:
-        if attempts >= cpu_preflight.MAX_BUILDS:
+        if attempts >= most:
             break
         key = variant.strip(), sym, flags
         if key in files or refused(variant) or compile_compare.team_refused(args.wt, variant, addr):
@@ -650,6 +653,13 @@ def _work_row(args, guide, matched, row, info, profile, beta):
             best = (s.best.rank, s.best.src, s.best.sym, s.best.flags, s.best.out)
             write('%s/%s.cpp' % (d, addr), s.best.src)
         exact = bool(won)
+    if info.get('cpu_preflight') is True and not exact and not skipped and not note:
+        last = best[1]
+        best, began, tried, built = preflight(args, row, best, files, cpu_preflight.END_BUILDS)
+        cpu_started, cpu_attempts, cpu_builds = cpu_started or began, cpu_attempts + tried, cpu_builds + built
+        if best[1] != last:
+            s.add(best[1], best[2], best[3], 'rewording', best[4], base=last, counts=False)
+            write('%s/%s.cpp' % (d, addr), best[1])
     if talk:
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(talk.log, f, indent=1)

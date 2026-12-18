@@ -56,7 +56,63 @@ class PreflightTests(unittest.TestCase):
         self.assertFalse(next(e for e in events if e['what'] == 'cpu_preflight_result')['exact'])
         self.assertEqual(checked.call_count, tried)
 
-    def test_never_on_default_no_box_no_seed_or_restart(self):
+    def test_after_the_last_reply_it_rewords_the_best_source(self):
+        best = 'void f() {\n    int b = 2;\n    consume(b);\n}'
+        for loop in ('search', ''):
+            with self.subTest(loop=loop or 'one file per reply'):
+                def cpu(wt, name, raw, sym, flags, *, require_sandbox):
+                    won = b'const int& b = (int)(2);' in raw
+                    return stock.compiled(stock.listing(WANT if won else NEAR, WANT))
+
+                def build(wt, src, addr, sym, flags):
+                    return stock.listing(NEAR, WANT)
+                with (patch.object(search.runner, 'boxed', return_value='docker'),
+                      patch.object(search, 'borrowed', return_value={}),
+                      patch.object(compile_compare, 'compile_bytes', side_effect=cpu)):
+                    r, messages, events = self.one_row(loop, [stock.reply(best)], build)
+                self.assertTrue(messages)   # the model had its turn first
+                self.assertEqual(r.get('loop', ''), loop)
+                self.assertTrue(r['exact'])
+                self.assertIn('const int& b = (int)(2);', r['src'])
+                self.assertGreater(r['cpu_preflight_builds'], 0)
+                self.assertEqual([e['what'] for e in events][-2:], ['cpu_preflight_result', 'done'])
+
+    def one_row(self, loop, answers, build):
+        work = stock.harness.work
+
+        def run(args, guide, matched, row):
+            stock.harness.BACKENDS['w']['loop'] = loop
+            return work(args, guide, matched, row)
+        with patch.object(stock.harness, 'work', run):
+            return stock.Tests.run_row(self, answers, compiler=build, cpu_preflight=True, runs=2, rounds=2)
+
+    def test_a_second_pass_goes_on_where_the_first_stopped(self):
+        src = 'void f() {\n' + ''.join('    int a%d = %d;\n    consume(a%d);\n' % (k, k, k) for k in range(20)) + '}'
+        built, files = [], {}
+        out = stock.compiled(stock.listing(NEAR, WANT))
+
+        def cpu(wt, name, raw, sym, flags, **kw):
+            built.append(raw)
+            return out
+        with (patch.object(search.runner, 'boxed', return_value='docker'), patch.object(search, 'borrowed', return_value={}),
+              patch.object(search.model_calls, 'log_event'), patch.object(compile_compare, 'compile_bytes', side_effect=cpu)):
+            for most in (10, 15):
+                search.preflight(stock.types.SimpleNamespace(wt=''), ('-', ADDR, 64, ''),
+                                 (compile_compare.rank(out), src, 'f', '/O2', out), files, most)
+        self.assertEqual((len(built), len(set(built))), (25, 25))
+
+    def test_rewordings_that_need_the_parser(self):
+        src = ('struct O { int a; int b; };\nvoid Sub_82000008(O* o, int a, int b);\n'
+               'void Sub_82000004(O* o) {\n    Sub_82000008(o, o->a, o->b);\n}\n')
+        labels = [label for _, label in cpu_preflight.candidates(src, 'Sub_82000004', addr=ADDR)]
+        self.assertTrue(labels[0].startswith('callargs'))
+        self.assertFalse([k for _, k in cpu_preflight.candidates(src, 'Sub_82000004') if k.startswith('callargs')])   # no address
+        with patch.object(cpu_preflight.rewordings, 'missing', return_value='tree-sitter'):
+            self.assertFalse([k for _, k in cpu_preflight.candidates(src, 'Sub_82000004', addr=ADDR) if k.startswith('callargs')])
+        with patch.object(cpu_preflight.rewordings, 'edits', side_effect=RuntimeError):   # one that fails costs only itself
+            self.assertTrue(list(cpu_preflight.candidates(src, 'Sub_82000004', addr=ADDR)))
+
+    def test_never_when_off_no_box_no_seed_or_restart(self):
         for kw in ({'enabled': False}, {'boxed': False}, {'seed': None},
                    {'carry': {'cpu_preflight_started': True, 'cpu_preflight_attempts': 2,
                               'cpu_preflight_builds': 1}}):
