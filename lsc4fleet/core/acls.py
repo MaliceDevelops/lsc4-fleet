@@ -55,7 +55,7 @@ def guarded():
              pinning.RUN]
             + [config.STATE + '/' + f for f in ('map_key.json', 'map_pc.json', 'map_wait.json', 'tools_seen.json')]
             + [d + s for d in (config.CPP_CLONE, config.RUST_CLONE) for s in ('', '/.git', '/.git/hooks', '/.git/config', '/tools')]
-            + sorted(p.replace('\\', '/') for g in ('*.py', 'lsc4fleet/*.py', 'lsc4fleet/*/*.py', '*.cmd', '*.sh',
+            + sorted(p.replace('\\', '/') for g in ('*.py', 'lsc4fleet/*.py', 'lsc4fleet/*/*.py', 'lsc4fleet/*/*/*.py', '*.cmd', '*.sh',
                                                     'scripts/*', 'sandbox/*', 'requirements.txt', 'portal/*',
                                                     'portal/css/*', 'portal/logos/*', 'portal/js/*',
                                                     'portal/js/*/*.js', 'portal-src/*', 'portal-src/*/*.ts',
