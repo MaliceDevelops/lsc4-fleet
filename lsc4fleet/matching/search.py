@@ -18,7 +18,7 @@ Tests: python -I tests/test_search.py"""
 import collections, itertools, json, os, re, sys, time
 from lsc4fleet.core import config, source_rules
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness
-from lsc4fleet.matching import harness_feedback, tricks
+from lsc4fleet.matching import beta_variants, harness_feedback, tricks
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -67,8 +67,14 @@ def describe_budget(info, passes=2, rounds=8):
     if info.get('early_stop'):
         runs += (' (a row below %d%% stops after %d without a better score or %d in all, any row after %d hours)'
                  % (100 * CLOSE, info['early_stop'], max(GIVEUP, info['early_stop']), LONGEST // 3600))
-    return ('%s, plus up to %d more while its score is still rising; up to %d sources per reply and %d replies per row%s'
-            % (runs, STRETCH, VARIANTS, most_replies(info, passes, rounds), '; then, for a row at most %d instructions short, up to %d tries '
+    beta = config.harness_profile(info) in config.FRONTIER_PROFILES and os.environ.get('LSC4_COMBINED_BETA') == '1'
+    sources = VARIANTS + (beta_variants.MAX_COMPOSITIONS + 1 if beta else 0)
+    return (('%s, plus up to %d more while its score is still rising; up to %d sources per reply '
+             'and %d replies per row%s%s')
+            % (runs, STRETCH, sources, most_replies(info, passes, rounds),
+               (' (combined beta: up to two reply compositions and one local alternative after ordinary sources, '
+                'all within the row budget)') if beta else '',
+               '; then, for a row at most %d instructions short, up to %d tries '
                'that only add compiler barriers, without the model' % (GAP, local) if local else ''))
 
 
@@ -125,6 +131,74 @@ def candidates(reply, limit):
             wrong.append('Variant %d was not used: %s' % (k, str(e)[:160]))
     wrong += dict.fromkeys(filter(None, (refused(s) for s, _ in out)))
     return [(s, w) for s, w in out if not refused(s)], sym, flags, wrong
+
+
+PPC_ADD = re.compile(r'(add\.?) (r(?:[12]?\d|3[01])), (r(?:[12]?\d|3[01])), (r(?:[12]?\d|3[01]))')
+
+
+def primitive_kind(out, sym, flags):
+    """Route a near miss from measured, same-parent evidence only; this cannot rank or accept it."""
+    verdict = compile_compare.score(out)
+    s = compile_compare.beta_verifier.listing(out, verdict)
+    if not s or (s.symbol, s.flags) != (sym, flags) or s.exact or not s.marks or len(s.mine) != len(s.game):
+        return ''
+    a, at, _ = compile_compare.aligned(out)
+    if not 0 < at - a <= GAP:
+        return ''
+    # The entire instruction stream must have the same mnemonic at every position, and a terminal blr.
+    # A positional pairing is not evidence of a local relationship across a control-flow boundary.
+    if (s.mine[-1] != 'blr' or s.game[-1] != 'blr' or
+            any(x.partition(' ')[0] != y.partition(' ')[0] or x.startswith(('.', 'b'))
+                for x, y in zip(s.mine[:-1], s.game[:-1]))):
+        return ''
+    for i in s.marks:
+        l, r = PPC_ADD.fullmatch(s.mine[i]), PPC_ADD.fullmatch(s.game[i])
+        if (l and r and l.groups()[:2] == r.groups()[:2] and l[3] != l[4] and
+                (l[3], l[4]) == (r[4], r[3])):
+            return 'unsigned-add-shift'
+    # Strong conservative stack signal: only simple r1 loads/stores differ, same opcode and data
+    # register. Skip SP writes and update forms rather than mixing two possibly different frames.
+    stack = compile_compare.structural_feedback
+    for i in s.marks:
+        x, y = stack.stack_access(s.mine[i]), stack.stack_access(s.game[i])
+        if not x or not y or x[:2] != y[:2] or x[2] == y[2]:
+            return ''
+    if any(re.match(r'\S+ r1(?:,|$)', x) or x.partition(' ')[0].endswith(('u', 'ux')) for x in s.mine):
+        return ''
+    if stack.stack_relations(s.mine, s.game, [('replace', 0, len(s.mine), 0, len(s.game))]):
+        return 'declaration-order'
+    return ''
+
+
+def beta_extras(reply, few, ordinary, files, sym, options, veto):
+    """Extra (source, reason, family) for this reply. Called *after* ordinary compiles on this reply.
+
+    Only options in the existing row policy may be consulted (no alternate build just for evidence).
+    Cached files and the normal per-flag compile accounting in work_row remain authoritative.
+    """
+    src = harness.parse_reply(reply)[0]
+    if not ordinary or src != ordinary[0][0]:  # a legal variant that removed a refusal isn't the reply's base
+        return
+    seen = {s.strip() for s, _ in ordinary}
+    if few >= 3:
+        axes = []
+        for m in itertools.islice(VARIANT.finditer(reply), few - 1):
+            block = m.group(1)
+            try:
+                axes.append(json.loads(block) if len(block) <= 32 * 1024 else None)
+            except (ValueError, RecursionError):
+                axes.append(None)  # preserve variant indices without interpreting a malformed axis
+        for text, why in beta_variants.compositions(src, axes, veto=veto):
+            if text.strip() not in seen:
+                seen.add(text.strip())
+                yield text, why, 'composition'
+    for option in options:
+        kind = primitive_kind(files.get((src.strip(), sym, option), ''), sym, option)
+        if kind:
+            for text, why in beta_variants.primitive_variants(src, kind=kind, veto=veto):
+                if text.strip() not in seen:
+                    yield text, why, 'primitive'
+                    return
 
 
 Trial = collections.namedtuple('Trial', 'n rank src sym flags why out base')   # base: the file it was a variant of
@@ -320,19 +394,29 @@ def work_row(args, guide, matched, row):
     frontier = profile in config.FRONTIER_PROFILES
     hints = tricks.Hints(frontier)
     seen = {'src': files}
-    best = seeds.seed(args, addr, seen) if args.seed else (-1.0, None, None, None, '')
+    beta = frontier and os.environ.get('LSC4_COMBINED_BETA') == '1'
+    limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
+    used = min(getattr(args, 'used', 0), limit)   # compiles before a restart count, including for the optional sibling
+    pin = getattr(args, 'row_pin', None)
+    carry = getattr(args, 'carry', None) or {}   # fleet.history: what it had before a restart
+    sibling = {'sibling_row': (size, pin)} if beta and pin and used < limit and most > carry.get('replies', 0) else {}
+    if sibling:
+        seen['sibling_budget'] = 1
+    best = seeds.seed(args, addr, seen, **sibling) if args.seed else (-1.0, None, None, None, '')
+    sibling_runs = seen.get('sibling_probes', 0)
     s = Search(files, frontier)
     if best[1]:
         s.add(best[1], best[2], best[3], 'your best source from before', best[4], counts=False)
-    start, probes, told = best[0], len(files), set()
-    carry = getattr(args, 'carry', None) or {}   # (fleet.history: what it had before a restart)
+    # Ordinary historical seed recompiles retain baseline treatment. The opt-in speculative sibling is
+    # NOT a free seed or an excuse to enter the rising-score stretch; charge its actual build exactly once.
+    s.runs += sibling_runs
+    start, probes, told = best[0], len(files) - sibling_runs, set()
+    extras_built = {'composition': 0, 'primitive': 0}
     model_calls.log_event(args, 'start', addr, n, best=best, out=best[4],   # (the portal's counts go on from carried)
                           **({'carried': [getattr(args, 'used', 0), carry.get('replies', 0)]} if carry else {}))
-    limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
     # a big `runs` buys more fresh starts, not longer stuck ones, and more of them before the row counts as done
     stale = max(STALE, limit // 15)
     stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= harness.O1_FROM else VARIANTS
-    used = min(getattr(args, 'used', 0), limit)   # compiles it had before the fleet restarted: they count
     limit, early = max(limit - used, per), False
     replies = quiet = blank = 0
     if carry:   # a restart goes on where the row was: replies, streak without a better score (s.runs - s.rose), time
@@ -365,16 +449,30 @@ def work_row(args, guide, matched, row):
         replies += 1
         tried, sym, flags, notes = candidates(reply, few)
         new, fresh, top = 0, 0, None
-        for k, (src, why) in enumerate(tried):
-            for option in ([flags, '/O1'] if flags == '/O2' and int(addr, 16) >= harness.O1_FROM else [flags]):
+        options = [flags, '/O1'] if flags == '/O2' and int(addr, 16) >= harness.O1_FROM else [flags]
+
+        def sources():
+            for src, why in tried:
+                yield src, why, ''
+            if beta and tried and new < left:
+                veto = lambda x: compile_compare.team_refused(args.wt, x, addr) or source_rules.repo_reach(args.wt, x)
+                yield from beta_extras(reply, few, tried, files, sym, options, veto)
+
+        for k, (src, why, family) in enumerate(sources()):
+            if family and new >= left:
+                break
+            for option in options:
                 if (src.strip(), sym, option) in files:
-                    notes.append('`%s` is a file you sent before; it was not compiled again.' % (why or 'the file'))
-                    s.flat, s.repeats = s.flat + 1, s.repeats + 1
+                    if not family:  # a skipped automatic proposal isn't a repeated model idea
+                        notes.append('`%s` is a file you sent before; it was not compiled again.' % (why or 'the file'))
+                        s.flat, s.repeats = s.flat + 1, s.repeats + 1
                     continue
                 if new >= left:
                     break
                 t, same = s.add(src, sym, option, why, compile_compare.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
                 new += 1
+                if family:
+                    extras_built[family] += 1
                 fresh += same is None and bool(compile_compare.score(t.out)[1])
                 if s.best is t and t.rank > best[0]:
                     best = (t.rank, src, sym, option, t.out)
@@ -397,6 +495,10 @@ def work_row(args, guide, matched, row):
         elif top:
             notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why,
                          compile_compare.feedback(top.out, packet, frontier=frontier)))
+        if beta and top and fresh and not exact:
+            # Contrast only an already-built, identical source/symbol under two *observed* flags.
+            # A repeated reply gets no repeat note; don't issue a build to fill a missing side.
+            notes.append(compile_compare.beta_flag_note(files, top.src, top.sym, top.flags, frontier=frontier))
         key = harness_feedback.fingerprint([l for l in top.out.splitlines() if compile_compare.ROW.match(l)]) if top else ''
         model_calls.log_event(args, 'compile' if new else 'repeat' if tried else 'empty' if not reply.strip()
                               else 'banned' if harness.parse_reply(reply)[0] and sym else 'format',
@@ -439,12 +541,15 @@ def work_row(args, guide, matched, row):
              listings=len(s.listings), before=s.best.base if exact and s.best else None,
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3],
              early=early, tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[:ideas][-12:]])
+    beta_stats = dict(sibling_probes=sibling_runs, beta_composition_runs=extras_built['composition'],
+                      beta_primitive_runs=extras_built['primitive']) if beta else {}
+    r.update(beta_stats)
     if skipped:
         r['skipped'] = skipped
     else:
         seeds.save_miss(d, r)
     model_calls.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
-                **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
+                **beta_stats, **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
                                       'seed_probes', 'restarts',
                                       'local_runs', 'local', 'listings')})
     if exact:

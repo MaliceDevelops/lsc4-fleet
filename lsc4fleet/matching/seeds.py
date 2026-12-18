@@ -84,7 +84,7 @@ def metadata(path, src):
     return {}
 
 
-def seed(args, addr, seen=None):
+def seed(args, addr, seen=None, *, sibling_row=None):
     """The best earlier source for addr (any worker's, or a saved near miss: state/nearmiss/<ADDR>-*best.cpp and
     maple-tools/nearmiss/<ADDR>-*.cpp, Codex's included; or the one the team shares, near_shared), compiled now:
     (ratio, src, sym, flags, out). Each is compiled as <ADDR>.cpp, since match.py reads the address from the file name
@@ -132,6 +132,24 @@ def seed(args, addr, seen=None):
                 best = (compile_compare.rank(out), src, sym, flags, out)
             if exact:
                 return best
+    # Callers reserve one normal compile and supply the row's extent/pin only on an opted-in frontier row.
+    # Always try the ordinary prior, shared, and local seeds first; an exact prior never incurs another probe.
+    if (sibling_row and seen.get('sibling_budget', 1) > 0 and not seen.get('sibling_probes')
+            and os.environ.get('LSC4_COMBINED_BETA') == '1'):
+        from lsc4fleet.matching import beta_sibling_seed
+        trial = beta_sibling_seed.candidate(args.wt, addr, *sibling_row)
+        if trial:
+            src, sym, flags, donor = trial
+            key = (src.strip(), sym, flags)
+            if key not in files and not source_rules.banned(src) and source_rules.includes_ok(src):
+                seen['sibling_probes'], seen['sibling_donor'] = 1, donor
+                out = compile_compare.compile_text(args.wt, src, addr, sym, flags)
+                eq, total, exact = compile_compare.score(out)
+                if exact and (eq != total or 4 * total != sibling_row[0]):
+                    out = 'error: sibling comparison did not cover exactly the pinned function extent\n'
+                files[key] = out
+                if compile_compare.score(out)[1] and compile_compare.rank(out) > best[0]:
+                    best = (compile_compare.rank(out), src, sym, flags, out)
     seen['attempts'] = attempts(*groups)
     return best
 

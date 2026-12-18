@@ -106,6 +106,10 @@ def parse_reply(text):
     return (blocks[-1] if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2')
 
 
+class _CapturePin(list):
+    """Starts empty (pin as normal); populated only after the base listing passes validation."""
+
+
 def packet(wt, n, addr, size, hint, matched, row_pin=None, frontier=False):
     pin = row_pin or tools_hold.pin_rows()
     command = [PY, '-I', HERE + '/scripts/gx.py', addr, '--no-ghidra', '--size', str(size), '--row-pin', *pin]
@@ -116,6 +120,8 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None, frontier=False):
             or any(int(line[:8], 16) != pc for line, pc in zip(words, range(a0, end, 4)))):
         raise RuntimeError('Incomplete or inconsistent listing for %s (%d words, expected %d bytes). '
                            'Check the game image and batch index.' % (addr, len(words), size))
+    if isinstance(row_pin, _CapturePin):
+        row_pin[:] = pin
     try:
         image = open(runner.image(), 'rb')
     except (KeyError, OSError):
@@ -137,8 +143,18 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None, frontier=False):
 def profile_packet(wt, row, matched, row_pin, profile):
     """Common prompt for both loops and grouped helpers. Optional text never affects the listing checks."""
     n, addr, size, hint = row
-    text = packet(wt, n, addr, size, hint, matched, row_pin, profile in config.FRONTIER_PROFILES)
+    frontier = profile in config.FRONTIER_PROFILES
+    beta = frontier and os.environ.get('LSC4_COMBINED_BETA') == '1'
+    if beta and not row_pin:
+        row_pin = _CapturePin()  # standalone/grouped helpers: reuse packet()'s validated pin, never re-fetch it
+    text = packet(wt, n, addr, size, hint, matched, row_pin, frontier)
     skipped = harness_feedback.cannot_match(text)
+    if beta and not skipped:
+        from lsc4fleet.matching import beta_context, beta_switch
+        # Both helpers receive only the original checked packet. The optional sections never affect a skip decision.
+        extra = (beta_context.format_context(wt, addr, size, matched, row_pin, text),
+                 beta_switch.format_switch_notes(text))
+        text += ''.join('\n\n' + part for part in extra if part)
     rust = rust_context.note(addr) if profile in config.RUST_PROFILES and not skipped else ''
     return text + rust, skipped, len(rust)
 
@@ -176,7 +192,14 @@ def work_row(args, guide, matched, row):
     frontier = profile in config.FRONTIER_PROFILES
     hints = tricks.Hints(frontier)
     seen = dict(frontier=frontier)
-    best = seeds.seed(args, addr, seen) if args.seed else (-1.0, None, None, None, '')
+    beta = frontier and os.environ.get('LSC4_COMBINED_BETA') == '1'
+    row_pin = getattr(args, 'row_pin', None)
+    seed_args = {}
+    if beta and args.seed and args.rounds > 0 and args.passes > 0 and row_pin:
+        seen['sibling_budget'] = min(args.rounds, limit)
+        seed_args = {'sibling_row': (size, row_pin)}  # no network or new pin lookup solely for an optional seed
+    best = seeds.seed(args, addr, seen, **seed_args) if args.seed else (-1.0, None, None, None, '')
+    sibling_probes = seen.get('sibling_probes', 0)
     start = best[0]
     probes = len(seen.get('src', {}))
     trial = getattr(args, 'seed_ab', False) or os.path.isfile(os.path.join(STATE_DIR, 'seed-ab.enabled'))
@@ -192,7 +215,7 @@ def work_row(args, guide, matched, row):
     compact = compact_trial and harness_feedback.compact_arm(addr, band)
     replies, pass_replies, skipped, rust_chars = 0, [], '', 0
     if not compile_compare.score(best[4])[2]:
-        first, skipped, rust_chars = profile_packet(args.wt, row, matched, getattr(args, 'row_pin', None), profile)
+        first, skipped, rust_chars = profile_packet(args.wt, row, matched, row_pin, profile)
     for pass_no in range(args.passes):
         if compile_compare.score(best[4])[2] or skipped:
             break
@@ -211,21 +234,25 @@ def work_row(args, guide, matched, row):
         runs, empty, hist, extra, rnd = 0, 0, [], 0, 0
         seen.update(hist=hist, pass_no=pass_no+1, previous=None if reset else best[1], pivots=0,
                     packet=packet_text, compact=bool(compact and pass_no), reset=reset)
+        # A new sibling probe is a real build. In the first pass it spends a nominal round AND a compile,
+        # even under a one-round benchmark; don't create an extra model attempt at the tighter limit.
+        debit = sibling_probes if pass_no == 0 else 0
+        pass_rounds, pass_limit = args.rounds - debit, limit - debit
         while True:
             rnd += 1
-            if rnd > args.rounds or runs >= limit:
-                if not more(hist, extra):
+            if rnd > pass_rounds or runs >= pass_limit:
+                if debit or not more(hist, extra):
                     rnd -= 1
                     break
                 extra += 1
-            left = max(limit-runs, 1)
-            remaining = max(args.rounds-rnd+1, 0)
+            left = max(pass_limit-runs, 1)
+            remaining = max(pass_rounds-rnd+1, 0)
             pivot = reserve(best, hist, seen, remaining, left)
             if pivot and seen['pivots'] == 1 and left == 2:
                 left = 1  # keep a compile for the second alternative
             msgs[-1]['content'] += hints.before_reply(addr, best)
             msgs[-1]['content'] += ('\nBase rounds left %d, base compiles left %d (including this attempt).'
-                                    % (remaining, max(limit-runs, 0)))
+                                    % (remaining, max(pass_limit-runs, 0)))
             if extra:
                 msgs[-1]['content'] += ' Extension %d/%d.' % (extra, EXTRA)
             if pivot:
@@ -242,7 +269,7 @@ def work_row(args, guide, matched, row):
             if exact or empty >= 2:
                 break
             # Opt-in trial only. Preserve any improvement and keep all of pass one.
-            if flat_arm and pass_no == 1 and rnd == 6 and best[0] <= pass_start and args.rounds > rnd and runs < limit:
+            if flat_arm and pass_no == 1 and rnd == 6 and best[0] <= pass_start and pass_rounds > rnd and runs < pass_limit:
                 flat_stopped = True
                 break
             if reset and rnd == 1:
@@ -263,6 +290,8 @@ def work_row(args, guide, matched, row):
              seed_trial=trial, seed_eligible=eligible, start_aligned=round(initial, 4),
              cached=seen.get('cached', 0), repeated=sum(v-1 for v in seen.get('lst', {}).values()),
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
+    beta_counts = {'sibling_probes': sibling_probes} if beta else {}
+    r.update(beta_counts)
     if skipped:
         r['skipped'] = skipped
     else:
@@ -272,7 +301,7 @@ def work_row(args, guide, matched, row):
                                     'pass_replies', 'compact_trial', 'compact',
                                     'flat_trial', 'flat_arm', 'flat_stopped',
                                     'seed_probes', 'seed_band', 'seed_arm', 'seed_resets',
-                                    'seed_trial', 'seed_eligible', 'start_aligned', 'cached', 'repeated')})
+                                    'seed_trial', 'seed_eligible', 'start_aligned', 'cached', 'repeated')}, **beta_counts)
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)
@@ -372,6 +401,8 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
         key = harness_feedback.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
         times = seen.get('lst', {}).get(key, 0)
         note = compile_compare.feedback(out, seen.get('packet', ''), repeated=times >= 3, frontier=seen.get('frontier', False))
+        if os.environ.get('LSC4_COMBINED_BETA') == '1' and seen.get('frontier'):
+            note += compile_compare.beta_flag_note(files, src, sym, flags, frontier=True, repeated=times >= 3)
         if not used:
             note = 'This is the exact file you sent before or a seed. Reused the result without compiling.\n' + note
         if flags != choices[0]:
