@@ -40,9 +40,11 @@ It works with:
   ([docs/HELPERS.md](docs/HELPERS.md));
 - a big model with a small daily allowance (OpenRouter's free models, say) as a helper: it claims nothing and gives
   each row your main agent misses one more try;
-- OpenCode's free models, through the OpenCode app (no key). OpenCode only serves them to its own agent. The fleet runs
-  it in an empty folder with none of your OpenCode settings, plugins or MCP servers (its home, data, cache and temp
-  folders are throwaway ones too, and it loads no plugin at all), and every tool denied but reading that empty folder.
+- OpenCode's free models, or your OpenCode Go subscription (`opencode-go/...` models), through the OpenCode app and its
+  saved sign-in. OpenCode only serves free models to its own agent. The fleet runs it in an empty folder with none of
+  your OpenCode settings, plugins or MCP servers (its home, cache and temp folders are throwaway ones, and it loads no
+  plugin at all), and every tool denied but reading that empty folder. It does use your OpenCode data folder, for the
+  sign-in, so the fleet's runs show up in your OpenCode history.
 
 ## CLI accounts and limits
 
@@ -245,8 +247,9 @@ With **Show my board on the LSC4 map** on, the map's Fleet tab shows this PC's v
   `exec --ephemeral --ignore-user-config`, a read-only sandbox, project instructions disabled and tools restricted.
   Codex manages sign-in in its own `CODEX_HOME`. The fleet no longer copies, links or writes its credentials.
   The fleet checks that the Codex code-mode host is off before submitting a prompt.
-  OpenCode runs with throwaway home, config, data, cache and temp folders: OpenCode 1.x with no plugins (`--pure`), and
-  OpenCode 2.x on a private server (`--standalone`) with ordered deny-all permissions. The Antigravity CLI
+  OpenCode runs with throwaway home, config, cache and temp folders: OpenCode 1.x with no plugins (`--pure`), and
+  OpenCode 2.x on a private server (`--standalone`) with ordered deny-all permissions. Its data folder is your own, for
+  its sign-in. The Antigravity CLI
   (`agy`) runs with a temporary profile linked to the CLI's saved session file. The fleet denies file, command,
   web page and MCP actions (its web search has no such
   switch: it sees only the prompt). `agy` is held to the same copy, signer (Google LLC) and admin settings-folder checks as
