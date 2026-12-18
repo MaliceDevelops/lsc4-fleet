@@ -8,12 +8,23 @@ saved source.
 Use it when the model's replies take much longer than a compile does: a slow or reasoning model, with
 [the Docker sandbox's open containers](DOCKER.md).
 
-### Local near-miss preflight (opt-in)
+### Rewording close misses
 
-Under **Run settings → Multiple variants per reply**, enable **Local near-miss preflight**, save and restart Fleet.
-It needs the configured Docker compiler sandbox. On a qualifying close seed, Fleet tries up to 60 extra
-local compiles before the first model request: the edits of the C++ repository's `tools/trick_pass.py`, which
-matched 17 of its 1,100 near misses with one edit each. In turn, each at every place it fits:
+A rewording says the same thing in C++ another way, so the compiler picks other registers or another order. Fleet tries
+them as local compiles, with no model call, when a source is close (same length, 80% lined up, or at most 8
+instructions off): up to 60 before the first model request and up to 60 on the best source after the last one. A source
+already compiled isn't built again, so a second pass on the same source goes on where the first stopped. Both
+loops do it.
+
+It is on by default and needs the configured Docker compiler sandbox; without one, nothing runs. To turn it off, use
+**Run settings → Reword close misses** (`"cpu_preflight": false` in `settings.json`), save and restart Fleet.
+
+The rewordings are those of the C++ repository's `tools/reword.py` (once `trick_pass.py`), which matched 37 near misses
+there (its #1577, #1582 and #1710). In turn, each at every place it fits:
+- a call's arguments named before the call;
+- a field reached through a pointer to it;
+- a float constant written out instead of read from a global;
+- one product of a sum computed first;
 - a local bound to a const reference to a cast temporary (`const float& x = (float)(e);`);
 - `volatile` on one global, field, local or read through a cast pointer;
 - `__restrict` on one pointer local;
@@ -22,13 +33,13 @@ matched 17 of its 1,100 near misses with one edit each. In turn, each at every p
 - a callee's integer parameter or return type;
 - a local copied through a temporary.
 
-Then two edits of different kinds together. A global, field or callee that no function in the file uses is
-left alone, and so is a local that a const reference can't hold (one that is changed or has its address
+Then two edits of different kinds together, the first four kinds left out. Those four read the source with tree-sitter
+(`lsc4fleet/matching/rewordings/`); without it, the others still run. A global, field or callee that no function in the
+file uses is left alone, and so is a local that a const reference can't hold (one that is changed or has its address
 taken). Fleet uses its normal source checks, the C++ repository's refusals, the pinned compiler and the stock
 EXACT verdict. It does not run the C++ repository's tool on the host, change the matching rules, shrink the
-prompt or reduce the normal search budget. If the pass cannot run or finds no exact match, the normal search
-continues; a better seed can carry forward. The option is off by default and does not apply to the one-file
-loop.
+prompt or reduce the normal search budget. If nothing matches exactly, the normal search continues from the better
+source, if there is one.
 
 ## Harness profiles
 

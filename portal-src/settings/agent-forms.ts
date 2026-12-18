@@ -111,9 +111,9 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   pr_rows: 'Send a PR for review after this many exact matches. Unfinished work continues in a draft.',
   ramp: 'Minutes to build up to full concurrency after a restart. Set 0 to start all jobs immediately.',
   loop: 'Choose whether the model sends one code file per reply or several versions to compile and compare.',
-  cpu_preflight: 'For a close starting source, try up to 60 one-line edits (the C++ repo\'s trick_pass.py kinds) ' +
-    'as local compiles in Docker before the first model reply. ' +
-    'Does not reduce the existing Search compile budget or change what the model sees if there is no improvement.',
+  cpu_preflight: 'On a close source, try other ways to write the same C++ (the C++ repo\'s reword.py): up to 60 ' +
+    'compiles before the first model reply and 60 after the last. On by default; needs the Docker sandbox. ' +
+    'Uses no model calls and does not reduce the compile budget.',
   cli_session: 'Keep one Claude chat open per function instead of sending the whole conversation again for every reply. ' +
     'Claude sees the same messages, and most of them are billed as cached input. Claude Code saves each chat on this PC ' +
     'while the function runs; Fleet deletes it afterwards.',
@@ -229,7 +229,7 @@ function runSettings(agent: AgentSettings, preset: Preset | undefined, cli: bool
   const fields = [
     helper ? helperFields(agent) : claimerFields(agent, cli),
     loop ? choiceHtml(agent, 'loop', 'Search mode', [['', 'One file per reply'], ['search', 'Multiple variants per reply']]) : '',
-    variants ? switchHtml(agent, 'cpu_preflight', 'Local near-miss preflight') : '',
+    loop ? switchHtml(agent, 'cpu_preflight', 'Reword close misses') : '',
     agent.connect === 'claude-cli' && loop ? switchHtml(agent, 'cli_session', 'One chat per function (beta)') : '',
     variants ? fieldHtml(agent, 'runs', 'Compile limit per function', 'type="number" min="1" max="1000"') : '',
     variants && !helper ? fieldHtml(agent, 'early_stop', 'Stop after stalled tries', 'type="number" min="0" max="1000"') : '',

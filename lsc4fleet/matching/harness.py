@@ -25,7 +25,8 @@ matches.csv line inserted in address order, and the row committed alone with the
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
-from lsc4fleet.matching import beta_verifier, claude_sessions, cli_limits, compile_compare, harness_feedback, model_calls
+from lsc4fleet.matching import beta_verifier, claude_sessions, cli_limits, compile_compare, cpu_preflight
+from lsc4fleet.matching import harness_feedback, model_calls
 from lsc4fleet.matching import row_commit, rust_context, seeds, siblings, tricks
 from lsc4fleet.core import source_rules
 from lsc4fleet.batches import tools_hold
@@ -222,6 +223,10 @@ def _work_row(args, guide, matched, row, profile, beta):
     replies, pass_replies, skipped, rust_chars = 0, [], '', 0
     if not compile_compare.score(best[4])[2]:
         first, skipped, rust_chars = profile_packet(args.wt, row, matched, row_pin, profile)
+    reword = BACKENDS.get(args.worker, {}).get('cpu_preflight') is True and not skipped and not note
+    cpu = [False, 0, 0]   # whether any rewording was tried, tries, builds
+    if reword:
+        best = reworded(args, row, best, seen, cpu, cpu_preflight.MAX_BUILDS)
     for pass_no in range(args.passes):
         if compile_compare.score(best[4])[2] or skipped:
             break
@@ -285,8 +290,10 @@ def _work_row(args, guide, matched, row, profile, beta):
         pass_replies.append(rnd)
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(msgs, f, indent=1)
+    if reword:
+        best = reworded(args, row, best, seen, cpu, cpu_preflight.END_BUILDS)
     eq, tot, exact = compile_compare.score(best[4])
-    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=rnd, runs=total, sym=best[2],
+    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=rnd, runs=total + cpu[2], sym=best[2],
              flags=best[3], src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3),
              harness_profile=profile, related_fixes=hints.picked, rust_chars=rust_chars,
              tried=[] if exact else [entry for _, entry in seen.get('history', [])],
@@ -298,6 +305,9 @@ def _work_row(args, guide, matched, row, profile, beta):
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
     beta_counts = {'sibling_probes': sibling_probes} if beta else {}
     r.update(beta_counts)
+    names = 'cpu_preflight_started', 'cpu_preflight_attempts', 'cpu_preflight_builds'
+    cpu_counts = dict(zip(names, cpu)) if cpu[0] else {}
+    r.update(cpu_counts)
     if skipped:
         r['skipped'] = skipped
     else:
@@ -307,11 +317,24 @@ def _work_row(args, guide, matched, row, profile, beta):
                                     'pass_replies', 'compact_trial', 'compact',
                                     'flat_trial', 'flat_arm', 'flat_stopped',
                                     'seed_probes', 'seed_band', 'seed_arm', 'seed_resets',
-                                    'seed_trial', 'seed_eligible', 'start_aligned', 'cached', 'repeated')}, **beta_counts)
+                                    'seed_trial', 'seed_eligible', 'start_aligned', 'cached', 'repeated')},
+              **beta_counts, **cpu_counts)
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)
     return r
+
+
+def reworded(args, row, best, seen, cpu, most):
+    """best, or a better source from search.preflight's rewordings of it; cpu's counts go up by what it tried."""
+    from lsc4fleet.matching import search   # (it imports this module)
+    last = best[1]
+    best, began, tried, built = search.preflight(args, row, best, seen.setdefault('src', {}), most)
+    cpu[:] = cpu[0] or began, cpu[1] + tried, cpu[2] + built
+    if best[1] != last:
+        with open('%s/%s/harness/%s.cpp' % (STATE_DIR, args.worker, row[1]), 'w', encoding='utf-8') as f:
+            f.write(best[1])
+    return best
 
 
 def alignment(best):

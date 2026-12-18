@@ -101,7 +101,7 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(config.load()['agents'][0]['loop'], 'search')
         settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight=True))))
         with patch.object(config, 'keys', return_value={}):
-            self.assertEqual([w['cpu_preflight'] for w in config.workers().values()], [False, True, False])
+            self.assertEqual([w['cpu_preflight'] for w in config.workers().values()], [True, True, True])   # on by default
         settings_api.save_settings(dict(agents=config.load()['agents']))
         self.assertTrue(next(a for a in config.load()['agents'] if a['name'] == 'first')['cpu_preflight'])
         settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight=False))))

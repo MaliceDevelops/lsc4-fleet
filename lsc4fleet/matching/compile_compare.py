@@ -234,13 +234,34 @@ def global_keys(insns):
     return keys, hold
 
 
+TABLE = re.compile(r'lwz r(1[6-9]|2[0-3]), (-?(?:0x)?[0-9a-f]+)\(r(\d+)\)$')   # an image address, read as an instruction
+EMPTY = '.long 0x00000000'   # ours there: the linker fills it in
+
+
+def table_rows(mine, theirs, base):
+    """Where the game's words are a switch's jump table: {index} in theirs. A table holds addresses inside this function,
+    which its listing shows as `lwz r16, 0x257c(r21)`, where ours has an empty word. Empty when ours has no such word:
+    then the game's are instructions."""
+    found = set()
+    if base is not None and EMPTY in mine:
+        for j, text in enumerate(theirs):
+            if m := TABLE.match(text.partition('   <- ')[0]):   # (without match.py's reason)
+                to = 0x80000000 | int(m[1]) << 21 | int(m[3]) << 16 | int(m[2], 0) & 0xffff
+                if base <= to < base + 4 * len(theirs) and to % 4 == 0:
+                    found.add(j)
+    return found
+
+
 @lru_cache(maxsize=32)
 def aligned(out):
     """(instructions that line up, the longer side's count, difference lines) from match.py's listing, lined up by
     instruction rather than by position: one extra instruction near the top is one line, not every word after it.
     Local branch destinations are checked after alignment. A pair match.py marks equal counts
-    as equal wherever it lines up."""
-    mine, theirs, same, marked = [], [], set(), set()
+    as equal wherever it lines up, and so does a jump table's entry, unless match.py marks that very pair. match.py's
+    reason for marking a pair (a call's target, the value a load reads: #1629) is kept out of the game's word, so it
+    can't move the alignment, and is said on that pair's line: its words can be equal but for the part the linker fills
+    in."""
+    mine, theirs, same, marked, notes = [], [], set(), set(), {}
     base = None
     for l in out.splitlines():
         if ROW.match(l):
@@ -248,8 +269,9 @@ def aligned(out):
                 base = int(l[3:11], 16)
             if l.startswith('**'):
                 marked.add(len(mine))
-            a, _, b = l[13:].partition(' | ')
-            a, b = a.strip(), b.strip()
+            a, b, why = harness_feedback.split_row(l)
+            if why and a and b:
+                notes[len(mine)] = why
             if a:
                 mine.append(a)
             if b:
@@ -259,11 +281,24 @@ def aligned(out):
     if not theirs:
         return 0, 0, []
     mk, ph = global_keys(mine)
-    sm = difflib.SequenceMatcher(None, mk, global_keys(theirs)[0], autojunk=False)
+    tk, tables = global_keys(theirs)[0], table_rows(mine, theirs, base)
+    if tables:
+        mk = [EMPTY if t == EMPTY else k for t, k in zip(mine, mk)]
+        tk = [EMPTY if j in tables else k for j, k in enumerate(tk)]
+    sm = difflib.SequenceMatcher(None, mk, tk, autojunk=False)
     lines, eq = [], 0
     edits = sm.get_opcodes()
     mapping = {i+k: j+k for op, i, end, j, stop in edits
                for k in range(min(end-i, stop-j))}
+
+    def pair(i, j):
+        line = '+0x%X: yours `%s` | the game\'s `%s`' % (4 * i, mine[i], theirs[j])
+        why = notes.get(i) if i == j and i in marked else ''   # a reason is about the pair at one position
+        if why:
+            value = harness_feedback.loaded(why)
+            line += (": yours loads %s, the game's %s" % value) if value else ' (match.py: %s)' % why
+        return line
+
     for op, i1, i2, j1, j2 in edits:
         if op == 'equal':   # same key: a real difference only in a part ours doesn't leave to the linker
             for k in range(i2 - i1):
@@ -273,20 +308,23 @@ def aligned(out):
                         if a.startswith('b') and (i != j or i in marked) else '')
                 if jump:
                     lines.append(jump)
-                elif branch_key(a) == branch_key(b) or ph[i] or a in same:
+                elif i == j and i in marked and i in notes:   # before the placeholder: the linker's part is what differs
+                    lines.append(pair(i, j))
+                elif (branch_key(a) == branch_key(b) or ph[i] or a in same
+                      or a == EMPTY and j in tables and not (i == j and i in marked)):
                     eq += 1
                 else:
-                    lines.append('+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), a, b))
+                    lines.append(pair(i, j))
             continue
         n = min(i2 - i1, j2 - j1)
-        lines += ['+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), mine[i1 + k], theirs[j1 + k]) for k in range(n)]
+        lines += [pair(i1 + k, j1 + k) for k in range(n)]
         lines += ['+0x%X: extra in yours: `%s`' % (4 * i, mine[i]) for i in range(i1 + n, i2)]
         lines += ['+0x%X: missing from yours (the game has): `%s`' % (4 * j, theirs[j]) for j in range(j1 + n, j2)]
     if not lines and marked and SUMMARY.search(out) and not score(out)[2]:
         # A masked key or unknown disassembly must never make a failure look perfect.
         for i in sorted(marked):
             if i < min(len(mine), len(theirs)):
-                lines.append("+0x%X: yours `%s` | the game's `%s`" % (4*i, mine[i], theirs[i]))
+                lines.append(pair(i, i))
         eq = max(0, eq-len(lines))
     return eq, max(len(mine), len(theirs)), lines
 
@@ -460,6 +498,8 @@ def feedback(out, packet_text='', repeated=False, frontier=False):
                     # Lead with the verifier's first marked row before a long/truncated diff.
                     edits = _diagnostic_edits(visible.mine, visible.game, s.marks[0])
                     regs = structural_feedback.frontier(s, visible, edits, len(diff), packet_text) + regs
+        values = [] if exact else [v for v in (harness_feedback.loaded_values(rows), harness_feedback.marked_targets(rows))
+                                   if v]   # first, by place: a long or shifted diff can't hide them
         text = '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (
-            summ[-1], a, at, '\n'.join(regs + shown + extra), more)
+            summ[-1], a, at, '\n'.join(values + regs + shown + extra), more)
     return config.scrub(config.paths(text))
