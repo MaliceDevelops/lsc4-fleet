@@ -197,10 +197,28 @@ class Loop(unittest.TestCase):
         with patch.object(search, 'work_row', pinned), patch.object(seeds, 'seed', seed):
             result, _, events = self.row(True, answers, runs=7)
             self.assertEqual((result['runs'], result['sibling_probes'], result['seed_probes'],
-                              sum(e.get('builds', 0) for e in events)), (7, 1, 0, 6))
+                              sum(e.get('builds', 0) for e in events)), (7, 1, 0, 7))
             self.row(True, answers, runs=7, used=7)
             self.row(False, answers, runs=7)
-        self.assertEqual(calls, [{'sibling_row': (64, ('frozen-decoder', 'frozen-index'))}, {}, {}])
+            # after a restart (fleet.history carried the probe, and counted it in used) it isn't run or charged again
+            restarted, _, again = self.row(True, answers, runs=7, used=1, carry={'sibling_probes': 1})
+        self.assertEqual(calls, [{'sibling_row': (64, ('frozen-decoder', 'frozen-index'))}, {}, {}, {}])
+        self.assertEqual([e['builds'] for e in events if e['what'] == 'sibling_probe'], [1])
+        self.assertEqual([e for e in again if e['what'] == 'sibling_probe'], [])
+        self.assertEqual((restarted['runs'], restarted['sibling_probes']), (7, 1))
+
+    def test_automatic_proposals_leave_the_models_streaks_alone(self):
+        # The composition of the second reply's two variants compiles to the first reply's listing: a known listing,
+        # but not one the model sent again. Counted as its repeat, it would restart the talk (REPEATS at 1 here).
+        first = stock.code((3, 1), (4, 1), (5, 3), (6, 4)).replace('{', '{ // the same listing, another file', 1)
+        base = stock.code((3, 9), (4, 9), (5, 3), (6, 4))
+        aa, bb = axis(('r3 = 9;', 'r3 = 1;')), axis(('r4 = 9;', 'r4 = 1;'))
+        exact = stock.code((3, 1), (4, 2), (5, 3), (6, 4))
+        answers = [stock.reply(first), stock.reply(base, aa, bb), stock.reply(exact)]
+        with patch.object(search, 'REPEATS', 1):
+            r, sent, _ = self.row(True, answers)
+        self.assertEqual((r['exact'], r['beta_composition_runs'], r['restarts']), (True, 1, 0))
+        self.assertNotIn('Your experiments on this function so far', sent[2][-1]['content'])
 
 
 if __name__ == '__main__':

@@ -436,7 +436,10 @@ def _work_row(args, guide, matched, row, info, profile, beta):
     used = min(getattr(args, 'used', 0), limit)   # compiles before a restart count, including for the optional sibling
     pin = getattr(args, 'row_pin', None)
     carry = getattr(args, 'carry', None) or {}   # fleet.history: what it had before a restart
-    sibling = {'sibling_row': (size, pin)} if beta and pin and used < limit and most > carry.get('replies', 0) else {}
+    # The sibling probe is the same compile every time: one that ran before a restart is in `used` (fleet.history), and
+    # isn't run or charged again.
+    sibling = ({'sibling_row': (size, pin)} if beta and pin and used < limit and most > carry.get('replies', 0)
+               and not carry.get('sibling_probes') else {})
     if sibling:
         seen['sibling_budget'] = 1
     best = seeds.seed(args, addr, seen, **sibling) if args.seed else (-1.0, None, None, None, '')
@@ -451,6 +454,8 @@ def _work_row(args, guide, matched, row, info, profile, beta):
     extras_built = {'composition': 0, 'primitive': 0}
     model_calls.log_event(args, 'start', addr, n, best=best, out=best[4],   # (the portal's counts go on from carried)
                           **({'carried': [getattr(args, 'used', 0), carry.get('replies', 0)]} if carry else {}))
+    if sibling_runs:
+        model_calls.log_event(args, 'sibling_probe', addr, n, best=best, builds=sibling_runs)
     # a big `runs` buys more fresh starts, not longer stuck ones, and more of them before the row counts as done
     stale = max(STALE, limit // 15)
     stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= harness.O1_FROM else VARIANTS
@@ -499,6 +504,9 @@ def _work_row(args, guide, matched, row, info, profile, beta):
             if family and new >= left:
                 break
             for option in options:
+                # an automatic proposal is charged as a compile, but it isn't the model's: its repeat and stall streaks
+                # don't move for it (a known listing from one would restart the talk and blame the model)
+                streaks = s.flat, s.repeats
                 if (src.strip(), sym, option) in files:
                     if not family:  # a skipped automatic proposal isn't a repeated model idea
                         notes.append('`%s` is a file you sent before; it was not compiled again.' % (why or 'the file'))
@@ -510,6 +518,7 @@ def _work_row(args, guide, matched, row, info, profile, beta):
                 new += 1
                 if family:
                     extras_built[family] += 1
+                    s.flat, s.repeats = 0 if s.local is t else streaks[0], streaks[1]
                 fresh += same is None and bool(compile_compare.score(t.out)[1])
                 if s.best is t and t.rank > best[0]:
                     best = (t.rank, src, sym, option, t.out)
@@ -579,7 +588,8 @@ def _work_row(args, guide, matched, row, info, profile, beta):
              listings=len(s.listings), before=s.best.base if exact and s.best else None,
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3],
              early=early, tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[:ideas][-12:]])
-    beta_stats = dict(sibling_probes=sibling_runs, beta_composition_runs=extras_built['composition'],
+    beta_stats = dict(sibling_probes=sibling_runs + carry.get('sibling_probes', 0),
+                      beta_composition_runs=extras_built['composition'],
                       beta_primitive_runs=extras_built['primitive']) if beta else {}
     r.update(beta_stats)
     if skipped:

@@ -98,7 +98,7 @@ def load():
                 got = history(a, b)
                 b['used'] = dict(b.get('used', {}), **{x: v['used'] for x, v in got.items()})
                 b['carry'] = dict(b.get('carry', {}),
-                                  **{x: {k: v[k] for k in ('flat', 'replies', 'secs')} for x, v in got.items()})
+                                  **{x: {k: value for k, value in v.items() if k != 'used'} for x, v in got.items()})
             b['running'] = line
 
 
@@ -131,6 +131,9 @@ def history(ag, b):
                 began = at = e['t']
                 continue
             at = e['t']
+            if e['what'] == 'sibling_probe':   # (search.work_row: a row's one probe, charged once across restarts)
+                r['used'] += e.get('builds') or 0
+                r['sibling_probes'] = 1
             if e['what'] not in REPLY:
                 continue
             n = e.get('builds') or 0
