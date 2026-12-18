@@ -99,6 +99,15 @@ class TestRouting(unittest.TestCase):
         settings_api.save_settings(dict(agent_updates=dict(first=dict(harness_profile='auto'))))
         self.assertEqual(profiles()[1], 'standard')
         self.assertEqual(config.load()['agents'][0]['loop'], 'search')
+        settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight=True))))
+        with patch.object(config, 'keys', return_value={}):
+            self.assertEqual([w['cpu_preflight'] for w in config.workers().values()], [False, True, False])
+        settings_api.save_settings(dict(agents=config.load()['agents']))
+        self.assertTrue(next(a for a in config.load()['agents'] if a['name'] == 'first')['cpu_preflight'])
+        settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight=False))))
+        self.assertFalse(next(a for a in config.load()['agents'] if a['name'] == 'first')['cpu_preflight'])
+        with self.assertRaisesRegex(ValueError, 'cpu_preflight must be true or false'):
+            settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight='true'))))
         for agent in (dict(api_model='claude-fable-5-2'), dict(api_model='claude-fable-5-2', harness_profile='auto'),
                       dict(connect='litellm', litellm_model='openai/gpt-6.3-astra')):
             self.assertEqual(config.harness_profile(agent), 'standard')

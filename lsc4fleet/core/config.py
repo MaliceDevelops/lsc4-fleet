@@ -355,6 +355,7 @@ def workers(s=None):
                      key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), loop=a.get('loop', ''),
                      harness_profile=harness_profile(a), litellm_model=a.get('litellm_model', ''),
                      runs=int(a.get('runs') or 0), early_stop=int(a.get('early_stop') or 0), local_tries=int(a.get('local_tries', 0)),
+                     cpu_preflight=a.get('cpu_preflight') is True,
                      rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # rolling_claims.advance
                      ramp=int(a['ramp']) if str(a.get('ramp', '')).strip() else RAMP,   # fleet.ramp_slots: minutes; 0 off
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),

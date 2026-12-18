@@ -203,7 +203,7 @@ def save_cutoffs(cutoffs):
 
 AGENT_FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
                 'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'harness_profile', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
-                'ramp', 'rolling', 'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',
+                'ramp', 'rolling', 'cpu_preflight', 'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',
                 'usd_per_hour', *HELP)
 
 
@@ -212,7 +212,7 @@ def _updated_agent(agent, patch):
     allowed = (set(AGENT_FIELDS) - {'max_bytes'}) | {'size_bands', 'routes'}
     if not isinstance(patch, dict) or set(patch) - allowed:
         raise ValueError('Use editable agent fields only for %s. Names and keys are separate.' % agent['name'])
-    for key in ('enabled', 'rolling', 'adaptive', 'share_near', 'stream'):
+    for key in ('enabled', 'rolling', 'adaptive', 'share_near', 'stream', 'cpu_preflight'):
         if key in patch and not isinstance(patch[key], bool):
             raise ValueError('%s: %s must be true or false.' % (agent['name'], key))
     for key in ('api_model', 'model', 'litellm_model', 'base_url', 'preset', 'connect', 'helps'):
@@ -286,6 +286,8 @@ def _save_settings(new):
                 del b['harness_profile']
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
+            if 'cpu_preflight' in b and not isinstance(b['cpu_preflight'], bool):
+                raise ValueError('agent %s: cpu_preflight must be true or false' % name)
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
                 b.pop('adaptive', None)   # `jobs` rows at once
             if b.get('rolling') is not True:
