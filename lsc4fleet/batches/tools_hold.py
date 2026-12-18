@@ -16,7 +16,8 @@ def tools_seen():
         return {}
 
 
-STEER = ('tools', 'HOW-TO-MATCH.md')   # what of a repo runs here (tools/) or steers what the AI is told (the guide)
+STEER = ('tools', 'HOW-TO-MATCH.md', 'REGALLOC-STUDY.md')   # what of a repo runs here (tools/) or steers what the AI is
+# told: the guide, and the study whose parts Combined beta shows on a stalled row (stall_ladder). A repo without one has '-'.
 
 
 FLAGS = re.compile(r'/O[12](?: /GR)?')   # the compiler flags a matches.csv row may have here (and a model's reply)
@@ -76,7 +77,7 @@ def odd_id(rows):
 
 
 def tools_tree(d, rev='origin/main'):
-    """The git ids of tools/ and HOW-TO-MATCH.md at rev in the clone d, as one ('' when there's no tools/), and of
+    """The git ids of tools/, HOW-TO-MATCH.md and REGALLOC-STUDY.md at rev in the clone d, as one ('' when there's no tools/), and of
     matches.csv's rows with odd flags when it has any: a change to any of them waits for an OK on this PC."""
     r = subprocess.run([pinning.exe('git'), '-C', d, 'ls-tree', rev, '--', *STEER, 'matches.csv'], capture_output=True, text=True, creationflags=config.NOWIN)
     ids = {p: l.split()[2] for l in r.stdout.splitlines() if '\t' in l for p in [l.split('\t', 1)[1]]} if r.returncode == 0 else {}
