@@ -414,6 +414,7 @@ export function readForm(view: SettingsView): Settings {
   settings.report_to_map = byId('report_to_map', HTMLInputElement).checked;
   settings.held_popups = byId('held_popups', HTMLInputElement).checked;
   settings.browser = byId('browser', HTMLSelectElement).value;
+  settings.update_channel = byId('update-channel', HTMLSelectElement).value === 'beta' ? 'beta' : 'stable';
   settings.agents = queryAll('.agent-form', HTMLElement).flatMap(form => {
     const saved = view.settings.agents[Number(form.dataset.i)];
     return saved ? [readAgent(form, saved)] : [];
@@ -426,6 +427,7 @@ export function fillTopFields(settings: Settings): void {
   for (const id of TOP_FIELDS) byId(id, HTMLInputElement).value = String(settings[id] ?? '');
   byId('report_to_map', HTMLInputElement).checked = settings.report_to_map;
   byId('held_popups', HTMLInputElement).checked = settings.held_popups;
+  byId('update-channel', HTMLSelectElement).value = settings.update_channel ?? 'stable';
 }
 
 /** The "Open pages in" list: the default browser, then each one found on this PC, and the saved one if it is gone. */

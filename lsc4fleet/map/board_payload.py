@@ -3,7 +3,8 @@ cards, batch timeline, PR slots, usage bars, PR merge/close alerts, closest miss
 and from /api/settings all the settings page shows except keys and paths: each agent's fields and its key names (saved
 or empty), the providers to add, your GitHub account, the repos, port and PR limit, the Setup check and agents' Test
 and Dry-run logs, which agents run, whether state/fleet.stop is there, and the XDK folder and game image only as found
-or not found. Your other Codex and Claude sessions stay on this PC's own page. Local file paths are blanked everywhere
+or not found, and this copy's version against the newest on its update channel (version). Your other Codex and Claude
+sessions stay on this PC's own page. Local file paths are blanked everywhere
 and it all goes through config.scrub.
 And the Agents page's live view (/api/workers) as numbers and states: each row of the agents' current batches, how each
 agent's model answers, the last hour's spending and this PC's CPU and free memory; never a failed call's message (only
@@ -116,6 +117,18 @@ model = lambda a: route(a) or str(a.get('api_model') or '')   # the model a key 
 dest = lambda a: ' '.join(str(x or '') for x in (a.get('connect'), a.get('base_url'), route(a) or a.get('litellm_model')))   # where its keys go
 
 
+def version(u):
+    """Settings > Update's check (updater.check, as /api/update answers it) as the board shows it: this copy's version,
+    the newest on its channel, and whether Update now has something to install. Its being there says this PC runs the
+    map's "update" command."""
+    top = u.get('newest')
+    name = lambda sha, tag: tag or (sha[:7] if sha else None)
+    return {'channel': u.get('channel'), 'current': name(u.get('current'), u.get('tag')) or 'unknown',
+            'newest': top and name(top.get('sha'), top.get('tag')),
+            'available': bool(top) and u.get('current') != top.get('sha'),
+            'note': u.get('note') or u.get('error') or ''}
+
+
 def found(k, p):
     """A path as the board may show it: unset, found (what the field needs: a folder holding bin/win32/cl.exe, or a file
     the TU8 image's size that starts MZ), or wrong. Never whether anything else is there: the map can ask about any path."""
@@ -133,7 +146,11 @@ def setup():
     """All the settings page shows, for the board: never a key, and paths only as found or not."""
     v = portal('/api/settings')
     s = v['settings']
-    return {'me': v.get('me'),
+    try:   # the check Settings > Update makes, kept 10 minutes (updater.cached): no more GitHub calls than the card's
+        ver = version(portal('/api/update?cached=1'))
+    except (RuntimeError, OSError, ValueError):
+        ver = None
+    return {'me': v.get('me'), 'version': ver,
             'agents': [dict({k: a[k] for k in FIELDS if k in a}, name=a['name'], to=dest(a),
                             keys=[{'name': x['name'], 'set': x['set']} for x in a.get('keys', [])])
                        for a in s['agents']],

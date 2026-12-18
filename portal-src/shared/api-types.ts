@@ -311,6 +311,7 @@ export interface Settings {
   held_popups: boolean;
   browser?: string;   // where start.cmd's window opens a page (browsers.NAMES); '': the default browser
   usage_cutoffs?: UsageCutoffs;
+  update_channel?: UpdateChannel;   // what Settings > Update follows (default stable)
   agents: AgentSettings[];
 }
 
@@ -411,6 +412,24 @@ export interface SettingsView {
 export interface BrowserChoice {
   name: string;
   label: string;
+}
+
+/** Stable follows the latest GitHub release, Beta follows main. */
+export type UpdateChannel = 'stable' | 'beta';
+
+/** /api/update (updater.check): this copy's version against the newest on its channel. */
+export interface UpdateView {
+  channel: UpdateChannel;
+  current: string | null;   // the commit this copy runs; null: unknown (unpacked from a zip, never updated here)
+  tag: string | null;       // the release tag this copy runs, if any
+  git: boolean;             // a git clone: Update now updates with git
+  // the latest release (stable) or main's newest commit (beta); missing when there is none or GitHub couldn't be asked
+  newest?: { sha: string; date: string; tag?: string; title?: string; notes?: string };
+  note?: string;            // stable with no release yet: what to do instead
+  commits: string[];        // the titles of the commits from `current` to `newest`, newest first
+  more: number;             // commits past those listed
+  error?: string;           // why GitHub couldn't be asked (offline, its hourly limit)
+  last: { sha?: string; at?: number; log?: string[] };   // what the last Update now did
 }
 
 /** What /api/fleet and /api/settings' fleet buttons answer: the view, and what the command printed. */
