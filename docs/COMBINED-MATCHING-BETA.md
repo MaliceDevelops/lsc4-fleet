@@ -4,6 +4,14 @@ In **Settings → Agents → Harness profile**, choose **Combined matching (beta
 
 The beta uses Extended context without Rust retrieval. Both matching loops get its evidence and diagnostics; for candidate combinations and narrow local alternatives, also select **Run settings → Search mode → Multiple variants per reply**. The existing `LSC4_COMBINED_BETA=1` override remains available for benchmark runs using either existing Extended context profile. The default fleet path remains the control. The combined treatment only offers additional evidence or tightly bounded alternatives; canonical matching remains the target C++ repository's original `tools/match.py`, with the original source/include/flag restrictions and compiler environment.
 
+## Repeated disassembly feedback in Search
+
+Combined matching beta can shorten a repeated comparison when the identical full comparison is still visible
+in the current conversation. It keeps the compiler score and a short mismatch excerpt, and points back to
+the full comparison. A new result or one whose earlier comparison is no longer in view gets normal feedback,
+as do compile errors. This does not shorten the starting listing or matching guide, change scoring or the
+compile budget, or alter the Standard and Extended context defaults.
+
 ## Reference crosswalk and exclusions
 
 The 20 local audits represent several overlapping ideas, not 20 interchangeable codebases. The beta uses compatible techniques rather than copying reference source, toolchains or assets. The individual report remains the source for evidence paths and alternatives.

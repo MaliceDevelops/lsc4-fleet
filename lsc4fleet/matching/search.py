@@ -271,6 +271,7 @@ class Talk:
     def __init__(t, system, packet):
         t.system, t.packet, t.head, t.tail = {'role': 'system', 'content': system}, packet, packet, []
         t.log = [t.system]
+        t.full_feedback = None  # only the last retained user turn, and never a compact reference
 
     def messages(t, note):
         msgs = [t.system, {'role': 'user', 'content': t.head}, *t.tail]
@@ -282,9 +283,39 @@ class Talk:
         t.log.append(msgs[-1])
         return msgs
 
-    def add(t, reply, note, search):
+    def comparison(t, trial, packet, frontier, beta):
+        """Only refer to a byte-identical disassembly already in an immediately preceding full turn."""
+        full = compile_compare.feedback(trial.out, packet, frontier=frontier)
+        score = compile_compare.score(trial.out)
+        if not beta or not score[1] or score[2]:
+            return full, None
+        # Require the very same raw result as well as the scrubbed text, so even changes outside
+        # feedback's own display limits cannot be mistaken for repeats.
+        key = (trial.sym, trial.flags, trial.out, score, full)
+        anchor = (key, trial.n)
+        # Folding removes FOLD complete exchanges from the left. Don't let the full and short
+        # pair straddle that boundary, now or on a later fold. Last user turn only: no chains.
+        if (not t.tail or len(t.tail) // 2 % FOLD == 0 or t.full_feedback is None
+                or t.full_feedback[0] != key or full not in t.tail[-1]['content']):
+            return full, anchor
+        if sum(row.startswith('** ') and bool(compile_compare.ROW.match(row)) for row in trial.out.splitlines()) < 5:
+            return full, anchor
+        lines = full.splitlines()
+        if len(lines) < 3 or not compile_compare.SUMMARY.search(lines[0]) or not lines[1].startswith('Lined up: '):
+            return full, anchor
+        lead = next((line for line in lines[2:] if line.startswith('First stock mismatch ')), None)
+        if lead is None:
+            return full, anchor
+        summary = lines[1].removesuffix(' Differences:')
+        compact = ('\n'.join((lines[0], summary, lead)) +
+                   '\nSame disassembly feedback as run %d; see its full comparison in the previous feedback.' %
+                   t.full_feedback[1])
+        return (compact, None) if len(full.encode('utf-8')) - len(compact.encode('utf-8')) >= 128 else (full, anchor)
+
+    def add(t, reply, note, search, *, full_feedback=None):
         t.log.append({'role': 'assistant', 'content': reply})
         t.tail += [t.log[-1], {'role': 'user', 'content': note}]
+        t.full_feedback = full_feedback
         if len(t.tail) >= 2 * (KEEP + FOLD):
             t.head = t.packet + '\n\n' + search.summary()
             del t.tail[:2 * FOLD]
@@ -292,6 +323,7 @@ class Talk:
     def restart(t, reply, search, seeded):
         t.log.append({'role': 'assistant', 'content': reply})
         t.tail = []
+        t.full_feedback = None
         t.head = t.packet + '\n\n' + search.summary(fresh=not seeded)
 
 
@@ -495,11 +527,12 @@ def _work_row(args, guide, matched, row, info, profile, beta):
                 break
         quiet = 0 if fresh else quiet + 1
         blank = 0 if tried else blank + 1
+        full_feedback = None
         if not reply.strip():
             notes = ['Your reply was empty: you ran out of tokens while thinking. Pick one small change and send the file.']
         elif top:
-            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why,
-                         compile_compare.feedback(top.out, packet, frontier=frontier)))
+            comparison, full_feedback = talk.comparison(top, packet, frontier, beta)
+            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, comparison))
         if beta and top and fresh and not exact:
             # Contrast only an already-built, identical source/symbol under two *observed* flags.
             # A repeated reply gets no repeat note; don't issue a build to fill a missing side.
@@ -526,7 +559,7 @@ def _work_row(args, guide, matched, row, info, profile, beta):
                          'callee\'s signature, not the line order.' % s.repeats)
         if top:
             notes.append(tips(guide, top.out, told).strip())
-        talk.add(reply, '\n'.join(x for x in notes if x), s)
+        talk.add(reply, '\n'.join(x for x in notes if x), s, full_feedback=full_feedback)
     local = 0 if skipped else info.get('local_tries', LOCAL)
     tries, by_model, ideas = 0, s.runs, len(s.ledger)   # (the model's own ideas are what a shared near miss's `tried:` lines tell)
     if not exact and local:
