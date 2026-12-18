@@ -17,7 +17,8 @@ def tools_seen():
 
 
 STEER = ('tools', 'HOW-TO-MATCH.md', 'REGALLOC-STUDY.md')   # what of a repo runs here (tools/) or steers what the AI is
-# told: the guide, and the study whose parts Combined beta shows on a stalled row (stall_ladder). A repo without one has '-'.
+# told: the guide, and the study whose parts Combined beta shows on a stalled row (stall_ladder). The study's id is in a
+# tree only where the repo has one, so a record made before it (the Rust repo's, which has none) still reads the same.
 
 
 FLAGS = re.compile(r'/O[12](?: /GR)?')   # the compiler flags a matches.csv row may have here (and a model's reply)
@@ -88,7 +89,12 @@ def tools_tree(d, rev='origin/main'):
         b = subprocess.run([pinning.exe('git'), '-C', d, 'cat-file', 'blob', ids['matches.csv']], capture_output=True, creationflags=config.NOWIN)
         odd = odd_rows(b.stdout, ids['matches.csv']) if b.returncode == 0 else {'odd': [], 'never': [['', '', 'matches.csv could not be read']]}
     ODD_AT[d, rev] = odd
-    return ' '.join(ids.get(p, '-') for p in STEER) + odd_id(odd)
+    return ' '.join([ids.get(p, '-') for p in STEER[:2]] + [ids[p] for p in STEER[2:] if p in ids]) + odd_id(odd)
+
+
+def steered(tree):
+    """The ids in a tools_tree() of what runs or steers (tools/, the guide, the study), without matches.csv's."""
+    return [x for x in tree.split() if not x.startswith('odd-') and x != 'never']
 
 
 def flags_held(wt):

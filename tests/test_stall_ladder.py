@@ -4,6 +4,7 @@ import os, re, subprocess, tempfile, types, unittest
 from unittest.mock import patch
 
 from tests import test_search as stock
+from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import search, stall_ladder
 from lsc4fleet.matching.stall_ladder import Ladder, residual, sections, study_note, tried
 
@@ -235,6 +236,33 @@ class Loop(unittest.TestCase):
         self.assertNotIn('stall_steps', r)
         self.assertIn('max', self.efforts)   # the stock loop's periodic max
         self.assertEqual([m for _, m in self.rewords], [None, search.cpu_preflight.END_BUILDS])   # before and after only
+
+
+
+class Hold(unittest.TestCase):
+    def test_study_in_the_tree_only_where_there_is_one(self):
+        """A record made before the study (the Rust repo's, which has none) reads as it did; the C++ repo's changes once,
+        and that change waits for an OK as the guide's does."""
+        with tempfile.TemporaryDirectory() as d, patch.object(tools_hold.pinning, 'exe', return_value='git'):
+            git = lambda *a: subprocess.run(['git', '-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
+                                            capture_output=True, text=True, check=True).stdout.strip()
+            git('init', '-q')
+            os.makedirs(os.path.join(d, 'tools'))
+            for name, text in (('tools/match.py', 'print()'), ('HOW-TO-MATCH.md', 'the guide')):
+                with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
+                    f.write(text)
+            git('add', '-A')
+            git('commit', '-qm', 'tools')
+            before = tools_hold.tools_tree(d, 'HEAD')
+            self.assertEqual(before, '%s %s' % (git('rev-parse', 'HEAD:tools'), git('rev-parse', 'HEAD:HOW-TO-MATCH.md')))
+            with open(os.path.join(d, stall_ladder.STUDY), 'w', encoding='utf-8') as f:
+                f.write(STUDY)
+            git('add', '-A')
+            git('commit', '-qm', 'study')
+            after = tools_hold.tools_tree(d, 'HEAD')
+            self.assertEqual(after, before + ' ' + git('rev-parse', 'HEAD:' + stall_ladder.STUDY))
+            self.assertEqual(tools_hold.steered(after + ' odd-0123456789abcdef never'), after.split())
+            self.assertNotEqual(tools_hold.steered(after), tools_hold.steered(before))   # not a flags-only change
 
 
 if __name__ == '__main__':
