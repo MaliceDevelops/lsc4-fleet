@@ -26,7 +26,7 @@ matches.csv line inserted in address order, and the row committed alone with the
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
 from lsc4fleet.matching import cli_limits, compile_compare, harness_feedback, model_calls
-from lsc4fleet.matching import row_commit, rust_context, seeds, tricks
+from lsc4fleet.matching import row_commit, rust_context, seeds, siblings, tricks
 from lsc4fleet.core import source_rules
 from lsc4fleet.batches import tools_hold
 
@@ -63,8 +63,9 @@ flags: /O2        (or /O1)
 Rules:
 - Start the file with one comment line: // 0x<ADDRESS>: <what the function does, in plain words>
 - Declare everything it uses (structs, externs, called functions) in the file. Calls and global addresses are
-  relocated, so their names don't matter, only the instruction shapes. Name unknown things neutrally (Sub_<address>,
-  g_<address>, field_<offset>). Game strings are `extern const char name[];`.
+  relocated. Check them against the target listing even when using a matched example. Name unknown callees
+  Sub_<address> with the target's eight hex digits. Use g_<address> and field_<offset> for unknown data.
+  Game strings are `extern const char name[];`.
 - Pure C++ only: never write __asm, __declspec(naked), __emit(...), __gregister_get/__gregister_set,
   #pragma optimize, __pragma or ## (token pasting). Other named XDK intrinsics from <ppcintrinsics.h> (__mftb, __fsel, __lwsync and the like) are fine.
 - Write every character plainly: no \\u or \\U escapes, trigraphs (??=) or %:. Each # line starts with # and its directive
@@ -106,20 +107,23 @@ def parse_reply(text):
 
 
 def packet(wt, n, addr, size, hint, matched, row_pin=None, frontier=False):
-    pin_args=['--row-pin',*row_pin] if row_pin else []
-    gx = subprocess.run([PY, '-I', HERE + '/scripts/gx.py', addr, '--no-ghidra',*pin_args], capture_output=True,
-                        text=True, creationflags=config.NOWIN).stdout
+    pin = row_pin or tools_hold.pin_rows()
+    command = [PY, '-I', HERE + '/scripts/gx.py', addr, '--no-ghidra', '--size', str(size), '--row-pin', *pin]
+    gx = subprocess.run(command, capture_output=True, text=True, creationflags=config.NOWIN)
     a0, end = int(addr, 16), int(addr, 16) + size
-    words = [l for l in gx.splitlines() if re.match(r'[0-9A-F]{8} ', l) and a0 <= int(l[:8], 16) < end]
-    if not words:   # without the game's code the model can only guess
-        raise RuntimeError('gx.py printed no listing for %s: check the game image and state/rust' % addr)
+    words = [line for line in gx.stdout.splitlines() if re.match(r'[0-9A-F]{8}  [0-9a-f]{8} ', line)]
+    if (gx.returncode or not words or size != len(words) * 4
+            or any(int(line[:8], 16) != pc for line, pc in zip(words, range(a0, end, 4)))):
+        raise RuntimeError('Incomplete or inconsistent listing for %s (%d words, expected %d bytes). '
+                           'Check the game image and batch index.' % (addr, len(words), size))
     try:
         image = open(runner.image(), 'rb')
     except (KeyError, OSError):
         image = None
     try:
         calls, notes = harness_feedback.image_notes(words, image)
-        sib = harness_feedback.examples(wt, matched, addr, calls, words, image, frontier)
+        sibling = siblings.find(image, pin, matched, addr, words)
+        sib = harness_feedback.examples(wt, matched, addr, calls, words, image, frontier, sibling)
     finally:
         if image:
             image.close()

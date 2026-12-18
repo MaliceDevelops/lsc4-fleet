@@ -2,7 +2,7 @@
 decompile, then the game's words from image.bin (.pdata length) with call targets named from LSC4's functions.csv
 and the C++ repo's matches.csv, and lis+lo pairs resolved to absolute addresses. Paths come from config.py.
 
-  python -I scripts/gx.py <addr> [--no-ghidra]
+  python -I scripts/gx.py <addr> [--no-ghidra] [--size BYTES]
 """
 import csv, json, os, struct, sys, urllib.request
 import capstone
@@ -19,7 +19,8 @@ else:
 vmx128dis=types.ModuleType('vmx128dis')
 exec(compile(tools_hold.pinned_bytes(decoder),'vmx128dis.py','exec'),vmx128dis.__dict__)
 
-IMG = open(config.load()['image'], 'rb').read()
+with open(config.load()['image'], 'rb') as image:
+    IMG = image.read()
 B = 0x82000000
 md = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_BIG_ENDIAN | capstone.CS_MODE_64)
 
@@ -70,7 +71,12 @@ def main():
         ghidra(addr)
     n = fnlen(addr)
     print('---- %08X %s  pdata length: %s' % (addr, nm.get(addr, '?'), n))
-    n = n or 512
+    # Leaf functions have no .pdata. Use the batch's estimate so a long leaf includes its tail and a
+    # short one's outgoing branches aren't mistaken for local jumps. Standalone calls may lack a size.
+    if not n:
+        n = int(sys.argv[sys.argv.index('--size') + 1]) if '--size' in sys.argv else 512
+    if addr < B or addr % 4 or n <= 0 or n % 4 or addr - B + n > len(IMG):
+        sys.exit('Invalid listing range for %08X (%d bytes)' % (addr, n))
     hi = {}
     for k in range(0, n, 4):
         a = addr + k

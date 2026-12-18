@@ -79,6 +79,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `provider.py` | What some model providers need beyond one plain request |
 | `litellm_proxies.py` | The LiteLLM proxies some workers need, in a venv of their own |
 | `compile_compare.py`, `harness_feedback.py` | A compile's verdict, what lines up with the game, and the feedback the model gets |
+| `siblings.py` | Find a matched example sharing a long instruction sequence anywhere in the batch index |
 | `seeds.py` | Starting a row from earlier work: a kept best source or a shared near miss |
 | `row_commit.py` | An exact row into the worktree, in one commit |
 | `search.py` | The other way to match a row (an agent's `loop: search`): several compiles out of each reply |
