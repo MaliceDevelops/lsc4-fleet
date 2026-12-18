@@ -146,11 +146,14 @@ def compile_text(wt, src, addr, sym, flags):
     return compile_bytes(wt, addr + '.cpp', src.encode('utf-8'), sym, flags)   # match.py takes the address from the file's name
 
 
-def compile_bytes(wt, name, raw, sym, flags):
+def compile_bytes(wt, name, raw, sym, flags, *, require_sandbox=False):
     """raw compiled by match.py as the file name, alone in a fresh folder that's deleted afterwards, beside only the repo
     files it includes, as checked (repo_reach): cl looks in the file's own folder first, and the XDK's headers ask for some
     it doesn't ship (xbcrash.h for <xboxdbg.h>, d3dx9.h for "ObjBase.h"), so with src/ in reach an unchecked file of the
     repo's could put any file into the errors. INCLUDE is the XDK's headers only, and cl runs in that folder."""
+    settings = config.load() if require_sandbox else None
+    if require_sandbox and not runner.boxed(settings):
+        return 'error: CPU preflight requires configured Docker: not compiled\n'
     files = {}
     if (text := source_rules.plain(raw)) is None:
         return 'error: %s is not plain UTF-8 text (a NUL byte, or UTF-16): not compiled\n' % name
@@ -170,7 +173,8 @@ def compile_bytes(wt, name, raw, sym, flags):
                 os.makedirs(os.path.dirname(os.path.join(d, n)), exist_ok=True)
                 open(os.path.join(d, n), 'wb').write(b)
         open(os.path.join(d, name), 'wb').write(raw)
-        r = runner.match(wt, [os.path.join(d, name), sym, *flags.split()], runner.COMPILE_SECS, cwd=d)
+        run_kwargs = {'s': settings} if require_sandbox else {}
+        r = runner.match(wt, [os.path.join(d, name), sym, *flags.split()], runner.COMPILE_SECS, cwd=d, **run_kwargs)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     out = Run(unroot(unroot(unroot(r.stdout + r.stderr, d, ''), pinning.pins()['cl'], 'XDK/'), runner.xdk(), 'XDK/'))   # (feedback

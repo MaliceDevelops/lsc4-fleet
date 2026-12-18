@@ -8,6 +8,17 @@ saved source.
 Use it when the model's replies take much longer than a compile does: a slow or reasoning model, with
 [the Docker sandbox's open containers](DOCKER.md).
 
+### Local near-miss preflight (opt-in)
+
+Under **Run settings → Multiple variants per reply**, enable **Local near-miss preflight**, save and restart Fleet.
+It needs the configured Docker compiler sandbox. On a qualifying close seed, Fleet tries up to 12 extra
+local compiles before the first model request. The first version only tries a documented source shape:
+bind a simple local to a const reference to a cast temporary. Fleet uses its normal source checks,
+pinned compiler and stock EXACT verdict. It does not run the C++ repository's separate tool on the host,
+change the matching rules, shrink the prompt or reduce the normal search budget. If the pass cannot run
+or finds no exact match, the normal search continues; a better seed can carry forward. The option is off
+by default and does not apply to the one-file loop.
+
 ## Harness profiles
 
 **Settings → Agents → Harness profile** controls the information sent to a model in either loop. Save and restart the fleet

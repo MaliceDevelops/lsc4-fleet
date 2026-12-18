@@ -16,9 +16,10 @@ same files and events, and an EXACT is still match.py's verdict alone.
 
 Tests: python -I tests/test_search.py"""
 import collections, itertools, json, os, re, sys, time
-from lsc4fleet.core import config, source_rules
+from lsc4fleet.core import config, runner, source_rules
+from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness
-from lsc4fleet.matching import harness_feedback, tricks
+from lsc4fleet.matching import cpu_preflight, harness_feedback, tricks
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -67,6 +68,8 @@ def describe_budget(info, passes=2, rounds=8):
     if info.get('early_stop'):
         runs += (' (a row below %d%% stops after %d without a better score or %d in all, any row after %d hours)'
                  % (100 * CLOSE, info['early_stop'], max(GIVEUP, info['early_stop']), LONGEST // 3600))
+    if info.get('cpu_preflight') is True:
+        runs += (' (optional Docker CPU preflight: up to %d extra builds on a close seed)' % cpu_preflight.MAX_BUILDS)
     return ('%s, plus up to %d more while its score is still rising; up to %d sources per reply and %d replies per row%s'
             % (runs, STRETCH, VARIANTS, most_replies(info, passes, rounds), '; then, for a row at most %d instructions short, up to %d tries '
                'that only add compiler barriers, without the model' % (GAP, local) if local else ''))
@@ -302,6 +305,46 @@ def write(path, text):
         f.write(text)
 
 
+def preflight(args, row, best, files):
+    """Try one narrow source shape on a comparable close miss, preserving Search's model budget."""
+    n, addr, _, _ = row
+    _, src, sym, flags, out = best
+    eq, tot, exact = compile_compare.score(out)
+    summary = compile_compare.SUMMARY.search(out)
+    if (not src or not sym or not tools_hold.FLAGS.fullmatch(flags or '') or not tot or exact or
+            not summary or summary[3] != summary[4] or
+            (max(near(out)) < CLOSE and not (tot - eq <= 8 and max(near(out)) >= .70)) or not runner.boxed()):
+        return best, False, 0, 0
+    attempts = builds = 0
+    for variant, name in cpu_preflight.const_reference(src):
+        if attempts >= cpu_preflight.MAX_BUILDS:
+            break
+        key = variant.strip(), sym, flags
+        if key in files or refused(variant):
+            continue
+        if attempts == 0:
+            model_calls.log_event(args, 'cpu_preflight_start', addr, n, best=best)
+        attempts += 1
+        model_calls.log_event(args, 'cpu_preflight_attempt', addr, n, best=best)
+        try:
+            result = compile_compare.compile_bytes(args.wt, addr + '.cpp', variant.encode('utf-8'),
+                                                   sym, flags, require_sandbox=True)
+        except (OSError, RuntimeError):
+            break  # this optional pass cannot take over the stock loop
+        built = isinstance(result, compile_compare.Run)
+        if built:
+            builds += 1
+            files[key] = result
+            rank = compile_compare.rank(result)
+            if rank > best[0]:
+                best = rank, variant, sym, flags, result
+        model_calls.log_event(args, 'cpu_preflight_result', addr, n, out=result, best=best, flags=flags,
+                              builds=int(built), local=name)
+        if compile_compare.score(result)[2]:
+            break
+    return best, bool(attempts), attempts, builds
+
+
 def work_row(args, guide, matched, row):
     """One row from start to end: the same result as harness.work_row()."""
     n, addr, size, hint = row
@@ -322,10 +365,12 @@ def work_row(args, guide, matched, row):
     seen = {'src': files}
     best = seeds.seed(args, addr, seen) if args.seed else (-1.0, None, None, None, '')
     s = Search(files, frontier)
-    if best[1]:
-        s.add(best[1], best[2], best[3], 'your best source from before', best[4], counts=False)
+    seed = best
     start, probes, told = best[0], len(files), set()
     carry = getattr(args, 'carry', None) or {}   # (fleet.history: what it had before a restart)
+    prior = getattr(args, 'prior', None) or {}
+    cpu_started = carry.get('cpu_preflight_started', False)
+    cpu_attempts, cpu_builds = carry.get('cpu_preflight_attempts', 0), carry.get('cpu_preflight_builds', 0)
     model_calls.log_event(args, 'start', addr, n, best=best, out=best[4],   # (the portal's counts go on from carried)
                           **({'carried': [getattr(args, 'used', 0), carry.get('replies', 0)]} if carry else {}))
     limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
@@ -336,13 +381,24 @@ def work_row(args, guide, matched, row):
     limit, early = max(limit - used, per), False
     replies = quiet = blank = 0
     if carry:   # a restart goes on where the row was: replies, streak without a better score (s.runs - s.rose), time
-        replies, s.rose, t0 = carry.get('replies', 0), -carry.get('flat', 0), t0 - carry.get('secs', 0)
+        replies, t0 = carry.get('replies', 0), t0 - carry.get('secs', 0)
     hardest = -4   # the last reply that was asked for at the highest effort
     exact, talk, skipped, rust_chars = compile_compare.score(best[4])[2], None, '', 0
     if not exact:
         packet, skipped, rust_chars = harness.profile_packet(
             args.wt, row, matched, getattr(args, 'row_pin', None), profile)
+        if (info.get('cpu_preflight') is True and not skipped and not note and not cpu_started
+                and not prior.get('cpu_preflight_started') and not used and not replies):
+            best, cpu_started, cpu_attempts, cpu_builds = preflight(args, row, best, files)
+            exact = compile_compare.score(best[4])[2]
         packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', packet)
+    if best[1]:
+        improved = best is not seed
+        s.add(best[1], best[2], best[3], 'CPU preflight' if improved else 'your best source from before',
+              best[4], base=seed[1] if improved else None, counts=False)
+    if carry:
+        s.rose = -carry.get('flat', 0)
+    if not exact:
         talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', ''))
         if s.best:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet)
@@ -432,13 +488,16 @@ def work_row(args, guide, matched, row):
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(talk.log, f, indent=1)
     eq, tot, exact = compile_compare.score(best[4])
-    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used, sym=best[2], flags=best[3],
+    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used + cpu_builds, sym=best[2], flags=best[3],
              src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
              harness_profile=profile, related_fixes=hints.picked, rust_chars=rust_chars,
              seed_probes=probes, restarts=s.restarts, local_runs=tries, local=bool(exact and s.runs > by_model),
              listings=len(s.listings), before=s.best.base if exact and s.best else None,
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3],
              early=early, tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[:ideas][-12:]])
+    cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
+                       cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})
+    r.update(cpu_counts)
     if skipped:
         r['skipped'] = skipped
     else:
@@ -446,7 +505,7 @@ def work_row(args, guide, matched, row):
     model_calls.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
                 **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
                                       'seed_probes', 'restarts',
-                                      'local_runs', 'local', 'listings')})
+                                      'local_runs', 'local', 'listings')}, **cpu_counts)
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)
