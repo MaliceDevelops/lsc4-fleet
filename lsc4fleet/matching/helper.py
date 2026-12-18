@@ -12,7 +12,7 @@ them resting; waiting longer than WAIT; a batch that has nothing else left to wa
 fleet.py starts one run() per helper worker.   Tests: python -m unittest tests.test_helper"""
 import concurrent.futures as cf, json, os, re, sys, time, types
 from lsc4fleet.core import config
-from lsc4fleet.matching import cli_agents, compile_compare, harness, model_calls
+from lsc4fleet.matching import beta_verifier, cli_agents, compile_compare, harness, model_calls
 from lsc4fleet.matching import cli_limits, search, seeds, tricks
 from lsc4fleet.core import common   # the running fleet's lock, log and state
 from lsc4fleet.batches import holds
@@ -226,6 +226,10 @@ class Row:
         s.x, s.r, s.exact, s.talk = x, x['r'], None, []
         s.args = types.SimpleNamespace(worker=w, issue=issue)
         s.profile = config.harness_profile(harness.BACKENDS.get(w, {}))
+        with beta_verifier.row_scope(config.combined_beta(s.profile)):
+            s._prepare(wt, row, matched)
+
+    def _prepare(s, wt, row, matched):
         frontier = s.profile in config.FRONTIER_PROFILES
         packet, why, s.rust_chars = harness.profile_packet(wt, row, matched, None, s.profile)
         s.packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', packet)
@@ -251,6 +255,10 @@ class Row:
 
     def trial(s, wt, text):
         """Compile one function's section of a reply; what to tell the model about it."""
+        with beta_verifier.row_scope(config.combined_beta(s.profile)):
+            return s._trial(wt, text)
+
+    def _trial(s, wt, text):
         tried, sym, flags, notes = search.candidates(text, SOURCES)
         top = None
         for k, (src, why) in enumerate(tried):

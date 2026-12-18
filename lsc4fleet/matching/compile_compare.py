@@ -3,7 +3,7 @@ up with the game's (aligned), and the feedback the model gets next."""
 import ast, difflib, os, re, shutil, subprocess, tempfile, types
 from functools import lru_cache
 from lsc4fleet.core import config, pinning, runner, source_rules
-from lsc4fleet.matching import harness_feedback, model_calls
+from lsc4fleet.matching import beta_verifier, harness_feedback, model_calls, structural_feedback
 from lsc4fleet.batches import tools_hold
 
 
@@ -180,6 +180,8 @@ def compile_bytes(wt, name, raw, sym, flags, *, require_sandbox=False):
     out = Run(unroot(unroot(unroot(r.stdout + r.stderr, d, ''), pinning.pins()['cl'], 'XDK/'), runner.xdk(), 'XDK/'))   # (feedback
     # blanks any other path)
     out.verdict = verdict(os.path.splitext(name)[0], r.returncode, r.stdout)
+    if beta_verifier.enabled() and out.verdict[1]:
+        out.beta_source_id = beta_verifier.source_id(name, raw, files)
     return out
 
 
@@ -362,9 +364,59 @@ def decoded(out):
     return r
 
 
+def beta_shadow(out):
+    """Opt-in JSON-ready observations for one complete stock listing. Never a verdict or ranking input."""
+    if beta_verifier.enabled() and (s := beta_verifier.listing(out, score(out))):
+        return beta_verifier.shadow(s)
+    return None
+
+
+def beta_flag_note(files, src, sym, flags, *, frontier=False, repeated=False):
+    """One already-built, same-source comparison, isolated to a *single row's pinned* file cache.
+
+    Do not spend a compile. The manifest can override requested flags: require the
+    *actual* recipe in both last lines, a shared retail listing and staged inputs.
+    No cross-platform compiler behavior or 'best' flag is inferred.
+    """
+    if not frontier or repeated or not beta_verifier.enabled() or not tools_hold.FLAGS.fullmatch(flags or ''):
+        return ''
+    suffix = ' /GR' if flags.endswith(' /GR') else ''
+    options = ['/O1' + suffix, '/O2' + suffix]
+    raw = [files.get((src.strip(), sym, opt)) for opt in options]
+    if (not all(raw) or score(raw[options.index(flags)])[2] or not getattr(raw[0], 'beta_source_id', None)
+            or raw[0].beta_source_id != getattr(raw[1], 'beta_source_id', None)):
+        return ''
+    runs = [beta_verifier.listing(out, score(out)) for out in raw]
+    if not all(runs) or any(s.flags != opt for s, opt in zip(runs, options)):
+        return ''
+    a, b = runs
+    if (a.address, a.symbol, a.base, a.game) != (b.address, b.symbol, b.base, b.game):
+        return ''
+    if a.mine == b.mine:
+        return ('\nSame-source flag check: %s and %s printed identical candidate instructions (%d words); '
+                'no observed shape change, not a referent check.' % (a.flags, b.flags, len(a.mine)))
+    shape = ['%s: %d words, %d decoded bl/bla, %d/%d positional' %
+             (s.flags, len(s.mine), len(structural_feedback.direct_links(s.mine)),
+              s.equal, max(len(s.mine), len(s.game))) for s in runs]
+    return '\nSame-source flag check: ' + '; '.join(shape) + '. Hold flags fixed to isolate the next source edit.'
+
+
+@lru_cache(maxsize=4)
+def _diagnostic_edits(mine, game, locked):
+    # This extra alignment exists only in beta feedback. The normal cache,
+    # scores and acceptance never consume these keys or these edits. A run
+    # of equal stock positions stays put: a repeated bl key shouldn't move
+    # an already accepted prefix to a *different* retail call.
+    mk, gk = global_keys(mine)[0], global_keys(game)[0]
+    tail = difflib.SequenceMatcher(None, mk[locked:], gk[locked:], autojunk=False).get_opcodes()
+    return ([('equal', 0, locked, 0, locked)] if locked else []) + [
+        (tag, i+locked, end+locked, j+locked, stop+locked) for tag, i, end, j, stop in tail]
+
+
 def feedback(out, packet_text='', repeated=False, frontier=False):
     """What the model is told of a compile (the only way a compile's output reaches it), with every path on this PC and
     anything shaped like a key blanked: cl quotes file names, and a model can make it print more."""
+    stock = out
     out = decoded(out)
     summ = [l for l in out.splitlines() if SUMMARY.search(l)]
     if not score(out)[1] or not summ:  # compile error: cl's own messages
@@ -402,6 +454,12 @@ def feedback(out, packet_text='', repeated=False, frontier=False):
             shown = shown[:limit]
         if frontier and not exact and marks and not repeated:
             extra.append(harness_feedback.neighborhoods(rows, marks))
+            if beta_verifier.enabled() and (s := beta_verifier.listing(stock, score(stock))):
+                visible = s if out is stock else beta_verifier.listing(out, score(out))
+                if visible:
+                    # Lead with the verifier's first marked row before a long/truncated diff.
+                    edits = _diagnostic_edits(visible.mine, visible.game, s.marks[0])
+                    regs = structural_feedback.frontier(s, visible, edits, len(diff), packet_text) + regs
         text = '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (
             summ[-1], a, at, '\n'.join(regs + shown + extra), more)
     return config.scrub(config.paths(text))

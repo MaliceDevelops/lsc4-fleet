@@ -131,6 +131,9 @@ def history(ag, b):
                 began = at = e['t']
                 continue
             at = e['t']
+            if e['what'] == 'sibling_probe':   # (search.work_row: a row's one probe, charged once across restarts)
+                r['used'] += e.get('builds') or 0
+                r['sibling_probes'] = 1
             if e['what'] == 'cpu_preflight_start':
                 r['cpu_preflight_started'] = True
             elif e['what'] == 'cpu_preflight_attempt':

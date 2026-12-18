@@ -212,6 +212,17 @@ class Rolling(unittest.TestCase):
         got = fleet.history(types.SimpleNamespace(keys=['muse', 'muse2']), dict(running={'B': 'muse2'}))
         t.assertEqual(got, {'B': dict(used=17, flat=3, replies=7, secs=40 + 30)})
 
+    def test_a_sibling_probe_is_charged_once_over_a_restart(t):
+        """history(): the combined beta's sibling probe counts as a compile and is remembered, so after a restart
+        search.work_row neither runs nor charges it again."""
+        rows = [(0, 'B', 'start', 0, -1), (1, 'B', 'sibling_probe', 1, .4), (2, 'B', 'compile', 3, .5)]
+        os.makedirs('%s/muse/harness' % t.d)
+        with open('%s/muse/harness/events.jsonl' % t.d, 'w') as h:
+            h.write(''.join(json.dumps(dict(t=s, addr=a, what=w, builds=n, best=b)) + '\n' for s, a, w, n, b in rows))
+        common.STATE_DIR = t.d
+        got = fleet.history(types.SimpleNamespace(keys=['muse']), dict(running={'B': 'muse'}))
+        t.assertEqual(got, {'B': dict(used=4, flat=0, replies=1, secs=2, sibling_probes=1)})
+
     def test_cpu_preflight_does_not_count_as_model_on_restart(t):
         os.makedirs('%s/muse/harness' % t.d)
         ev = [('start', 0), ('cpu_preflight_start', 0), ('cpu_preflight_attempt', 0),

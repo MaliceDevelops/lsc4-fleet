@@ -54,6 +54,10 @@ function isConnect(value: string): value is Connect {
 /** The profiles that ask before they are chosen. Their ids stay as settings and logs have always had them. */
 const ALPHA_PROFILES: readonly string[] = ['frontier', 'frontier-rust'];
 
+export const BETA_WARNING = 'Combined matching (beta) adds experimental matching hints and, in Search mode, ' +
+  'can try extra candidate shapes within the existing compile budget. It has not been shown to improve exact-match rates. ' +
+  'Use it for this agent?';
+
 export const ALPHA_WARNING = 'Extended context (alpha) sends the model more on every request, so it will increase ' +
   'your usage. It has not been intensively tested. If you try it, please share feedback in the #contributors ' +
   'Discord channel. Use it anyway?';
@@ -64,13 +68,15 @@ function shownProfile(agent: AgentSettings): string {
 }
 
 /**
- * The profile box's `input` event: moving onto an alpha profile asks first. A "no" puts the earlier choice back and
+ * The profile box's `input` event: moving onto an experimental profile can ask first. A "no" puts the earlier choice back and
  * keeps the event from the page, which would otherwise count it as an unsaved change.
  */
 export function chooseProfile(event: Pick<Event, 'stopPropagation'>, box: Pick<HTMLSelectElement, 'value' | 'dataset'>,
   ask: (question: string) => boolean): void {
   const before = box.dataset.chosen ?? '';
-  if (ALPHA_PROFILES.includes(box.value) && !ALPHA_PROFILES.includes(before) && !ask(ALPHA_WARNING)) {
+  const warning = box.value === 'combined-beta' && before !== 'combined-beta' ? BETA_WARNING :
+    ALPHA_PROFILES.includes(box.value) && !ALPHA_PROFILES.includes(before) ? ALPHA_WARNING : '';
+  if (warning && !ask(warning)) {
     box.value = before;
     event.stopPropagation();
   }
@@ -96,7 +102,8 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   effort: 'Controls how much reasoning the model uses. Higher effort can take more time and use more of your plan.',
   harness_profile: 'Standard is the default. Extended context (alpha) adds examples and related fixes and uses more ' +
     'input tokens. All profiles reuse near misses. Rust retrieval adds a Rust function when available and also uses ' +
-    'more input tokens.',
+    'more input tokens. Combined matching (beta) is experimental. Use Multiple variants per reply for its extra ' +
+    'candidate variants. Save settings and restart the fleet to apply.',
   jobs: 'How many functions can run at once per API key or CLI login. More sessions share the same provider limits.',
   adaptive: 'Increase parallel jobs while throughput improves and reduce them when the provider limits requests.',
   rolling: 'Refill individual slots as they open. When off, claim a new batch once the queue is empty and half the slots are free.',
@@ -148,6 +155,13 @@ function choiceHtml(agent: AgentSettings, key: TextField | 'connect', label: str
 
 /** The Model box: a drop-down when the agent's provider lists its models (the CLI's default, and an id saved before, kept as
  *  choices), else a text box. */
+export function harnessProfileHtml(agent: AgentSettings): string {
+  return choiceHtml({ ...agent, harness_profile: shownProfile(agent) }, 'harness_profile', 'Harness profile',
+    [['standard', 'Standard'], ['standard-rust', 'Standard (rust retrieval)'],
+      ['frontier', 'Extended context (alpha)'], ['frontier-rust', 'Extended context + rust retrieval (alpha)'],
+      ['combined-beta', 'Combined matching (beta)']]);
+}
+
 function modelHtml(agent: AgentSettings, preset: Preset | undefined): string {
   if (!preset?.models || agent.connect !== preset.connect) {
     return fieldHtml(agent, 'api_model', 'Model ID');
@@ -292,9 +306,7 @@ function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView):
     modelHtml(agent, cliPreset ?? preset), effort,
     agent.connect === 'litellm' ? fieldHtml(agent, 'litellm_model', 'LiteLLM model') : '',
     agent.model ? fieldHtml(agent, 'model', 'Display name') : '',
-    choiceHtml({ ...agent, harness_profile: shownProfile(agent) }, 'harness_profile', 'Harness profile',
-      [['standard', 'Standard'], ['standard-rust', 'Standard (rust retrieval)'],
-        ['frontier', 'Extended context (alpha)'], ['frontier-rust', 'Extended context + rust retrieval (alpha)']]),
+    harnessProfileHtml(agent),
     claimers.length ? choiceHtml(agent, 'helps', 'Role', [['', 'Claim or receive work'], ...helpsChoices]) : '',
   ].join('\n');
   const min = Number(agent.min_bytes || 1);

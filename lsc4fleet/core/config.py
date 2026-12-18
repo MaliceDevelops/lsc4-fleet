@@ -306,14 +306,21 @@ def can_push(repo):
     return PUSH[repo]
 
 
-FRONTIER_PROFILES = ('frontier', 'frontier-rust')
+COMBINED_BETA_PROFILE = 'combined-beta'
+FRONTIER_PROFILES = ('frontier', 'frontier-rust', COMBINED_BETA_PROFILE)
 RUST_PROFILES = ('standard-rust', 'frontier-rust')
-HARNESS_PROFILES = ('auto', 'standard', 'frontier', *RUST_PROFILES)
+HARNESS_PROFILES = ('auto', 'standard', 'frontier', *RUST_PROFILES, COMBINED_BETA_PROFILE)
+
+
+def combined_beta(profile):
+    """The explicit beta profile needs no flag; the old flag remains a Frontier-only override."""
+    return profile == COMBINED_BETA_PROFILE or (
+        profile in FRONTIER_PROFILES and os.environ.get('LSC4_COMBINED_BETA') == '1')
 
 
 def harness_profile(agent):
     """The profile the agent chose. With none, or the older `auto`, Standard for every model: the alpha profiles
-    (the `frontier` ids) cost more, so only an explicit choice selects one."""
+    (the Frontier and combined beta ids) cost more, so only an explicit choice selects one."""
     choice = agent.get('harness_profile')
     return choice if choice in HARNESS_PROFILES and choice != 'auto' else 'standard'
 
