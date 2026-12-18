@@ -1,9 +1,11 @@
 """Read-only evidence from the *stock listing*, not an object-file verifier.
 
 The checker prints a retail call operand and explicit reasons for rejecting some
-relocated branches. On success it does not print the COFF type, binding, addend
-or pointed-to data. Neither a zero placeholder nor a matched example supplies
-those facts. No value from this module is an input to ranking or acceptance.
+relocated branches and, since the C++ repo's #1629, loads that read another value
+than the game's (float/double constants, strings, data the file defines). On
+success it does not print the COFF type, binding, addend or pointed-to data, and
+it doesn't check an extern global's value. Neither a zero placeholder nor a matched
+example supplies those facts. No value from this module is an input to ranking or acceptance.
 """
 import hashlib
 import os
@@ -11,6 +13,8 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import NamedTuple
+
+from lsc4fleet.matching import harness_feedback
 
 
 _ROW_BETA = ContextVar('matching_row_beta', default=None)
@@ -42,6 +46,7 @@ _SUMMARY = re.compile(
     r'([0-9A-F]{8}) (\S+) (/O[12](?: /GR)?): (\d{1,8})/(\d{1,8}) equal, mine (\d{1,8}), '
     r'theirs (\d{1,8}), same order \d{1,3}% -> (NOT EXACT|EXACT)(?: \([^\r\n]*\))*')
 _ROW = re.compile(r'(  |\*\*) ([0-9a-f]{8})  ')
+_KNOWN = re.compile(r' \(known: #\d{1,6}\)')   # an accepted row match.py still notes: matched before its value check
 _NUMBER = r'-?(?:0x[0-9a-f]{1,16}|[0-9]{1,10})'
 _DIRECT = re.compile(r'(b|ba|bl|bla) (' + _NUMBER + r')')
 _WORD = re.compile(r'\.long 0x([0-9a-f]{8})')
@@ -102,8 +107,9 @@ def listing(out, verdict):
         a, sep, rhs = line[row.end():].partition(' | ')
         b, annotation, reason = rhs.partition('   <- ')
         a, b = a.strip(), b.strip()
+        known = annotation and row[1] == '  ' and harness_feedback.loaded(reason) and _KNOWN.search(reason)
         if (not sep or pc != base + 4*n or n >= total or bool(a) != (n < nm)
-                or bool(b) != (n < ng) or (row[1] == '  ' and (not a or not b or annotation))):
+                or bool(b) != (n < ng) or (row[1] == '  ' and (not a or not b or (annotation and not known)))):
             return None
         if a:
             mine.append(a)
@@ -111,7 +117,7 @@ def listing(out, verdict):
             game.append(b)
         if row[1] == '**':
             marks.append(n)
-        if annotation:
+        if annotation and not known:
             notes[n] = reason if len(reason) <= 512 else ''  # an opaque name is not evidence
         n += 1
     if n != total or n - len(marks) != eq or (exact and not nm == ng == eq):
@@ -172,13 +178,15 @@ def shadow(s):
     Unchanged-looking raw operands may also carry relocations, so these shapes
     are *not* a census. Data payload/addend and paired high/low proof are absent.
     """
-    conflicts, conflict_count, opaque = [], 0, 0
+    conflicts, conflict_count, opaque, values = [], 0, 0, 0
     for i, why in s.notes.items():
         c = _conflict(s, i, why)
         if c:
             conflict_count += 1
             if len(conflicts) < 2:
                 conflicts.append(c)
+        elif harness_feedback.loaded(why):
+            values += 1
         else:
             opaque += 1
     marked = set(s.marks)
@@ -199,7 +207,8 @@ def shadow(s):
             halves += int(half)
             if first_data is None:
                 first_data = 4*i
-    return dict(target_conflicts=conflict_count, conflict_samples=conflicts, unclassified_notes=opaque,
+    return dict(target_conflicts=conflict_count, conflict_samples=conflicts, loaded_value_conflicts=values,
+                unclassified_notes=opaque,
                 accepted_direct_link_pairs_without_printed_binding=links_without_binding,
                 accepted_zero_word_shapes=zeros, accepted_zero_half_shapes=halves, first_data_offset=first_data,
                 typed_data_binding='unknown: stock listing lacks COFF type, symbol/addend and referent bytes')
@@ -212,6 +221,8 @@ def reason_note(e):
         actual = 'external' if c['candidate_target'] is None else '%08X' % c['candidate_target']
         parts.append('stock checker rejected %d target(s); +0x%X %s %s vs retail %08X' %
                      (e['target_conflicts'], c['offset'], c['kind'], actual, c['retail_target']))
+    if e.get('loaded_value_conflicts'):
+        parts.append("stock checker found %d load(s) reading another value than the game's" % e['loaded_value_conflicts'])
     if e['first_data_offset'] is not None:
         parts.append('accepted zero-word/zero-field shapes %d/%d (first +0x%X); data referents unknown, no COFF '
                      'type/symbol/addend in listing' % (e['accepted_zero_word_shapes'], e['accepted_zero_half_shapes'],

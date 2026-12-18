@@ -1,7 +1,7 @@
 """Optional PPC mismatch observations; nothing here decides whether a function matches."""
 import re
 from collections import Counter, defaultdict
-from lsc4fleet.matching import beta_verifier
+from lsc4fleet.matching import beta_verifier, harness_feedback
 
 
 STACK_WIDTH = {
@@ -148,8 +148,12 @@ def frontier(s, visible, edits, diff_size, packet):
     a = mine[k] if k < len(mine) else ''
     b = game[k] if k < len(game) else ''
     evidence = beta_verifier.shadow(s)
+    value = harness_feedback.loaded(s.notes.get(k, ''))   # the same load reading another value (#1629): not an operand guess
     lines = ['First stock mismatch +0x%X (%s, %s): yours %s | game %s.' %
-             (4*k, s.flags, _family(a, b, s), _brief(a), _brief(b)), beta_verifier.reason_note(evidence)]
+             (4*k, s.flags, 'loaded value' if value else _family(a, b, s), _brief(a), _brief(b))]
+    if value:
+        lines.append("It loads %s; the game's loads %s. Give that load the game's value." % tuple(_brief(v) for v in value))
+    lines.append(beta_verifier.reason_note(evidence))
     hunk = next(((i, end, j, stop) for op, i, end, j, stop in edits
                  if op != 'equal' and (i <= k < end or j <= k < stop)), None)
     left, right = direct_links(mine), direct_links(game)
