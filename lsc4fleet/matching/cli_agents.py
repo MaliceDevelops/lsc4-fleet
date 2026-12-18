@@ -88,7 +88,8 @@ def cli_home(connect):
 
 
 def agy_env(home):
-    return dict(os.environ, **own_home(home), AGY_CLI_DISABLE_AUTO_UPDATE='1')
+    # agy checks for the literal 'true'. With '1' it can replace the approved copy in state/run.
+    return dict(os.environ, **own_home(home), AGY_CLI_DISABLE_AUTO_UPDATE='true')
 
 
 def cli_cmd(b, work, home, caps=None, exe=None):
