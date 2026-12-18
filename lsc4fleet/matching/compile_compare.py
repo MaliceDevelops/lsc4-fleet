@@ -239,8 +239,10 @@ def aligned(out):
     """(instructions that line up, the longer side's count, difference lines) from match.py's listing, lined up by
     instruction rather than by position: one extra instruction near the top is one line, not every word after it.
     Local branch destinations are checked after alignment. A pair match.py marks equal counts
-    as equal wherever it lines up."""
-    mine, theirs, same, marked = [], [], set(), set()
+    as equal wherever it lines up. match.py's reason for marking a pair (a call's target, the value a load reads: #1629)
+    is kept out of the game's word, so it can't move the alignment, and is said on that pair's line: its words can be
+    equal but for the part the linker fills in."""
+    mine, theirs, same, marked, notes = [], [], set(), set(), {}
     base = None
     for l in out.splitlines():
         if ROW.match(l):
@@ -248,8 +250,9 @@ def aligned(out):
                 base = int(l[3:11], 16)
             if l.startswith('**'):
                 marked.add(len(mine))
-            a, _, b = l[13:].partition(' | ')
-            a, b = a.strip(), b.strip()
+            a, b, why = harness_feedback.split_row(l)
+            if why and a and b:
+                notes[len(mine)] = why
             if a:
                 mine.append(a)
             if b:
@@ -264,6 +267,15 @@ def aligned(out):
     edits = sm.get_opcodes()
     mapping = {i+k: j+k for op, i, end, j, stop in edits
                for k in range(min(end-i, stop-j))}
+
+    def pair(i, j):
+        line = '+0x%X: yours `%s` | the game\'s `%s`' % (4 * i, mine[i], theirs[j])
+        why = notes.get(i) if i == j and i in marked else ''   # a reason is about the pair at one position
+        if why:
+            value = harness_feedback.loaded(why)
+            line += (": yours loads %s, the game's %s" % value) if value else ' (match.py: %s)' % why
+        return line
+
     for op, i1, i2, j1, j2 in edits:
         if op == 'equal':   # same key: a real difference only in a part ours doesn't leave to the linker
             for k in range(i2 - i1):
@@ -273,20 +285,22 @@ def aligned(out):
                         if a.startswith('b') and (i != j or i in marked) else '')
                 if jump:
                     lines.append(jump)
+                elif i == j and i in marked and i in notes:   # before the placeholder: the linker's part is what differs
+                    lines.append(pair(i, j))
                 elif branch_key(a) == branch_key(b) or ph[i] or a in same:
                     eq += 1
                 else:
-                    lines.append('+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), a, b))
+                    lines.append(pair(i, j))
             continue
         n = min(i2 - i1, j2 - j1)
-        lines += ['+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), mine[i1 + k], theirs[j1 + k]) for k in range(n)]
+        lines += [pair(i1 + k, j1 + k) for k in range(n)]
         lines += ['+0x%X: extra in yours: `%s`' % (4 * i, mine[i]) for i in range(i1 + n, i2)]
         lines += ['+0x%X: missing from yours (the game has): `%s`' % (4 * j, theirs[j]) for j in range(j1 + n, j2)]
     if not lines and marked and SUMMARY.search(out) and not score(out)[2]:
         # A masked key or unknown disassembly must never make a failure look perfect.
         for i in sorted(marked):
             if i < min(len(mine), len(theirs)):
-                lines.append("+0x%X: yours `%s` | the game's `%s`" % (4*i, mine[i], theirs[i]))
+                lines.append(pair(i, i))
         eq = max(0, eq-len(lines))
     return eq, max(len(mine), len(theirs)), lines
 
@@ -460,6 +474,7 @@ def feedback(out, packet_text='', repeated=False, frontier=False):
                     # Lead with the verifier's first marked row before a long/truncated diff.
                     edits = _diagnostic_edits(visible.mine, visible.game, s.marks[0])
                     regs = structural_feedback.frontier(s, visible, edits, len(diff), packet_text) + regs
+        values = [] if exact else [v for v in [harness_feedback.loaded_values(rows)] if v]   # first: a long diff can't hide it
         text = '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (
-            summ[-1], a, at, '\n'.join(regs + shown + extra), more)
+            summ[-1], a, at, '\n'.join(values + regs + shown + extra), more)
     return config.scrub(config.paths(text))
