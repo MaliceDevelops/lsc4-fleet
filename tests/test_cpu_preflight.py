@@ -29,7 +29,7 @@ class PreflightTests(unittest.TestCase):
         def cpu(wt, name, raw, sym, flags, *, require_sandbox):
             self.assertTrue(require_sandbox)
             self.assertEqual((name, sym, flags), ('82000004.cpp', 'Sub_82000004', '/O2'))
-            self.assertIn(b'const int& a = (int)(1);', raw)
+            self.assertIn(b'consume(1);', raw)   # reread: the use of `a` reads its value again
             return stock.compiled(stock.listing(WANT, WANT))
         r, messages, events, checked = self.row(cpu=cpu)
         self.assertEqual((r['exact'], r['runs'], r['replies'], r['tokens'], r['before']),
@@ -46,7 +46,7 @@ class PreflightTests(unittest.TestCase):
         r, messages, events, checked = self.row(cpu=lambda *_, **kw: rejected_exact, runs=1)
         self.assertTrue(r['exact'])  # only the model's upcoming genuine EXACT won
         self.assertEqual(r['src'].strip(), MODEL)
-        tried = len(list(cpu_preflight.candidates(SEED, 'Sub_' + ADDR)))   # every one, each built once
+        tried = len(list(cpu_preflight.candidates(SEED, 'Sub_' + ADDR, addr=ADDR)))   # every one, each built once
         self.assertEqual((r['runs'], r['replies'], r['cpu_preflight_builds']), (tried + 1, 1, tried))
         _, stock_messages, _, _ = self.row(enabled=False, runs=1)
         budget = stock_messages[0][-1]['content'].splitlines()[-1]

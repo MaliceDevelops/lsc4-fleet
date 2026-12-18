@@ -2,8 +2,8 @@
 
 The edits are the C++ repo's rewordings: tools/reword.py, called trick_pass.py until its #1710. There one edit at one
 place matched 17 of its 1,100 near misses (#1577, #1582) that thousands of searched variants had not, and four newer
-kinds that need a syntax tree (TREE_KINDS, the rewordings/ folder) matched 20 more (#1710). Each keeps the function's
-meaning and changes what cl numbers, reloads or keeps in registers: a local bound to a const reference to a cast temporary (9 of the
+kinds that need a syntax tree (TREE_KINDS, the rewordings/ folder) matched 20 more (#1710), and reread 9 (#1722). Each
+keeps the function's meaning and changes what cl numbers, reloads or keeps in registers: a local bound to a const reference to a cast temporary (9 of the
 17), `volatile` on one global or field (3), `__restrict` on one pointer local, unused int locals, a callee declared
 as matched files declare it, a callee's integer widths, a local copied through a temporary. candidates() takes the
 kinds in turn in that order, each at every place it fits, then two edits of different kinds together."""
@@ -18,7 +18,7 @@ MAX_BUILDS = 60   # compiles a row tries before its first model call (one match.
                   # fleet's own checks refuse, or one already built, isn't tried)
 END_BUILDS = 60   # and after its last one, on its best source. Of 35 known solves, 31 came within 60 compiles, 34 within 120
 KINDS = ('constref', 'volatile', 'restrict', 'dummies', 'borrow', 'functype', 'tempcopy')
-TREE_KINDS = ('callargs', 'fieldptr', 'floatconst', 'floatsplit')   # modules of rewordings/, most matches first
+TREE_KINDS = ('callargs', 'reread', 'fieldptr', 'floatconst', 'floatsplit')   # modules of rewordings/, most matches first
 TREE_EACH = 60   # of one of those kinds at most, as reword.py's --cap
 PAIR_KINDS = ('constref', 'volatile', 'restrict', 'dummies', 'borrow', 'tempcopy', 'refvar', 'swapdecl')
 PAIR_EACH, PAIRS = 40, 150   # reword.py's: pairs from the first 40 edits of each kind, at most 150
