@@ -13,7 +13,7 @@ def claim(ag):
     count = claim_size(ag)
     if not count or not function_sizes.ranges(function_sizes.for_agent(ag.name)):
         return
-    common.doing(ag, 'claiming %d rows: nextbatch reads every open C++ issue (under a minute)' % count)
+    common.doing(ag, 'claiming up to %d rows: preparing and waiting for the shared claim lock' % count)
     try:
         claim_rows(ag)
     finally:
@@ -22,7 +22,8 @@ def claim(ag):
 
 
 CLAIM_SECS = 1200   # nextbatch's longest run
-CLAIM_STALE = 2700   # the claim lock counts as left behind by a killed run only after this: above the longest claim (2400 s)
+CLAIM_STALE = 2700   # Heartbeat fallback when the owner's exit cannot be confirmed.
+CLAIM_ORPHAN = CLAIM_SECS + 60  # Leave time for a picker that outlived the owner and its last heartbeat.
 
 
 CLAIM_BYTES_PER_ROW = 64   # a claim holds about this many bytes of code per row its count allows: bigger rows, fewer rows,
@@ -206,8 +207,9 @@ def claim_rows(ag):
     holds.fetch_main()   # the batch's rows read the newest HOW-TO-MATCH.md, also when the last batch opened no PR
     # One claim at a time on this PC, from the fetch until nextbatch has posted its claim: two agents that read the
     # claims together would both take the same rows (nextbatch's own check after posting only frees rows another login
-    # took first, never another agent of yours). Both fleet processes share the lock file; a claim takes under a minute.
-    with common.RUST_CLONE_LOCK, common.flock('fleet-rn', CLAIM_STALE):
+    # took first, never another agent of yours). Both fleet processes share the lock file.
+    with common.RUST_CLONE_LOCK, common.flock('fleet-rn', CLAIM_STALE, orphan_after=CLAIM_ORPHAN):
+        common.doing(ag, 'claiming: fetching and staging the Rust picker')
         common.sh(['git', '-C', common.RUST_CLONE, *common.CRED, 'fetch', '-q', 'origin', 'main'])
         if h := holds.on_hold(now=True):   # the team changed tools/ since you OK'd it: nothing of theirs runs until you OK it
             ag.wait_until = time.time() + 60
@@ -234,6 +236,7 @@ def claim_rows(ag):
             with open(root + '/' + tool, 'x', encoding='utf-8', newline='\n') as f:
                 f.write(src)
             count = claim_size(ag)
+            common.doing(ag, 'claiming up to %d rows: nextbatch is reading C++ issues and checking claims' % count)
             p = subprocess.run([common.PY, '-I', root + '/' + tool, '--cpp', '--count', str(count), '--agent', ag.name,   # (from this app's folder)
                                 '--model=' + ag.model], cwd=config.HERE, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=CLAIM_SECS,
                                env=env)   # (it runs gh and git by name: PATH holds only theirs and Windows' folders)

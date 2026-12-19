@@ -67,7 +67,9 @@ def holders():
         from lsc4fleet.core import common
         from lsc4fleet.batches import claiming
         try:
-            with common.RUST_CLONE_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE), tools_hold.rust_stage() as (root, env, _):
+            with (common.RUST_CLONE_LOCK,
+                  common.flock('fleet-rn', claiming.CLAIM_STALE, orphan_after=claiming.CLAIM_ORPHAN),
+                  tools_hold.rust_stage() as (root, env, _)):
                 HELD['v'] = json.loads(page_state.run([config.PY, '-I', config.HERE + '/scripts/holders.py', root],
                                                       timeout=300, env=env))
             with page_state.LOCK:

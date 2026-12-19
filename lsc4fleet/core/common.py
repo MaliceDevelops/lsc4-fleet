@@ -121,12 +121,41 @@ def helper_note(h, text):
         save()
 
 
+def _lock_owner_gone(path):
+    with open(path, encoding='ascii', errors='replace') as f:
+        owner = f.read().split()
+    if len(owner) != 2 or len(owner[0]) > 10 or not owner[0].isdecimal():
+        return False
+    pid = int(owner[0])
+    if not 0 < pid < 2**31:
+        return False
+    if os.name == 'nt':
+        import _winapi
+        try:
+            process = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except OSError as e:
+            return e.winerror == 87  # No such PID. Access denied leaves the lock alone.
+        try:
+            return _winapi.WaitForSingleObject(process, 0) == _winapi.WAIT_OBJECT_0
+        finally:
+            _winapi.CloseHandle(process)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    return False
+
+
 @contextlib.contextmanager
-def flock(name, stale):
+def flock(name, stale, *, orphan_after=None):
     """A lock shared with the other fleet process (Muse and Ergo run as two): a file made with O_EXCL, holding this
     process's PID and a value of this hold's own. Its time is renewed while it's held, so only a run killed while
-    holding it leaves one that goes stale; a release removes only its own file, never one another holder made since."""
+    holding it leaves one that goes stale. Callers can reclaim a dead owner's lock earlier after allowing its children
+    time to finish. A release removes only its own file."""
     p, mine = '%s/%s.lock' % (STATE_DIR, name), '%d %s' % (os.getpid(), os.urandom(8).hex())
+    first_check = stale if orphan_after is None else min(stale, orphan_after)
     while True:
         try:
             fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -134,10 +163,18 @@ def flock(name, stale):
             os.close(fd)
             break
         except FileExistsError:
-            try:   # a run killed while holding it leaves the file: free once its time is `stale` seconds old
-                if time.time() - os.path.getmtime(p) > stale:
-                    os.remove(p)   # ponytail: two waiters that see it stale in the same 2 s could both remove; needs a killed holder too
-            except OSError:
+            try:
+                if time.time() - os.path.getmtime(p) >= first_check:
+                    # Serialize reclamation so two waiters cannot remove each other's replacement lock.
+                    with pinning.locked(p + '.reclaim', secs=0):
+                        heartbeat = os.path.getmtime(p)
+                        age = time.time() - heartbeat
+                        orphaned = orphan_after is not None and age >= orphan_after and _lock_owner_gone(p)
+                        if (orphaned or age >= stale) and os.path.getmtime(p) == heartbeat:
+                            os.remove(p)
+                            log('recovered %s lock (%s)' % (name, 'owner exited' if orphaned else 'heartbeat expired'))
+                            continue
+            except (OSError, pinning.LockBusy):
                 pass
             time.sleep(2)
     done = threading.Event()

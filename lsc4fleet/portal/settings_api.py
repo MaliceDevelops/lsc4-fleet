@@ -427,8 +427,8 @@ def dry_run(name, say):
     from lsc4fleet.batches import claiming
     if os.path.exists(common.STATE_DIR + '/fleet-rn.lock'):
         say("waiting for the fleet's claim to finish (it holds the Rust repo's clone)")
-    with common.RUST_CLONE_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE):
-        say('git fetch of the Rust repo, then nextbatch reads every open C++ issue (under a minute)')
+    with common.RUST_CLONE_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE, orphan_after=claiming.CLAIM_ORPHAN):
+        say('Fetching the Rust repo, then running the C++ claim checks')
         config.git('fetch', '-q', 'origin', 'main', cwd=config.RUST_CLONE)
         if held := tools_hold.tools_held():   # the team changed tools/: none of it runs until you OK it on this page
             say("not run: the %s tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them. "
