@@ -116,7 +116,7 @@ def map_wait(name, ok, seen=None):
     elif x and ok and name in ('path_xdk', 'path_image'):
         save_settings({name[5:]: x['value']})
     elif x and ok and name.startswith('drop_'):   # a key removed, as the map asked
-        config.drop_key(x['agent'], x['key'])
+        drop_key(x['agent'], x['key'])
     elif x and ok and name.startswith('add_'):   # an AI app on this PC, added as the map asked
         save_settings({'agents': map_commands.add_agent(s['agents'], config.PRESETS, x['preset'])[0]})
     elif x and ok and name.startswith('addkey_'):   # a key typed on the map, locked to this PC: opened and saved only now
@@ -126,7 +126,7 @@ def map_wait(name, ok, seen=None):
         o = map_keylock.unseal(x['kid'], x['ct'])
         if not isinstance(o, dict) or o.get('agent') != a['name'] or o.get('to') != x['to'] or not isinstance(o.get('key'), str):
             raise ValueError('that key did not open: press No, and type it again')
-        config.add_key(a['name'], o['key'])
+        save_key(a['name'], o['key'])
     elif x and ok and name.startswith('model_'):   # an agent with keys: its new model, as the map asked
         a = next((a for a in s['agents'] if a['name'] == name[6:]), None)
         if not a:

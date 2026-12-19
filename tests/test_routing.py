@@ -8,6 +8,7 @@ from lsc4fleet.batches import claiming, rolling_claims
 from lsc4fleet.matching import stack_search
 from lsc4fleet.core import common, config, function_sizes as sizes
 from lsc4fleet.fleet import routing
+from lsc4fleet.map import board_payload, map_commands, map_keylock
 from lsc4fleet.matching import cli_agents, harness
 from lsc4fleet.portal import settings_api, demo
 
@@ -391,6 +392,24 @@ def main():
         self.assertEqual(config.load()['agents'][0]['routes'], {'33-64': self.route})
         settings_api.save_settings(dict(agent_updates=dict(owner=dict(size_bands=['1-32']))))
         self.assertNotIn('routes', config.load()['agents'][0])
+
+    def test_the_maps_key_asks_are_saved_under_the_settings_lock(self):
+        self.replace(config, 'KEYS_FILE', str(self.root / 'keys.json'))
+        self.replace(map_commands, 'WAIT', str(self.root / 'map_wait.json'))
+        owner, locked = self.agents[0], []
+        to = board_payload.dest(owner)
+        self.replace(map_keylock, 'unseal', lambda kid, ct: dict(agent='owner', to=to, key='from-the-map'))
+        for name in ('add_key', 'drop_key'):
+            self.replace(config, name, lambda *a, real=getattr(config, name): (
+                locked.append(settings_api.SETTINGS_LOCK.locked()), real(*a))[1])
+        asks = dict(addkey_a=dict(agent='owner', model=board_payload.model(owner), to=to, kid='k', ct=['c']),
+                    drop_owner_1=dict(agent='owner', key='owner_1'))
+        map_commands.waits(asks)
+        settings_api.map_wait('addkey_a', True, map_commands.shown(asks['addkey_a']))
+        self.assertEqual((config.load()['agents'][0]['keys'], config.keys()), (['owner_1'], {'owner_1': 'from-the-map'}))
+        settings_api.map_wait('drop_owner_1', True, map_commands.shown(asks['drop_owner_1']))
+        self.assertEqual((config.load()['agents'][0]['keys'], config.keys()), ([], {}))
+        self.assertEqual(locked, [True, True])
 
     def test_named_edits_support_two_models_on_one_login(self):
         settings_api.save_settings(dict(agent_updates={
