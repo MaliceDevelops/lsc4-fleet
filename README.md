@@ -67,7 +67,8 @@ one) and weekly limits, plus OpenCode's monthly limit. Before each model call th
 stops that CLI without counting a failed call when usage is exhausted or at a cutoff saved beside its meters. Cutoffs
 are remaining percentages from 0 to 99 (`usage_cutoffs` in `settings.json`): for example 10 stops while 10% or less is
 left, and 0 stops only when the window is exhausted. Stopped work waits until the window resets. Claude's meters
-and cutoffs need a reading from Claude Code's status line: see [Claude usage readings](docs/CLI.md#claude-usage-readings).
+come from the fleet's own Claude CLI replies and, if you set one up, Claude Code's status line: see
+[Claude usage readings](docs/CLI.md#claude-usage-readings).
 
 For sustained unattended runs, use a provider-approved API key or cloud integration. Check the terms for your plan.
 These safeguards cannot guarantee account access. See [OpenAI authentication guidance](https://learn.chatgpt.com/docs/auth),
