@@ -122,8 +122,8 @@ class StructuralFeedbackTests(unittest.TestCase):
         pairs = [('li r3, 2', 'li r3, 1'), ('blr', 'blr')]
         out = stock(pairs)
         summary = out.splitlines()[-1]
-        difference = "\nLined up: 1 of 2 instructions match. Differences:\n+0x0: yours \x60li r3, 2\x60 | the game's \x60li r3, 1\x60"
-        old_standard = summary + difference
+        old_standard = ("Lined up: 1 of 2 lined up (by position: 1/2 equal).\n" + summary
+                        + "\nDifferences:\n+0x0: yours \x60li r3, 2\x60 | the game's \x60li r3, 1\x60")
         old_frontier = old_standard + '\nBy position, ** marks a mismatch (offset, yours | game):\n' + '\n'.join(
             '%s +0x%X %s' % (row[:2], 4*i, row[13:].rstrip()) for i, row in enumerate(out.splitlines()[:-1]))
         for flag in ['', '0', 'true', '1']:

@@ -373,6 +373,7 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
     seen = {} if seen is None else seen
     files = seen.setdefault('src', {})
     before_tokens = usage[0]
+    best_rank_before = best[0]
     prompt = msgs[-1]['content'] if msgs else ''
     key, times = '', 0
     reply = model_calls.ask(args.worker, msgs, usage)
@@ -448,7 +449,25 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
               reset=seen.get('reset', False), had_warning='exactly this listing' in prompt,
               had_hint='. Try: ' in prompt, had_pivot='Flat near match.' in prompt)
     if not exact:
-        msgs.append({'role': 'user', 'content': 'Round %d: %s\nSend the whole corrected file.' % (rnd, note)})
+        # Say explicitly whether this round became the new best, in the metric the harness ranks by.
+        # Without this the model has only match.py's by-position headline to judge from and has been
+        # seen reverting to older lower-ranked replies whose positional count was higher (row 823B88C0).
+        # Guard on `out` not `used` so the signal still fires on cache-hit rounds (the exact scenario
+        # the model reverts into), and compare `best[0]` against the captured pre-round value.
+        status = ''
+        if out and best[1]:
+            if best[0] > best_rank_before:
+                status = 'New best. '
+            else:
+                ba, bat, _ = compile_compare.aligned(best[4])
+                this_a, this_at, _ = compile_compare.aligned(out)
+                if this_a == ba and this_at == bat:
+                    status = 'No better than your best so far. '
+                elif ba and bat:
+                    status = 'Below your best so far (%d of %d lined up). ' % (ba, bat)
+                else:
+                    status = 'Below your best so far. '
+        msgs.append({'role': 'user', 'content': 'Round %d: %s%s\nSend the whole corrected file.' % (rnd, status, note)})
     return best, exact, used, not reply.strip()
 
 

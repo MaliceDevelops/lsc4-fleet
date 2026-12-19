@@ -310,13 +310,14 @@ class Talk:
         if sum(row.startswith('** ') and bool(compile_compare.ROW.match(row)) for row in trial.out.splitlines()) < 5:
             return full, anchor
         lines = full.splitlines()
-        if len(lines) < 3 or not compile_compare.SUMMARY.search(lines[0]) or not lines[1].startswith('Lined up: '):
+        # Header is three lines now: "Lined up: ...", match.py's SUMMARY line, then "Differences:".
+        if (len(lines) < 4 or not lines[0].startswith('Lined up: ')
+                or not compile_compare.SUMMARY.search(lines[1]) or lines[2] != 'Differences:'):
             return full, anchor
-        lead = next((line for line in lines[2:] if line.startswith('First stock mismatch ')), None)
+        lead = next((line for line in lines[3:] if line.startswith('First stock mismatch ')), None)
         if lead is None:
             return full, anchor
-        summary = lines[1].removesuffix(' Differences:')
-        compact = ('\n'.join((lines[0], summary, lead)) +
+        compact = ('\n'.join((lines[0], lines[1], lead)) +
                    '\nSame disassembly feedback as run %d; see its full comparison in the previous feedback.' %
                    t.full_feedback[1])
         return (compact, None) if len(full.encode('utf-8')) - len(compact.encode('utf-8')) >= 128 else (full, anchor)
