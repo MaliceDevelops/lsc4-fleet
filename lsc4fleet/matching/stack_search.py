@@ -5,12 +5,12 @@ edits those again. It closed 18 of 680 near misses that many earlier tries had l
 approved tools/, where match.py runs: on this PC, or in the Docker sandbox. Fleet then compiles what it found the normal
 way, and only that verdict counts.
 
-One search runs at a time on this PC, at low priority, on a share of its cores (settings: `stack_cpu`). A row that would
-wait longer than WAIT for its turn goes without, so searches never hold the workers up."""
-import hashlib, json, os, time
+One search runs at a time on this PC, at low priority, on a share of its cores (settings: `stack_cpu`). A row that comes
+while another is searched goes without: waiting for its turn would keep its model worker idle."""
+import difflib, hashlib, json, os, re, time
 from lsc4fleet.core import config, pinning, runner, source_rules
 from lsc4fleet.batches import tools_hold
-from lsc4fleet.matching import compile_compare, model_calls
+from lsc4fleet.matching import compile_compare, harness_feedback, model_calls
 
 # An agent's `stack_search`: the compiles each pass may use. Of 38 matches stack.py found, 26 came within 1,000 compiles
 # and all but 1 within 3,000. A second pass in another order found 2 that the first had missed, a longer one almost none.
@@ -18,7 +18,8 @@ LEVELS = {'off': (), 'quick': (1000,), 'standard': (3000,), 'thorough': (3000, 3
 DEFAULT = 'standard'
 CPU = ('auto', '25', '50', '75')   # `stack_cpu`: auto is a quarter of the cores, at most 8
 MAX_COST = 90   # stack.py's own measure of how far off a source is; past it nothing has closed yet
-SECS, WAIT = 600, 120   # one pass at most, and how long a row waits for the search before it
+SECS = 600   # one pass at most
+REG = re.compile(r'\b(?:[rfv]|vs|cr)\d+\b')
 
 
 def level(info):
@@ -43,6 +44,31 @@ def tool(wt):
         return text if '"--json"' in text else ''
     except OSError:
         return ''
+
+
+def _word(text):
+    """One instruction as (opcode, operands), a branch's target left out: it moves with every insertion."""
+    op, _, rest = text.partition(' ')
+    if op.startswith('b') and not op.endswith(('lr', 'ctr')):
+        rest = re.sub(r'(0x)?[0-9a-fA-F]{3,8}$|(0x)?\d+$', 'T', rest)
+    return op, rest
+
+
+def cost(out):
+    """How far off match.py's listing says a source is, counted as stack.py's cost() does, which Fleet can't import: 3 for a
+    missing or extra instruction, 2 for a different one, 1 for other registers only, and 2 for each of match.py's reasons."""
+    rows = [harness_feedback.split_row(line) for line in out.splitlines() if compile_compare.ROW.match(line)]
+    mine, game = [_word(r[0]) for r in rows if r[0]], [_word(r[1]) for r in rows if r[1]]
+    total = 2 * sum(bool(r[2]) for r in rows)
+    for op, a, b, c, d in difflib.SequenceMatcher(None, [x[0] for x in mine], [x[0] for x in game], autojunk=False).get_opcodes():
+        if op != 'equal':
+            total += 2 * min(b - a, d - c) + 3 * abs((b - a) - (d - c))
+            continue
+        for (_, x), (_, y) in zip(mine[a:b], game[c:d]):
+            total += REG.findall(x) != REG.findall(y)
+            x, y = REG.sub('R', x), REG.sub('R', y)
+            total += 2 * (x != y and not re.search(r'(^|[ ,])0x?0*(\(|$)', x))   # (a 0 of ours: what the linker fills in)
+    return total
 
 
 def _passes(wt, addr, src, done=None):
@@ -101,9 +127,12 @@ def last_try(args, row, best, info):
     if (not budgets or exact or not tot or not src or not sym or not tools_hold.FLAGS.fullmatch(flags or '')
             or not tool(args.wt) or tools_hold.flags_held(args.wt) or pinning.compiler_changed()):
         return best, {}
+    if cost(was) > MAX_COST:   # stack.py would only say so too, after taking the slot from a row it could help
+        model_calls.log_event(args, 'stack_far', addr, n, best=best)
+        return best, {}
     used, note = 0, ''
     try:
-        with pinning.locked(config.STATE + '/stack-search', WAIT):
+        with pinning.locked(config.STATE + '/stack-search', 0):   # (0: a try, no wait)
             done = _passes(args.wt, addr, src)
             if done >= len(budgets):   # (this source had all its passes on this PC already, here or in another batch)
                 model_calls.log_event(args, 'stack_skip', addr, n, best=best)

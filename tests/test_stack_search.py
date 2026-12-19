@@ -129,6 +129,38 @@ class LastTry(unittest.TestCase):
         was, best, more = self.go('Traceback: no parser')
         self.assertEqual((best, more), (was, {}))
 
+    def test_a_row_never_waits_for_the_search_slot(self):
+        slot = pinning.locked(self.state.name.replace('\\', '/') + '/stack-search')
+        waited = AssertionError('the row held its worker, waiting for the slot')
+        with slot, patch.object(pinning.time, 'sleep', side_effect=waited):
+            was, best, more = self.go(lock=pinning.locked)
+        self.assertEqual((best, more, self.runs, self.events), (was, {}, [], ['stack_busy']))
+        self.go(found('no'), lock=pinning.locked)   # the slot is free again
+        self.assertEqual(len(self.runs), 1)
+
+    def test_a_source_too_far_off_never_takes_the_slot(self):
+        taken = []
+
+        def lock(*a):
+            taken.append(a)
+            return contextlib.nullcontext()
+        far = [*WANT, *['nop'] * (stack_search.MAX_COST // 3)]   # 3 for each extra instruction
+        self.go(found('no'), was=far, lock=lock)
+        self.assertEqual((len(taken), len(self.runs)), (1, 1))   # at MAX_COST: still searched
+        self.events.clear()
+        was, best, more = self.go(was=[*far, 'nop'], lock=lock)
+        self.assertEqual((best, more, len(taken), self.events), (was, {}, 1, ['stack_far']))
+
+    def test_cost_counts_as_stack_py_does(self):
+        game = ['lwz r3, 4(r4)', 'cmpwi cr6, r3, 0', 'beq cr6, 0x82000018', 'bl 0x82001000', 'blr']
+        for mine, want in ((game, 0), (['nop', *game], 3), (game[1:], 3),   # (one extra at the top is not every line after it)
+                           (['lwz r5, 4(r4)', *game[1:]], 1), (['lwz r3, 8(r4)', *game[1:]], 2), (['lwz r5, 8(r4)', *game[1:]], 3),
+                           (['lhz r3, 4(r4)', *game[1:]], 2), (['lwz r3, 0(r4)', *game[1:]], 0),   # (0: what the linker fills in)
+                           ([*game[:2], 'beq cr6, 0x18', 'bl 0', 'blr'], 0)):
+            with self.subTest(mine=mine):
+                self.assertEqual(stack_search.cost(stock.listing(mine, game)), want)
+        self.assertEqual(stack_search.cost('** 82000010  bl 0                                 | bl 0x82001000   <- calls f, not g'), 2)
+
     def test_cores(self):
         for choice, have, want in (('auto', 24, 6), ('auto', 64, 8), ('auto', 2, 1), (None, 16, 4), ('50', 16, 8), ('25', 2, 1),
                                    ('75', 128, 60)):
