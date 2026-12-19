@@ -269,8 +269,11 @@ def inside(listing):
     register only that function sets (r14-r31) or pop a stack frame they never pushed. A whole function only saves those.
     No compile of one function can match it: match.py compares the function it finds, from its first word. A row the
     function index has no size for gets 64 bytes of words, and 70 of the 99 such rows of batches 1-38 were these: none
-    matched. Their team matches name the containing function: Sub_8295C228+0x74."""
-    written, framed = set(range(14)), False
+    matched. Their team matches name the containing function: Sub_8295C228+0x74. SEH funclets cl places after the function
+    get its frame pointer in r12 and rebuild r31 from it (`addi r31, r12, -FRAME`): starting without r12 set catches them,
+    and across the image's 38,731 rows only 13 funclets and 5 SDK rows read r12 before writing it (no team match does),
+    so every hit is a funclet or an SDK copy already in sdk_supplied.csv."""
+    written, framed = set(range(14)) - {12}, False
     for m in WORD.finditer(listing):
         op, _, rest = m.group(3).partition(' ')
         parts = [x.strip() for x in rest.split(',')] if rest.strip() else []

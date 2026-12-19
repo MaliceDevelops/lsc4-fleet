@@ -134,6 +134,9 @@ class Tests(unittest.TestCase):
         self.assertIn('pops a stack frame', harness_feedback.inside(words('li r3, 0', 'addi r1, r1, 0xa0', 'b 0x829ff808')))
         self.assertIn('reads r30', harness_feedback.inside(words('mr r3, r30', 'bl 0x8248a368', 'addi r1, r31, 0x140')))
         self.assertIn('pops a stack frame', harness_feedback.inside(words('lwz r1, 0(r1)', 'lwz r12, -8(r1)', 'mtlr r12', 'blr')))
+        # SEH funclet cl places after its parent: cl hands the funclet the parent's frame in r12 and rebuilds r31 from it;
+        # starting the function without r12 set catches it (82A04D18's __except filter: std r31; addi r31, r12, -0x60; ...).
+        self.assertIn('reads r12', harness_feedback.inside(words('std r31, -8(r1)', 'addi r31, r12, -0x60', 'lbz r11, 0x7f(r31)', 'cntlzw r11, r11', 'blr')))
         self.assertIn('no PowerPC instruction', harness_feedback.cannot_match('82A75784  01010088  .long 0x01010088 \n82A75788  02010088  .long 0x02010088 '))
         self.assertEqual(harness_feedback.odd_word('82000000  4e800020  blr \n82000004  00000000  .long 0x00000000 \n82000008  01010088  .long 0x01010088 '), '')
         for whole in (words('mflr r12', 'std r30, -0x18(r1)', 'stw r31, -0x14(r1)', 'stwu r1, -0x80(r1)', 'mr r31, r3', 'lwz r3, 4(r31)',
