@@ -257,6 +257,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+class Server(http.server.ThreadingHTTPServer):
+    """No address reuse: on Windows SO_REUSEADDR lets a second portal bind the same port, and both then poll GitHub
+    (12-19: two portals ran for hours and used most of the account's hourly GraphQL budget)."""
+    allow_reuse_address = os.name != 'nt'
+
+
 def watch_idle():
     """Claims left 48 hours go back as the portal starts, Start pressed or not; a release that didn't get through is tried
     again every 10 minutes."""
@@ -282,12 +288,13 @@ def main():
     TOKEN[0] = config.portal_pass(args.port)   # kept over restarts; never printed: fleet.py --open reads it from there
     if args.test_alert is not None:
         threading.Timer(args.test_alert, pr_alerts.alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
+    # bound before any loop starts: a second portal on a taken port stops here instead of polling GitHub unseen
+    srv = Server(('127.0.0.1', args.port), Handler)
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, sessions.agents), ('fleet', 3, batch_views.fleet_timeline),
-                           ('batches', 60, batch_views.batch_history), ('prs', 60, pr_alerts.prs), ('usage', 60, usage_limits.usage),
+                           ('batches', 60, batch_views.batch_history), ('prs', 300, pr_alerts.prs), ('usage', 60, usage_limits.usage),
                            ('mycpp', 300, standing.my_cpp_code), ('near', 600, batch_views.near_misses),
                            ('sizes', 300, standing.sizes), ('report', 3, report.tick)):
         page_state.every(name, secs, fn)
-    srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     threading.Thread(target=watch_idle, daemon=True).start()   # once the port is this portal's
     print('Agent portal on http://127.0.0.1:%d  (Ctrl+C stops it)' % args.port, flush=True)
     srv.serve_forever()
