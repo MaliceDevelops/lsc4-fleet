@@ -37,6 +37,10 @@ class Parsers(unittest.TestCase):
             a = cli_agents.claude_account(home, cfg)
             self.assertEqual(a['src'], 'status line')
             self.assertEqual(a['windows']['five'], {'used': 42.0, 'resets': 1796700000})
+            with open(home + '/portal-statusline.json', 'w', encoding='utf-8-sig') as f:
+                json.dump({'rate_limits': {'five_hour': {'used_percentage': 61, 'resets_at': 1796700000}}}, f)
+            a = cli_agents.claude_account(home, cfg)
+            self.assertEqual(a['windows']['five'], {'used': 61.0, 'resets': 1796700000})
 
     def test_claude_quota_converts_used_to_remaining(self):
         raw = {'plan': 'Max', 'src': 'status line', 'read': 50, 'windows': {
