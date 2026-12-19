@@ -64,6 +64,35 @@ def ghidra(addr):
         print('ghidra:', e)
 
 
+# Mnemonic prefixes that do NOT write a GPR as their first operand (stores, branches, compares,
+# move-to-SPR, traps, barriers, FP ops and FP loads/stores). Anything else with r\d+ first is
+# treated as a GPR write. Biased to false negatives (we may miss a write and leak a stale hi[rd]
+# into one more instruction, matching the pre-fix behaviour), not to false positives (which
+# would drop a valid lis+lo pair).
+_NO_GPR_WRITE = ('st', 'b', 'cmp', 'mt', 'tr', 'tw', 'td', 'sync', 'isync', 'eieio',
+                 'nop', 'dcb', 'icb', 'fcmp', 'lf', 'stf', 'f')
+# PowerPC Xbox 360 ABI volatiles clobbered by any call: r0 (scratch) and r3-r12 (args, returns).
+_VOLATILES = (0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+# D-form loads/stores whose opcode encodes "update ra" (ra := ra + d): lwzu/lbzu/stwu/stbu/
+# lhzu/lhau/sthu/lfsu/lfdu/stfsu/stfdu. ldu and stdu live in op 58/62 with (w & 3) == 1.
+_DFORM_UPDATE = (33, 35, 37, 39, 41, 43, 45, 49, 51, 53, 55)
+# Op 19 XL-form extended opcodes that are calls when LK=1: bclrl (=blrl) and bcctrl (=bctrl).
+_CALL_XL_XO = (16, 528)
+
+
+def _dest_gpr(mnemonic, op_str):
+    """If this instruction writes a GPR as its first operand, return that GPR index; else None."""
+    m = mnemonic.rstrip('.')
+    if any(m.startswith(p) for p in _NO_GPR_WRITE):
+        return None
+    first = op_str.split(',', 1)[0].strip()
+    if first.startswith('r') and first[1:].isdigit():
+        idx = int(first[1:])
+        if 0 <= idx <= 31:
+            return idx
+    return None
+
+
 def main():
     addr = int(sys.argv[1], 16)
     nm = names()
@@ -89,6 +118,7 @@ def main():
             txt = (ins[0].mnemonic + ' ' + ins[0].op_str) if ins else '.long 0x%08x' % w
         note = ''
         op = w >> 26
+        ra_field = (w >> 16) & 31
         if op == 18:  # b / bl
             d = w & 0x3fffffc
             if d & 0x2000000:
@@ -96,18 +126,34 @@ def main():
             t = (d if w & 2 else a + d) & 0xffffffff
             if not (addr <= t < addr + n):
                 note = nm.get(t, '?')
-        elif op == 15:  # addis / lis
-            rd, ra = (w >> 21) & 31, (w >> 16) & 31
-            if ra == 0:
-                hi[rd] = (w & 0xffff) << 16
-        elif op in (14, 32, 34, 36, 38, 40, 44, 48, 50, 52, 54, 58, 62):  # addi, lwz, lbz, stw, stb, lhz, sth, lfs, lfd, stfs, stfd, ld, std
-            ra = (w >> 16) & 31
-            if ra in hi:
+        elif op in (14, 32, 34, 36, 38, 40, 44, 48, 50, 52, 54, 58, 62):  # uses ra as base: addi, lwz, lbz, stw, stb, lhz, sth, lfs, lfd, stfs, stfd, ld, std
+            if ra_field in hi:
                 lo = w & 0xffff
                 if op in (58, 62):
                     lo &= 0xfffc
-                v = (hi[ra] + (lo - 0x10000 if lo & 0x8000 else lo)) & 0xffffffff
+                v = (hi[ra_field] + (lo - 0x10000 if lo & 0x8000 else lo)) & 0xffffffff
                 note = '-> %08X %s' % (v, nm.get(v, ''))
+        # Invalidate hi[rd] on any instruction that writes a GPR as its first operand. hi
+        # tracking is flow-insensitive, so popping across branch arms is a correct over-
+        # approximation (may drop a valid annotation in a sibling arm, never add a wrong one).
+        if txt and not txt.startswith('.long'):
+            parts = txt.split(None, 1)
+            rd_written = _dest_gpr(parts[0], parts[1] if len(parts) > 1 else '')
+            if rd_written is not None:
+                hi.pop(rd_written, None)
+        # Update-form loads/stores also write ra back (lwzu/lbzu/stwu/stbu/lhzu/lhau/sthu
+        # /lfsu/lfdu/stfsu/stfdu in op 33..55 odd, plus ldu/stdu in op 58/62 with low 2 bits = 1).
+        # The text check above only sees the first operand, so pop ra here.
+        if op in _DFORM_UPDATE or (op in (58, 62) and (w & 3) == 1):
+            hi.pop(ra_field, None)
+        # ABI volatiles are clobbered by any call: bl/bcl (op 16/18 LK=1), blrl (op 19 XO=16
+        # LK=1), bctrl (op 19 XO=528 LK=1). Returns (blr, bctr with LK=0) are not calls.
+        if (w & 1) and (op in (16, 18) or (op == 19 and ((w >> 1) & 0x3ff) in _CALL_XL_XO)):
+            for r in _VOLATILES:
+                hi.pop(r, None)
+        # Record lis's new hi[rd] AFTER invalidation so our own write isn't wiped out.
+        if op == 15 and ra_field == 0:
+            hi[(w >> 21) & 31] = (w & 0xffff) << 16
         print('%08X  %08x  %-34s %s' % (a, w, txt, note))
         if txt.startswith(('blr', 'bctr')) and k + 4 >= n:
             break
