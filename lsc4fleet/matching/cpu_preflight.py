@@ -20,7 +20,11 @@ MAX_BUILDS = 60   # compiles a row tries before its first model call (one match.
                   # fleet's own checks refuse, or one already built, isn't tried)
 END_BUILDS = 60   # and after its last one, on its best source. Of 35 known solves, 31 came within 60 compiles, 34 within 120
 KINDS = ('constref', 'volatile', 'restrict', 'dummies', 'borrow', 'functype', 'tempcopy')
-TREE_KINDS = ('callargs', 'reread', 'fieldptr', 'floatconst', 'floatsplit')   # modules of rewordings/, most matches first
+# modules of rewordings/. Of the 88 near misses the C++ repo's reword.py and stack.py matches began from, these kinds
+# and KINDS close 45 within 60 compiles and 56 within 120 (43 and 53 without the last four). Its barrier and calleedecl
+# lower that: they take more tries than they give back, so only its stack.py has them.
+TREE_KINDS = ('callargs', 'reread', 'wrapval', 'fieldptr', 'floatconst', 'calleebody', 'floatsplit', 'intdecl',
+              'inlinehelper', 'thisparam', 'ifform', 'inlineblock')
 TREE_EACH = 60   # of one of those kinds at most, as reword.py's --cap
 PAIR_KINDS = ('constref', 'volatile', 'restrict', 'dummies', 'borrow', 'tempcopy', 'refvar', 'swapdecl')
 PAIR_EACH, PAIRS = 40, 150   # reword.py's: pairs from the first 40 edits of each kind, at most 150

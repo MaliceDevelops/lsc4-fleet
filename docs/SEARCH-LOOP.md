@@ -25,6 +25,13 @@ there (its #1577, #1582 and #1710). In turn, each at every place it fits:
 - a field reached through a pointer to it;
 - a float constant written out instead of read from a global;
 - one product of a sum computed first;
+- one integer or pointer argument passed as a one-field class;
+- a cached value read again at one use;
+- a callee's matched source put in the file;
+- one integer declaration's signedness;
+- a call, an expression or a few statements moved into an inline helper;
+- the first pointer parameter written as `this`;
+- an `if` written another way;
 - a local bound to a const reference to a cast temporary (`const float& x = (float)(e);`);
 - `volatile` on one global, field, local or read through a cast pointer;
 - `__restrict` on one pointer local;
@@ -33,7 +40,7 @@ there (its #1577, #1582 and #1710). In turn, each at every place it fits:
 - a callee's integer parameter or return type;
 - a local copied through a temporary.
 
-Then two edits of different kinds together, the first four kinds left out. Those four read the source with tree-sitter
+Then two edits of different kinds together, the kinds that need a syntax tree left out. Those read the source with tree-sitter
 (`lsc4fleet/matching/rewordings/`); without it, the others still run. A global, field or callee that no function in the
 file uses is left alone, and so is a local that a const reference can't hold (one that is changed or has its address
 taken). Fleet uses its normal source checks, the C++ repository's refusals, the pinned compiler and the stock
