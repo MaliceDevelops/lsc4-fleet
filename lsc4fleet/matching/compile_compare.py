@@ -500,6 +500,9 @@ def feedback(out, packet_text='', repeated=False, frontier=False):
                     regs = structural_feedback.frontier(s, visible, edits, len(diff), packet_text) + regs
         values = [] if exact else [v for v in (harness_feedback.loaded_values(rows), harness_feedback.marked_targets(rows))
                                    if v]   # first, by place: a long or shifted diff can't hide them
-        text = '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (
-            summ[-1], a, at, '\n'.join(values + regs + shown + extra), more)
+        # The aligned count ("Lined up") is what the harness ranks by: lead with it so the model's
+        # headline metric matches the ranking metric. match.py's own summary line (with mine/theirs,
+        # same-order %, NOT EXACT reason and other context) stays on its own second line.
+        text = 'Lined up: %d of %d lined up (by position: %d/%d equal).\n%s\nDifferences:\n%s%s' % (
+            a, at, int(summary[1]), int(summary[2]), summ[-1], '\n'.join(values + regs + shown + extra), more)
     return config.scrub(config.paths(text))

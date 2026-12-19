@@ -272,7 +272,8 @@ def selftest():
     assert f == ("It did not compile:\n82000010.cpp\n82000010.cpp(1) : error C2065: 'q' : undeclared identifier\n"
                  "XDK/include\\xbox/xtl.h(9) : error C2143: syntax error : missing ';'"), f
     o = compile_compare.Run('** 82000010  li r3, C:\\Users\\jane | x\n82000010 x /O2: 3/7 equal, mine 7, theirs 8, same order 50% -> NOT EXACT'); o.verdict = (3, 8, False)
-    assert compile_compare.feedback(o).startswith('82000010 x /O2: 3/7 equal') and 'jane' not in compile_compare.feedback(o) and '[path]' in compile_compare.feedback(o), compile_compare.feedback(o)
+    assert (compile_compare.feedback(o).startswith('Lined up: ') and '82000010 x /O2: 3/7 equal' in compile_compare.feedback(o)
+            and 'jane' not in compile_compare.feedback(o) and '[path]' in compile_compare.feedback(o)), compile_compare.feedback(o)
     shutil.rmtree(wt, ignore_errors=True)
     for bad in ('#include "C:/x/keys.json"', '#include "../../keys.json"', '#include </etc/passwd>', '#include "a\\..\\b"',
                 '#define K "k.json"\n#include K', '#/**/include "a.h"', '#\\\ninclude "C:/k"', '??=include "C:/k"', '%:include "C:/k"',
@@ -322,10 +323,11 @@ def selftest():
     assert 0 < compile_compare.rank(two) < compile_compare.rank(ins) < 1.0
     assert compile_compare.rank(V('x: 5/5 equal, mine 5, theirs 5, same order 100% -> EXACT')) == 1.0 and compile_compare.rank('error C2065') == 0.0
     f = compile_compare.feedback(ins).splitlines()
-    assert f[:3] == ['x: 1/5 equal, mine 5, theirs 4, same order 80% -> NOT EXACT',
-                     'Lined up: 4 of 5 instructions match. Differences:', '+0x4: extra in yours: `mr r4, r3`']
+    assert f[:4] == ['Lined up: 4 of 5 lined up (by position: 1/5 equal).',
+                     'x: 1/5 equal, mine 5, theirs 4, same order 80% -> NOT EXACT',
+                     'Differences:', '+0x4: extra in yours: `mr r4, r3`']
     many = V(L([('li r%d, 1' % k, 'li r%d, 2' % k) for k in range(45)]) + '\nx: 0/45 equal, mine 45, theirs 45, same order 100% -> NOT EXACT')
-    assert len(compile_compare.feedback(many).splitlines()) == 2 + 40 + 1 and compile_compare.feedback(many).endswith('(5 more not shown)')
+    assert len(compile_compare.feedback(many).splitlines()) == 3 + 40 + 1 and compile_compare.feedback(many).endswith('(5 more not shown)')
     assert compile_compare.feedback('error C2065: x').startswith('It did not compile:')
     # extra compiles: only when the best rose over the last 3, then only while each one raises it, at most EXTRA
     assert harness.more([0.5, 0.6, 0.7, 0.8], 0) and not harness.more([0.8, 0.8, 0.8, 0.8], 0) and not harness.more([0.9], 0)
