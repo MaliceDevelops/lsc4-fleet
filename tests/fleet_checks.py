@@ -721,5 +721,7 @@ def selftest_release_saves():
 
 
 if __name__ == '__main__':
-    with config.scratch():
+    with config.scratch() as scratch:
+        # Keep the self-test's claim and full-check locks out of the live fleet's state directory.
+        common.STATE_DIR = scratch.replace('\\', '/')
         selftest()
