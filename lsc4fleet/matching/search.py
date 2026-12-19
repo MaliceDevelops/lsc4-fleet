@@ -6,6 +6,8 @@ containers) and the model's replies are what takes the time:
 - every experiment goes into a ledger, so the model sees what it tried and which edits changed nothing;
 - older turns are folded into a summary (the ledger, the best source, a different near miss), so prompts stay short;
 - when the listings repeat or the score stands still it starts over, by turns from scratch and from the best source;
+  in Combined beta a stalled score takes stall_ladder's steps instead (Fleet's rewordings and the C++ repo's
+  REGALLOC-STUDY.md, the kinds of change not tried yet, then a new conversation from the best source);
 - a row that ends a few instructions short can get local tries (`local_tries`, off by default): compiler barriers between
   its statements, no model call;
 - a row no compile can match (harness_feedback.cannot_match: the inside of another function, or a word that is no
@@ -19,7 +21,7 @@ import collections, itertools, json, os, re, subprocess, sys, time
 from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness
-from lsc4fleet.matching import beta_variants, beta_verifier, cpu_preflight, harness_feedback, tricks
+from lsc4fleet.matching import beta_variants, beta_verifier, cpu_preflight, harness_feedback, stall_ladder, tricks
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -77,7 +79,10 @@ def describe_budget(info, passes=2, rounds=8):
              'and %d replies per row%s%s')
             % (runs, STRETCH, sources, most_replies(info, passes, rounds),
                (' (combined beta: up to two reply compositions and one local alternative after ordinary sources, '
-                'all within the row budget)') if beta else '',
+                'all within the row budget; when the best stops rising for %d compiles and %d replies, by turns: '
+                'Fleet\'s rewordings of it and the C++ repo\'s REGALLOC-STUDY.md on what is left, the kinds of change '
+                'not tried yet, a new conversation from it)' % (stall_ladder.STALL_COMPILES, stall_ladder.STALL_REPLIES))
+               if beta else '',
                '; then, for a row at most %d instructions short, up to %d tries '
                'that only add compiler barriers, without the model' % (GAP, local) if local else ''))
 
@@ -526,6 +531,10 @@ def _work_row(args, guide, matched, row, info, profile, beta):
     if carry:   # a restart goes on where the row was: replies, streak without a better score (s.runs - s.rose), time
         replies, t0 = carry.get('replies', 0), t0 - carry.get('secs', 0)
     hardest = -4   # the last reply that was asked for at the highest effort
+    # Combined beta: a stalled score takes stall_ladder's steps, and the effort stays as set (max only on a big row
+    # that stalled with more than register choice left) instead of max every fourth reply on any close row
+    ladder = stall_ladder.Ladder(args.wt, info.get('effort') or '', info.get('cpu_preflight') is True and not note) \
+        if beta else None
     exact, talk, skipped, rust_chars = compile_compare.score(best[4])[2], None, '', 0
     if not exact:
         packet, skipped, rust_chars = harness.profile_packet(
@@ -558,7 +567,8 @@ def _work_row(args, guide, matched, row, info, profile, beta):
         before, effort = usage[0], {}
         if info.get('effort'):   # think hardest about a near miss, at most every fourth reply; least after a reply without a file
             close = s.best and compile_compare.score(s.best.out)[1] and gap(s.best.out) <= 3
-            effort = dict(effort='low' if blank else 'max' if close and replies - hardest >= 4 else info['effort'])
+            effort = dict(effort='low' if blank else ladder.effort() if ladder else
+                          'max' if close and replies - hardest >= 4 else info['effort'])
             hardest = replies if effort['effort'] == 'max' else hardest
         messages = talk.messages(hints.before_reply(addr, best) + '\n\n%d compiles left. %s' % (left, (
             'Send one complete file, no variants.' if few == 1 else
@@ -627,15 +637,48 @@ def _work_row(args, guide, matched, row, info, profile, beta):
                               else 'banned' if harness.parse_reply(reply)[0] and sym else 'format',
                     addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
                     pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search')
+        step, extra = 0, []
+        if ladder and not exact:
+            step, since = ladder.next(s, replies)
+            if step == 1 and ladder.reword:   # Fleet's own rewordings of the best source: no reply, not the model's budget
+                was = s.best
+                got, began, n_tried, built = preflight(args, row, (was.rank, was.src, was.sym, was.flags, was.out), files,
+                                                       stall_ladder.REWORDINGS)
+                cpu_started, cpu_attempts, cpu_builds = cpu_started or began, cpu_attempts + n_tried, cpu_builds + built
+                if got[1] != was.src:
+                    t, _ = s.add(got[1], got[2], got[3], 'a rewording of run %d by Fleet' % was.n, got[4], base=was.src,
+                                 counts=False)
+                    if s.best is t and t.rank > best[0]:
+                        best = (t.rank, got[1], got[2], got[3], got[4])
+                        write('%s/%s.cpp' % (d, addr), got[1])
+                    exact = compile_compare.score(t.out)[2]
+                    extra.append(shown(t, 'Fleet reworded run %d by itself (%d tries), and this one got closer' % (
+                        was.n, n_tried), frontier, packet))
+                elif n_tried:
+                    extra.append('Fleet tried %d rewordings of run %d by itself (the C++ repo\'s reword.py kinds: '
+                                 'named temporaries, const references, reread fields, split float constants...); '
+                                 'none got closer.' % (n_tried, was.n))
+            if step == 1 and not exact:
+                extra.append(ladder.study_note(s.best.out))
+            elif step in (2, 3):   # (3: the new conversation has the experiments, and this list of their kinds)
+                extra.append(stall_ladder.families_note(s.ledger, *since))
+            if step == 3 and ladder.deepen(s.best.out):
+                model_calls.log_event(args, 'deep_effort', addr, n, rnd=replies, best=best, out=s.best.out)
+            extra = [x for x in extra if x]
+            if step:
+                model_calls.log_event(args, 'stall', addr, n, rnd=replies, best=best, out=s.best.out, step=step,
+                                      kind=stall_ladder.residual(s.best.out), since=list(since), notes=len(extra))
         if exact:
             talk.log.append({'role': 'assistant', 'content': reply})
             break
-        if s.repeats >= REPEATS or s.flat >= stall or blank == 2:
+        if s.repeats >= REPEATS or blank == 2 or step == 3 or (not ladder and s.flat >= stall):
             s.restarts += 1
-            seeded = blank == 2 or s.restarts % 2 == 0
+            seeded = blank == 2 or step == 3 or s.restarts % 2 == 0
             s.flat = s.repeats = 0
             s.local = s.best if seeded else None
             talk.restart(reply, s, seeded)
+            if extra:
+                talk.head += '\n\n' + '\n\n'.join(extra)
             continue
         if s.best and top is not s.best:
             notes.append('The best so far is still run %d (%s), %s.' % (s.best.n, s.best.why, s.short(s.best)))
@@ -644,6 +687,7 @@ def _work_row(args, guide, matched, row, info, profile, beta):
                          'callee\'s signature, not the line order.' % s.repeats)
         if top:
             notes.append(tips(guide, top.out, told).strip())
+        notes += ['\n' + x for x in extra]
         talk.add(reply, '\n'.join(x for x in notes if x), s, full_feedback=full_feedback)
     local = 0 if skipped else info.get('local_tries', LOCAL)
     tries, by_model, ideas = 0, s.runs, len(s.ledger)   # (the model's own ideas are what a shared near miss's `tried:` lines tell)
@@ -673,7 +717,7 @@ def _work_row(args, guide, matched, row, info, profile, beta):
              early=early, tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[:ideas][-12:]])
     beta_stats = dict(sibling_probes=sibling_runs + carry.get('sibling_probes', 0),
                       beta_composition_runs=extras_built['composition'],
-                      beta_primitive_runs=extras_built['primitive']) if beta else {}
+                      beta_primitive_runs=extras_built['primitive'], **ladder.counts()) if beta else {}
     r.update(beta_stats)
     cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
                        cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})

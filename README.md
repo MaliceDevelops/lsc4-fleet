@@ -58,7 +58,7 @@ process. [CLI operation and troubleshooting](docs/CLI.md) covers Antigravity tra
 output limits, cancellation and call timing.
 
 A recognized account or quota refusal pauses that CLI across restarts. For a known reset or Retry-After interval,
-the fleet waits until one minute after it. Otherwise resolve the sign-in or limit in the CLI, then press **Test** in
+the fleet waits until one minute after it, or after the earliest when the refusal names several. Otherwise resolve the sign-in or limit in the CLI, then press **Test** in
 Settings. A successful test clears the pause. A test cannot skip a known waiting period.
 
 The **Agents** page's **Subscription usage** card shows what is left on Claude CLI, Codex CLI, Antigravity CLI
@@ -66,7 +66,9 @@ The **Agents** page's **Subscription usage** card shows what is left on Claude C
 one) and weekly limits, plus OpenCode's monthly limit. Before each model call the fleet checks the relevant quota and
 stops that CLI without counting a failed call when usage is exhausted or at a cutoff saved beside its meters. Cutoffs
 are remaining percentages from 0 to 99 (`usage_cutoffs` in `settings.json`): for example 10 stops while 10% or less is
-left, and 0 stops only when the window is exhausted. Stopped work waits until the window resets.
+left, and 0 stops only when the window is exhausted. Stopped work waits until the window resets. Claude's meters
+come from the fleet's own Claude CLI replies and, if you set one up, Claude Code's status line: see
+[Claude usage readings](docs/CLI.md#claude-usage-readings).
 
 For sustained unattended runs, use a provider-approved API key or cloud integration. Check the terms for your plan.
 These safeguards cannot guarantee account access. See [OpenAI authentication guidance](https://learn.chatgpt.com/docs/auth),

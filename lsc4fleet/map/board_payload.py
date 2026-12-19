@@ -199,5 +199,5 @@ def tools_change(s):
                   # matches.csv rows with other flags, all of them as they are (the OK is for exactly these), unless OK'd
                   # already; and rows no OK can pass
                   'odd': rows['odd'] if oid and oid[0] not in was.get('tree', '').split() else [], 'never': rows['never'],
-                  'flags_only': bool(was) and t.split()[:2] == was.get('tree', '').split()[:2]}   # tools/ and guide as OK'd
+                  'flags_only': bool(was) and tools_hold.steered(t) == tools_hold.steered(was.get('tree', ''))}   # tools/, guide, study as OK'd
     return out

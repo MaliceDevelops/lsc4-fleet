@@ -80,7 +80,10 @@ LIMIT = re.compile(r'(?i)\b429\b|rate[ _-]?limit|usage[ _-]?limit|quota|too many
 
 
 def pause_for(error):
-    """No automatic probe on account errors or a quota without a known reset."""
+    """No automatic probe on account errors or a quota without a known reset.
+    A refusal can name several reset times, such as one per usage window. Wait for the earliest: if it was the wrong
+    window, the next call is refused within seconds without using quota and pauses again, where waiting for the latest
+    could idle the CLI for days after only its 5-hour window ran out. `resets` keeps the others, for the record."""
     text = str(error)
     if ACCOUNT.search(text):
         return dict(reason='account or sign-in error', until=0)
@@ -94,7 +97,11 @@ def pause_for(error):
             resets.append(when + 60)
     for seconds in re.findall(r'(?i)retry[-_ ]after["\s:=]+(\d{1,8})\b', text):
         resets.append(now + int(seconds) + 60)
-    return dict(reason='usage limit', until=max(resets, default=0))
+    resets = sorted(set(resets))
+    state = dict(reason='usage limit', until=resets[0] if resets else 0)
+    if len(resets) > 1:
+        state['resets'] = resets
+    return state
 
 
 def path(connect):

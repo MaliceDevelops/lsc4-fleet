@@ -37,6 +37,40 @@ class Parsers(unittest.TestCase):
             a = cli_agents.claude_account(home, cfg)
             self.assertEqual(a['src'], 'status line')
             self.assertEqual(a['windows']['five'], {'used': 42.0, 'resets': 1796700000})
+            with open(home + '/portal-statusline.json', 'w', encoding='utf-8-sig') as f:
+                json.dump({'rate_limits': {'five_hour': {'used_percentage': 61, 'resets_at': 1796700000}}}, f)
+            a = cli_agents.claude_account(home, cfg)
+            self.assertEqual(a['windows']['five'], {'used': 61.0, 'resets': 1796700000})
+
+    def test_claude_cli_reading_beats_other_sessions(self):
+        now = time.time()
+        five, week = int(now) + 3600, int(now) + 86400
+        event = {'type': 'rate_limit_event', 'rate_limit_info': {'status': 'allowed', 'unifiedWindows': {
+            'five_hour': {'utilization': 0.44, 'resetsAt': five, 'status': 'allowed'},
+            'seven_day': {'utilization': 0.32, 'resetsAt': week, 'status': 'allowed'}}}}
+        with tempfile.TemporaryDirectory() as home:
+            cfg = home + '/.claude.json'
+            json.dump({'oauthAccount': {'organizationType': 'claude_pro'}}, open(cfg, 'w'))
+            line = lambda rl: json.dump({'rate_limits': rl}, open(home + '/portal-statusline.json', 'w'))
+            # an idle session (no 5-hour window, an old weekly figure) or another account's (another reset)
+            line({'seven_day': {'used_percentage': 99, 'resets_at': week + 39600}})
+            with patch.object(cli_agents, 'CLAUDE_DIR', home):
+                cli_agents.stream_event('claude-cli', json.dumps(event), lambda: None, None)
+            a = cli_agents.claude_account(home, cfg)
+            self.assertEqual(a['src'], 'Claude CLI')
+            self.assertEqual(a['windows'], {'five': {'used': 44.0, 'resets': five}, 'week': {'used': 32.0, 'resets': week}})
+            # the same window read later by a session on this account, with more used: that one
+            line({'five_hour': {'used_percentage': 50, 'resets_at': five}, 'seven_day': {'used_percentage': 11, 'resets_at': week}})
+            a = cli_agents.claude_account(home, cfg)
+            self.assertEqual((a['src'], a['windows']['five']['used'], a['windows']['week']['used']),
+                             ('Claude CLI, status line', 50.0, 32.0))
+            # the fleet's reading of a window that has reset since says nothing about now
+            cli_agents.claude_rate_event({'rate_limit_info': {'unifiedWindows': {
+                'five_hour': {'utilization': 0.9, 'resetsAt': int(now) - 60}}}}, home)
+            self.assertEqual(cli_agents.claude_account(home, cfg)['windows']['five']['used'], 50.0)
+            for bad in ({'rate_limit_info': 'x'}, {'rate_limit_info': {'unifiedWindows': {'five_hour': {'utilization': 'x'}}}}, {}):
+                cli_agents.claude_rate_event(bad, home)   # ignored
+            self.assertEqual(json.load(open(home + cli_agents.CLAUDE_OWN))['windows']['five']['used'], 90.0)
 
     def test_claude_quota_converts_used_to_remaining(self):
         raw = {'plan': 'Max', 'src': 'status line', 'read': 50, 'windows': {

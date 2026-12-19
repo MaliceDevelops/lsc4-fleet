@@ -106,7 +106,7 @@ Compare exact rates and token use on similar-sized functions with the same start
 | Compile budget | 10, 12 or 15 in each of 2 conversations, by size | the same in total: 20, 24 or 30 per row |
 | Past the budget | up to 5 rounds while the score rises | up to 10 compiles while the best rose in the last 6 |
 | What the model is sent | the whole conversation | the last 3-6 exchanges; older ones become a list of every experiment, the best source and a different near miss |
-| When it is stuck | a second conversation | starts over after 4 known listings in a row or a third of the budget without progress, by turns from scratch and from the best source |
+| When it is stuck | a second conversation | starts over after 4 known listings in a row or a third of the budget without progress, by turns from scratch and from the best source (Combined beta: the stall steps below) |
 | It ends early | never | after 6 replies in a row without a new listing |
 | The guide | all of it, once | the same, and its lines closest to what still differs |
 | After a miss by 1-6 instructions | nothing | with `local_tries`, up to that many compiles that add compiler barriers between statements, without the model (off by default) |
@@ -125,6 +125,29 @@ decides what is EXACT. Both loops also:
 
 A variant is a text edit of the reply's own file. One that doesn't apply, or that brings in something the rules ban, is
 reported back and not compiled.
+
+### When a row stalls (Combined matching beta)
+
+With the **Combined matching (beta)** profile, a row whose best score hasn't risen for 8 compiles and 2 replies (both,
+since one reply can hold four compiles) takes the next of three steps, and a better score starts again from the first:
+
+1. Fleet rewords the best source itself (when **Reword close misses** is on): up to 30 builds of the C++ repo's
+   rewordings, which cost compiles but no reply. Then the model gets the sections of the C++ repo's `REGALLOC-STUDY.md`
+   for the kind of difference left: register choice alone, instruction order, both, or other instructions. Each group of
+   sections is sent once per row, at most 6,000 characters, and appended to the conversation, so its cached start holds.
+2. The model is told which kinds of change its `try:` lines show it has tried (order, `volatile`, types, temporaries,
+   control flow, ...) and which it hasn't, and asked for one it hasn't.
+3. A new conversation from the best source, with the list of experiments and of their kinds. On a row of 150
+   instructions or more whose difference is more than register choice, the agent's effort goes to `max` for the rest of
+   the row, as the study's effort policy advises. The rows below that, and agents already at `max` or without an effort,
+   keep theirs.
+
+Then step 1 again, with the study's next sections, until the budget, **Stop early after** or the 5 hours end the row.
+In this profile the effort is otherwise the agent's own: there is no `max` every fourth reply on a close row (each
+switch made Claude re-read the whole conversation at full price), and still `low` after a reply without a file.
+The study is read from the C++ repo's newest main, as `HOW-TO-MATCH.md` is, and its changes wait for the same OK on the
+settings page. Events: `stall` (with `step` and `kind`) and `deep_effort`; a row's result counts `stall_steps`,
+`study_notes` and `deep_effort`.
 
 ## Settings
 
