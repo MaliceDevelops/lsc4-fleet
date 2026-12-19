@@ -204,7 +204,7 @@ def fresh(s, wt, args, secs=runner.COMPILE_SECS, tool='match.py', cores=0):
     docker's client alone would leave the container running. cores: the most it may use, 0 for no limit."""
     args, pairs = list(args), [(wt, '/repo'), (s['image'], '/game/image.bin'),
                                (config.HERE + '/sandbox/sandbox.sh', '/fleet/sandbox.sh')]
-    at = 0 if tool == 'match.py' else args.index('--file') + 2   # where the .cpp's path is
+    at = 0 if tool == 'match.py' else args.index('--file') + 2   # the .cpp's path: after --file ADDR (stack_search)
     if args and args[at].endswith('.cpp'):
         p = os.path.abspath(os.path.join(wt, args[at]))
         if inside(wt, p):
