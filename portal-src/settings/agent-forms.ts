@@ -235,7 +235,7 @@ function runSettings(agent: AgentSettings, preset: Preset | undefined, cli: bool
     loop ? switchHtml(agent, 'cpu_preflight', 'Reword close misses') : '',
     loop ? choiceHtml({ ...agent, stack_search: agent.stack_search || 'standard' }, 'stack_search', 'Deep search on misses', [
       ['off', 'Off'], ['quick', 'Quick (1,000 compiles)'], ['standard', 'Standard (3,000 compiles)'],
-      ['thorough', 'Thorough (two passes)'],
+      ['thorough', 'Thorough (Standard twice, other order)'],
     ]) : '',
     agent.connect === 'claude-cli' && loop ? switchHtml(agent, 'cli_session', 'One chat per function (beta)') : '',
     variants ? fieldHtml(agent, 'runs', 'Compile limit per function', 'type="number" min="1" max="1000"') : '',
