@@ -15,11 +15,15 @@ Labels: 'wrapval NAME#i ctor|fill', 'wrapval NAME all ctor|fill', 'wrapval NAME#
 0-based parameter). The struct is declared directly before the top-level declaration that holds the prototype
 (a constructor's class).
 
+A pointer parameter ('T *', one level, not const) is wrapped the same way: 'ptr ctor', 'ptr make' (a __forceinline
+maker function, 826FC6F8) and 'ptr fill'.
+
 Skipped: a callee whose name is used other than as a call (address taken), a variadic one, one declared more than
 once or with a body in the file, a call whose argument count differs from the prototype; parameters that are not
 plain integer types (const, pointers, floats, typedef names). The fill forms are only offered when every call of the
 callee sits in a statement of a block, evaluated unconditionally, with no other side effect in the statement than
 the calls that contain it, and the moved argument has no effects.
+
 Copied from the C++ repo's tools/rewordings/wrapval.py.
 """
 import re
@@ -50,6 +54,24 @@ def _int_type(T, p):
     if not words or any(w not in _INT_WORDS for w in words):
         return None
     return " ".join(words)
+
+
+def _ptr_type(T, p):
+    """The type text 'Node *' of a plain one-level pointer parameter (named or not), else None."""
+    if p.type != "parameter_declaration" or p.has_error:
+        return None
+    ty = p.child_by_field_name("type")
+    d = p.child_by_field_name("declarator")
+    if ty is None or d is None or d.type not in ("pointer_declarator", "abstract_pointer_declarator"):
+        return None
+    if any(c.type not in (ty.type, d.type) and c.is_named for c in p.children):
+        return None
+    if ty.type not in ("type_identifier", "primitive_type", "sized_type_specifier", "struct_specifier") or "const" in T(p):
+        return None
+    inner = d.child_by_field_name("declarator")
+    if (inner is not None and inner.type != "identifier") or T(d).count("*") != 1:
+        return None
+    return " ".join(T(ty).split()) + " *"
 
 
 class _Callee:
@@ -271,6 +293,15 @@ def _param_edit(bld, callee, i, new_ty, count=1):
         bld.put(src.span(p)[0], src.span(q)[1], new_ty + (" " + T(d) if d is not None else ""))
 
 
+def _param_edit_ptr(bld, callee, i, new_ty):
+    """Replace a pointer parameter (type and declarator) by new_ty, keeping its name."""
+    src, T = bld.src, bld.T
+    p = callee.params[i]
+    d = p.child_by_field_name("declarator")
+    inner = d.child_by_field_name("declarator")
+    bld.put(*src.span(p), new_ty + (" " + T(inner) if inner is not None else ""))
+
+
 def _ctor_calls(bld, callee, i, wrap, count=1):
     src = bld.src
     for node, args in callee.calls:
@@ -418,5 +449,30 @@ def edits(text, addr, sym=None):
                 ok = ok and _fill_calls(b, c, i, names[types[i]], ("v",))
             if ok:
                 emit((5, k, 0), "wrapval %s all fill" % c.name, b)
+    for k, c in enumerate(rel):
+        ptypes = [_ptr_type(T, p) for p in c.params]
+        for i in [i for i, t in enumerate(ptypes) if t]:
+            ty = ptypes[i]
+            b = _Build(src, text)
+            w = b.struct_name()
+            b.add_struct(c, "struct %s { %s v; %s(%s x) : v(x) {} };" % (w, ty, w, ty))
+            _param_edit_ptr(b, c, i, w)
+            _ctor_calls(b, c, i, w)
+            emit((6, k, i), "wrapval %s#%d ptr ctor" % (c.name, i), b)
+            b = _Build(src, text)
+            w = b.struct_name()
+            mk = "Make" + w
+            b.add_struct(c, "struct %s { %s v; };\n__forceinline %s %s(%s x) { %s r; r.v = x; return r; }"
+                         % (w, ty, w, mk, ty, w))
+            _param_edit_ptr(b, c, i, w)
+            _ctor_calls(b, c, i, mk)
+            emit((7, k, i), "wrapval %s#%d ptr make" % (c.name, i), b)
+            if _fill_ok(src, c, T):
+                b = _Build(src, text)
+                w = b.struct_name()
+                b.add_struct(c, "struct %s { %s v; };" % (w, ty))
+                _param_edit_ptr(b, c, i, w)
+                if _fill_calls(b, c, i, w, ("v",)):
+                    emit((8, k, i), "wrapval %s#%d ptr fill" % (c.name, i), b)
     out.sort(key=lambda x: x[0])
     return [(l, t) for _, l, t in out[:_MAX]]

@@ -33,7 +33,7 @@ class TestWrapval(unittest.TestCase):
 
     def test_float_and_pointer_params_not_wrapped(self):
         d = es(fn("Sink(self, n, 3, 1.0f);"))
-        self.assertEqual([l for l in d if "#0" in l or "#3" in l], [])
+        self.assertEqual([l for l in d if ("#0" in l or "#3" in l) and "ptr" not in l], [])
 
     def test_all_ctor_one_struct_per_type(self):
         d = es(fn("Sink(self, n, 3, 1.0f);"))
@@ -109,6 +109,21 @@ class TestWrapval(unittest.TestCase):
         pre = HEAD + "struct WrapVal0 { int z; };\n"
         t = find(es(fn("Sink(self, n, 3, 1.0f);", pre=pre)), "wrapval Sink#1 ctor")[0]
         self.assertIn("WrapVal1(n)", t)
+
+    def test_pointer_forms(self):
+        d = es(fn("Sink(self, n, 3, 1.0f);"))
+        t = find(d, "wrapval Sink#0 ptr ctor")[0]
+        self.assertIn("struct WrapVal0 { Obj * v; WrapVal0(Obj * x) : v(x) {} };\nvoid Sink(WrapVal0 o, int v,", t)
+        self.assertIn("Sink(WrapVal0(self), n", t)
+        t = find(d, "wrapval Sink#0 ptr make")[0]
+        self.assertIn("__forceinline WrapVal0 MakeWrapVal0(Obj * x) { WrapVal0 r; r.v = x; return r; }", t)
+        self.assertIn("Sink(MakeWrapVal0(self), n", t)
+        t = find(d, "wrapval Sink#0 ptr fill")[0]
+        self.assertIn("WrapVal0 wv0;\n    wv0.v = self;\n    Sink(wv0, n", t)
+
+    def test_const_pointer_skipped(self):
+        d = es(fn("Take(self);", pre="struct Obj { int a; };\nvoid Take(const Obj* o);\n"))
+        self.assertEqual(find(d, "ptr"), [])
 
 
 if __name__ == "__main__":
