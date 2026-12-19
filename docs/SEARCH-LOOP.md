@@ -63,6 +63,8 @@ it, with or without Docker.
 Of 38 matches `stack.py` found, 26 came within 1,000 compiles and 37 within 3,000. On 6 cores of one PC, 1,000 compiles
 took about 10 seconds, or 35 in Docker.
 
+- On a PC the CPU share is only a worker count (`-j`) that `stack.py` honours, not a limit the OS enforces. In Docker
+  the container gets a real `--cpus` limit.
 - One search runs at a time on a PC, at low priority. A function that would wait more than two minutes goes without, so the
   workers keep going. A pass stops after ten minutes.
 - It runs from the batch's approved `tools/`, where `match.py` runs: on this PC, or in the Docker sandbox with no network

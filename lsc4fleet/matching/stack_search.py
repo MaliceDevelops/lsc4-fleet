@@ -104,7 +104,10 @@ def last_try(args, row, best, info):
     used, note = 0, ''
     try:
         with pinning.locked(config.STATE + '/stack-search', WAIT):
-            for seed in range(_passes(args.wt, addr, src), len(budgets)):
+            done = _passes(args.wt, addr, src)
+            if done >= len(budgets):   # (this source had all its passes on this PC already, here or in another batch)
+                model_calls.log_event(args, 'stack_skip', addr, n, best=best)
+            for seed in range(done, len(budgets)):
                 model_calls.log_event(args, 'stack_start', addr, n, best=best)
                 found = _run(args, addr, best, budgets[seed], seed, config.load())
                 if not found:

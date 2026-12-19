@@ -386,6 +386,13 @@ def selftest():
              running={'82000020': 'muse2'}, results={'82000010': r}, pushed=['82000010'], released=[], base='abc12345',
              check=(10, 10))
     body = pr_text.pr_body(ag, b)
+    # a deep-search match that is not pushed yet: the PR neither says None matched nor asks to read it
+    s = dict(r, addr='82000020', stack=['constref a'], stack_compiles=500, src='// 0x82000020: y\nint g();', runs=3)
+    b2 = dict(b, results={'82000010': r, '82000020': s})
+    body2 = pr_text.pr_body(ag, b2)
+    assert 'Its matches are not in this PR yet.' in body2 and 'None matched' not in body2 and 'It matched' not in body2, body2
+    body2 = pr_text.pr_body(ag, dict(b2, pushed=['82000010', '82000020']))
+    assert 'It matched `82000020` (constref a)' in body2 and 'not in this PR yet' not in body2, body2
     assert '| `82000010` | 24 | x | Muse (key 1) | 2 |' in body and '**Still running** when this opened: 82000020' in body
     assert body.endswith('Agent: tester/muse (muse-ember-1.1)') and '1 match so far' in body
     assert 'up to 8 rounds per conversation, plus up to %d more while its score is still rising' % harness.EXTRA in body

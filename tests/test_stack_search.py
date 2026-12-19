@@ -100,6 +100,12 @@ class LastTry(unittest.TestCase):
         self.go(found('no'))
         self.assertEqual(len(self.runs), 3)
 
+    def test_a_source_with_all_its_passes_done_is_logged_as_skipped(self):
+        self.go(found('no'))
+        self.events.clear()
+        self.go()
+        self.assertEqual((len(self.runs), self.events), (1, ['stack_skip']))
+
     def test_too_far_off_gets_no_second_pass(self):
         self.go(found('too far'), level='thorough')
         self.assertEqual(len(self.runs), 1)
