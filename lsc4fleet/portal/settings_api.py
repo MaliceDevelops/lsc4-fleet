@@ -3,7 +3,7 @@ hide, program and map OKs, the long jobs (set up, check, test an agent, dry run)
 the fleet."""
 import hashlib, json, os, re, subprocess, threading, time
 from lsc4fleet.core import acls, browsers, config, function_sizes, pinning, runner
-from lsc4fleet.matching import cli_limits, litellm_proxies
+from lsc4fleet.matching import cli_limits, litellm_proxies, stack_search
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.portal import page_state, sessions
 from lsc4fleet.map import board_payload, map_commands, map_keylock, map_pairing
@@ -85,6 +85,7 @@ def settings_view():
     with page_state.LOCK:
         sizes = page_state.LATEST.get('sizes', [])
     return {'bands': function_sizes.BANDS, 'sizes': sizes, 'settings': s, 'presets': config.PRESETS,
+            'stack_cores': {'have': os.cpu_count() or 4, **{c: stack_search.cores(c) for c in stack_search.CPU}},
             'me': me, 'push': push, 'jobs': JOBS, 'running': fleet_running(),
             # the map's asks: OK them here (an agent's that is gone, nothing)
             'wait': {k: map_commands.shown(x) for k, x in map_commands.waits().items() if k in names or k[4:] in names and k.startswith('cli_')
@@ -203,7 +204,7 @@ def save_cutoffs(cutoffs):
 
 AGENT_FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
                 'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'harness_profile', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
-                'ramp', 'rolling', 'cpu_preflight', 'cli_session', 'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',
+                'ramp', 'rolling', 'cpu_preflight', 'stack_search', 'cli_session', 'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',
                 'usd_per_hour', *HELP)
 
 
@@ -261,6 +262,10 @@ def _save_settings(new):
         if name and name not in browsers.NAMES:
             raise ValueError('Open pages in: choose a browser from the list, or the default browser.')
         s['browser'] = name
+    if 'stack_cpu' in new:   # stack_search reads it before each search: no restart
+        if new['stack_cpu'] not in stack_search.CPU:
+            raise ValueError('CPU for deep search: choose auto, 25, 50 or 75')
+        s['stack_cpu'] = new['stack_cpu']
     if 'usage_cutoffs' in new:
         s['usage_cutoffs'] = cli_limits.clean_cutoffs(new['usage_cutoffs'])
     if 'update_channel' in new:   # Settings > Update (updater.py) reads it when it checks
@@ -289,6 +294,10 @@ def _save_settings(new):
             for key in ('cpu_preflight', 'cli_session'):
                 if key in b and not isinstance(b[key], bool):
                     raise ValueError('agent %s: %s must be true or false' % (name, key))
+            if b.get('stack_search', stack_search.DEFAULT) not in stack_search.LEVELS:
+                raise ValueError('agent %s: stack_search must be one of %s' % (name, ', '.join(stack_search.LEVELS)))
+            if 'stack_search' in old.get(name, {}):
+                b.setdefault('stack_search', old[name]['stack_search'])   # keep a choice when a client omits it
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
                 b.pop('adaptive', None)   # `jobs` rows at once
             if b.get('rolling') is not True:

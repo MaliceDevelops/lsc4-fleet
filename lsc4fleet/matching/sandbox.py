@@ -199,20 +199,23 @@ def warm(s, wt, path, rest):
     return r and subprocess.CompletedProcess(['match.py', path, *rest], r['rc'], said(r['out']), said(r['err']))
 
 
-def fresh(s, wt, args, secs=runner.COMPILE_SECS):
-    """tools/match.py in a new container, which goes when it ends. Past secs it is stopped from inside: ending docker's
-    client alone would leave the container running."""
+def fresh(s, wt, args, secs=runner.COMPILE_SECS, tool='match.py', cores=0):
+    """tools/match.py (or tool) in a new container, which goes when it ends. Past secs it is stopped from inside: ending
+    docker's client alone would leave the container running. cores: the most it may use, 0 for no limit."""
     args, pairs = list(args), [(wt, '/repo'), (s['image'], '/game/image.bin'),
                                (config.HERE + '/sandbox/sandbox.sh', '/fleet/sandbox.sh')]
-    if args and args[0].endswith('.cpp'):
-        p = os.path.abspath(os.path.join(wt, args[0]))
+    at = 0 if tool == 'match.py' else args.index('--file') + 2   # where the .cpp's path is
+    if args and args[at].endswith('.cpp'):
+        p = os.path.abspath(os.path.join(wt, args[at]))
         if inside(wt, p):
-            args[0] = '/repo/' + os.path.relpath(p, wt).replace('\\', '/')
+            args[at] = '/repo/' + os.path.relpath(p, wt).replace('\\', '/')
         else:
             pairs.append((os.path.dirname(p), '/in'))
-            args[0] = '/in/' + os.path.basename(p)
+            args[at] = '/in/' + os.path.basename(p)
+    limit = ['--cpus', str(cores), '--cpu-shares', '256'] if cores else []
     r = runner.run_tree([pinning.exe('docker'), 'run', '--pull=never', '--rm', *LIMITS, '--memory', '8g', '--pids-limit', '4096',
-                         '-e', 'SECS=%d' % secs, *mounts(s, pairs), '--entrypoint', 'bash', s['sandbox'], '/fleet/sandbox.sh', *args], secs + 120)
+                         *limit, '-e', 'SECS=%d' % secs, '-e', 'TOOL=' + tool, *mounts(s, pairs), '--entrypoint', 'bash',
+                         s['sandbox'], '/fleet/sandbox.sh', *args], secs + 120)
     if r.returncode in (124, 137):   # `timeout` ended it: the source's fault, so an answer, not a container that failed
         return subprocess.CompletedProcess(r.args, 1, 'error: stopped after %d s: it ran too long\n' % secs, '')
     return subprocess.CompletedProcess(r.args, r.returncode, said(r.stdout), said(r.stderr))

@@ -27,7 +27,7 @@ import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
 from lsc4fleet.matching import beta_verifier, claude_sessions, cli_limits, compile_compare, cpu_preflight
 from lsc4fleet.matching import harness_feedback, model_calls
-from lsc4fleet.matching import row_commit, rust_context, seeds, siblings, tricks
+from lsc4fleet.matching import row_commit, rust_context, seeds, siblings, stack_search, tricks
 from lsc4fleet.core import source_rules
 from lsc4fleet.batches import tools_hold
 
@@ -292,6 +292,9 @@ def _work_row(args, guide, matched, row, profile, beta):
             json.dump(msgs, f, indent=1)
     if reword:
         best = reworded(args, row, best, seen, cpu, cpu_preflight.END_BUILDS)
+    stacked = {}
+    if not skipped and not note:
+        best, stacked = deep_search(args, row, best)
     eq, tot, exact = compile_compare.score(best[4])
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=rnd, runs=total + cpu[2], sym=best[2],
              flags=best[3], src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3),
@@ -305,6 +308,7 @@ def _work_row(args, guide, matched, row, profile, beta):
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
     beta_counts = {'sibling_probes': sibling_probes} if beta else {}
     r.update(beta_counts)
+    add_stacked(r, stacked)
     names = 'cpu_preflight_started', 'cpu_preflight_attempts', 'cpu_preflight_builds'
     cpu_counts = dict(zip(names, cpu)) if cpu[0] else {}
     r.update(cpu_counts)
@@ -335,6 +339,23 @@ def reworded(args, row, best, seen, cpu, most):
         with open('%s/%s/harness/%s.cpp' % (STATE_DIR, args.worker, row[1]), 'w', encoding='utf-8') as f:
             f.write(best[1])
     return best
+
+
+def deep_search(args, row, best):
+    """stack_search.last_try() for a row the model is done with, its EXACT source saved as the row's best."""
+    won, stacked = stack_search.last_try(args, row, best, BACKENDS.get(args.worker, {}))
+    if won[1] != best[1]:
+        with open('%s/%s/harness/%s.cpp' % (STATE_DIR, args.worker, row[1]), 'w', encoding='utf-8') as f:
+            f.write(won[1])
+    return won, stacked
+
+
+def add_stacked(r, stacked):
+    """What deep_search found, into the row's result; its miss goes with the tries a shared near miss lists."""
+    note = stacked.pop('stack_note', '')
+    r.update(stacked)
+    if note and not r['exact']:
+        r['tried'] = (r['tried'] + [note])[-12:]
 
 
 def alignment(best):

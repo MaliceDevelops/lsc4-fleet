@@ -8,12 +8,18 @@ from lsc4fleet.core import config, pinning
 COMPILE_SECS = 120   # one compile's limit: a template that doubles at each step can run on for hours
 
 
-def run_tree(argv, secs, **kw):
+def run_tree(argv, secs, low=False, **kw):
     """subprocess.run with text output that, past secs, ends argv's whole process tree (cl.exe under match.py too),
-    then returns what it printed, with a line saying so; returncode is then not 0."""
+    then returns what it printed, with a line saying so; returncode is then not 0. low: at low priority, all of it."""
+    flags = config.NOWIN | (getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0) if low else 0)
     if os.name != 'nt':
         kw.setdefault('start_new_session', True)   # (its own process group: stop_tree ends all of it)
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace', creationflags=config.NOWIN, **kw) as p:
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace', creationflags=flags, **kw) as p:
+        if low and os.name != 'nt':   # (what it starts from here on inherits it)
+            try:
+                os.setpriority(os.PRIO_PROCESS, p.pid, 10)
+            except OSError:
+                pass
         job = job_of(p)
         try:
             out, err = p.communicate(timeout=secs)
@@ -95,6 +101,28 @@ def match(wt, args, secs, cwd=config.HERE, s=None):
         return run_tree([config.PY, wt + '/tools/match.py', *args], secs, cwd=cwd, env=env)
     finally:   # its own temp folder goes with it: kept, 92,000 of them held ~220 rows back in cl_tmp's scan (12-15)
         shutil.rmtree(env['TMP'], ignore_errors=True)
+
+
+def stack(wt, addr, src, args, cores, secs, s=None):
+    """wt's tools/stack.py on src at low priority, where match() runs match.py. Whoever calls it has checked src, the flags
+    and the compiler, as for match()."""
+    s = s or config.load()
+    d = tempfile.mkdtemp(prefix='lsc4-stack-')
+    path = '%s/%s.cpp' % (d.replace('\\', '/'), addr)
+    args = ['--json', '--file', addr, path, '-j', str(cores), *args]
+    env = None
+    try:
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(src)
+        if boxed(s):
+            from lsc4fleet.matching import sandbox
+            return sandbox.fresh(s, wt, args, secs, tool='stack.py', cores=cores)
+        env = compile_env(s)
+        return run_tree([config.PY, wt + '/tools/stack.py', *args], secs, low=True, cwd=d, env=env)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+        if env:
+            shutil.rmtree(env['TMP'], ignore_errors=True)
 
 
 def xdk(s=None):

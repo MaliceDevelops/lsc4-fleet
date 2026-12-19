@@ -44,9 +44,33 @@ Then two edits of different kinds together, the kinds that need a syntax tree le
 (`lsc4fleet/matching/rewordings/`); without it, the others still run. A global, field or callee that no function in the
 file uses is left alone, and so is a local that a const reference can't hold (one that is changed or has its address
 taken). Fleet uses its normal source checks, the C++ repository's refusals, the pinned compiler and the stock
-EXACT verdict. It does not run the C++ repository's tool on the host, change the matching rules, shrink the
+EXACT verdict. It does not run the C++ repository's `reword.py` on the host, change the matching rules, shrink the
 prompt or reduce the normal search budget. If nothing matches exactly, the normal search continues from the better
 source, if there is one.
+
+### Deep search on misses
+
+When the model is done with a function and it still isn't EXACT, Fleet runs the C++ repository's `tools/stack.py` on the best
+source. It tries thousands of small rewordings and edits learned from past fixes, keeps what came closer and edits that
+again. There it closed 18 of 680 near misses that many earlier tries had left open. It makes no model call. Both loops do
+it, with or without Docker.
+
+| Setting | Where | Choices |
+|---|---|---|
+| **Deep search on misses** (`stack_search`) | each agent's Run settings | `off`; `quick`, 1,000 compiles; `standard`, 3,000 (default); `thorough`, two passes of 3,000 in different orders |
+| **CPU for deep search** (`stack_cpu`) | You and your files | `auto`, a quarter of your cores and at most 8 (default); `25`, `50` or `75` percent |
+
+Of 38 matches `stack.py` found, 26 came within 1,000 compiles and 37 within 3,000. On 6 cores of one PC, 1,000 compiles
+took about 10 seconds, or 35 in Docker.
+
+- One search runs at a time on a PC, at low priority. A function that would wait more than two minutes goes without, so the
+  workers keep going. A pass stops after ten minutes.
+- It runs from the batch's approved `tools/`, where `match.py` runs: on this PC, or in the Docker sandbox with no network
+  and read-only mounts. A batch whose `stack.py` is too old for it (before C++ #1875) goes without.
+- Only an EXACT source is used, and only after Fleet's own source checks and a normal compile agree. The PR names it and
+  asks for a read, because such a source can be odd code. A source that only came closer is not kept; the near miss's
+  `tried:` lines say what the search reached.
+- The same source isn't searched twice, unless `stack.py` itself changed.
 
 ## Harness profiles
 

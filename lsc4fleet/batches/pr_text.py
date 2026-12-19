@@ -92,6 +92,13 @@ def pr_body(ag, b):
     if other and not any(r.get('path') for r in res):   # the agent's loop setting changed while the batch ran
         out.insert(-3, '%d of the rows ran on the harness\'s other loop, before this batch switched: %s.' % (
             len(other), ' '.join('`%s`' % r['addr'] for r in other)))
+    stacked = [r for r in ex if r.get('stack')]
+    searched = sum(r.get('stack_compiles') or 0 for r in res)
+    if searched:
+        out += ['', '**Deep search:** after the model gave up, the C++ repo\'s `tools/stack.py` tried %s more compiles on this '
+                'batch\'s misses, without a model (not in the runs above). %s' % ('{:,}'.format(searched), (
+                    'It matched %s. **Please read these before merging:** it can reach EXACT with odd code.' % '; '.join(
+                        '`%s` (%s)' % (r['addr'], ', '.join(r['stack'])) for r in stacked)) if stacked else 'None matched.')]
     by = lambda r: (' → '.join(x.title() for x in r['path']) if r.get('path')
                     else '%s after %s' % (r['helper'].capitalize(), ag.by(r['key'])) if r.get('helper') else ag.by(r['key']))
     tables = (['| Address | Bytes | Function | By | Runs |', '|---|---|---|---|---|'] +
