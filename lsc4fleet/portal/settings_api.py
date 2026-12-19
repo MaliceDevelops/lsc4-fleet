@@ -201,6 +201,20 @@ def save_cutoffs(cutoffs):
     return cli_limits.cutoffs({'usage_cutoffs': cleaned})
 
 
+def save_key(agent, value):
+    """Add a key and record it on the agent in one locked step. config.add_key reads and writes both
+    keys.json and settings.json; without this lock, two concurrent /api/key calls (double-click, two tabs,
+    retry-in-flight) can lose a key value or desync the two files."""
+    with SETTINGS_LOCK:
+        return config.add_key(agent, value)
+
+
+def drop_key(agent, name):
+    """Remove a key and update the agent in one locked step. Same race as save_key without the lock."""
+    with SETTINGS_LOCK:
+        config.drop_key(agent, name)
+
+
 AGENT_FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
                 'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'harness_profile', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
                 'ramp', 'rolling', 'cpu_preflight', 'cli_session', 'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',

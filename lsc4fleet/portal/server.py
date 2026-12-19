@@ -139,9 +139,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json(settings_api.settings_view())
             if path == '/api/key':
                 if body.get('drop'):
-                    config.drop_key(body['agent'], body['drop'])
+                    settings_api.drop_key(body['agent'], body['drop'])
                 elif str(body.get('value', '')).strip():
-                    config.add_key(body['agent'], str(body['value']))
+                    settings_api.save_key(body['agent'], str(body['value']))
                 return self.send_json(settings_api.settings_view())
             if path == '/api/job':
                 kind, agent = body.get('kind'), body.get('agent', '')
