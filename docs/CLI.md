@@ -9,6 +9,51 @@ and monthly for OpenCode). Antigravity's Claude and GPT budgets are ignored. A u
 for the window's reset; it is logged as a hold, not a failed model call.
 Approving a new binary creates a new path, so cached capability and Codex feature checks for an old copy do not apply.
 
+## Claude usage readings
+
+Fleet reads Claude's 5-hour and weekly usage from what Claude Code has stored on this PC, never from Anthropic
+directly. It uses the newer of two readings:
+
+- the usage Claude Code caches in `~/.claude.json` (`cachedUsageUtilization`). It can be empty: it is on Claude Code
+  2.1.352.
+- `~/.claude/portal-statusline.json`, a copy of what Claude Code sends your
+  [status line](https://code.claude.com/docs/en/statusline). Its `rate_limits.five_hour` and `rate_limits.seven_day`
+  give the percent used and the reset time.
+
+Claude Code doesn't write that file itself. When the Agents page's Subscription usage card says **No usage windows
+reported** for Claude, Fleet has no reading: every reply goes ahead, the cutoffs do nothing, and the fleet stops only
+when Claude CLI refuses a reply for its limit. To give Fleet a reading, make your status line command save its input
+before it does anything else. A PowerShell status line script on Windows:
+
+```powershell
+$raw = [Console]::In.ReadToEnd()
+if ($raw -match '"rate_limits"') {
+    $f = "$HOME\.claude\portal-statusline.json"
+    [IO.File]::WriteAllText("$f.tmp", $raw)
+    Move-Item -Force -LiteralPath "$f.tmp" -Destination $f
+}
+```
+
+A shell status line script on macOS or Linux:
+
+```sh
+input=$(cat)
+case $input in *'"rate_limits"'*)
+  printf '%s' "$input" > ~/.claude/portal-statusline.json.tmp &&
+    mv -f ~/.claude/portal-statusline.json.tmp ~/.claude/portal-statusline.json ;;
+esac
+```
+
+The rest of the script then uses `$raw` or `$input` instead of reading its input again. Without a status line yet, set
+one in `~/.claude/settings.json` as `"statusLine": {"type": "command", "command": "<your script>"}`. Writing a temporary
+file and moving it keeps Fleet from reading a half-written one. When it works, the card shows the percent left for
+Claude, with **status line** as the source.
+
+- Claude Code runs the status line only in an interactive session, not in the fleet's `claude -p` calls. The reading
+  updates while you have a Claude Code session open and in use. Between updates it doesn't count what the fleet has
+  used since, so a cutoff can trigger later than set. A reading from before its window reset is ignored.
+- The reading covers the whole account, so your own Claude use counts toward the same cutoffs as the fleet's.
+
 ## One chat per function (Claude, beta)
 
 By default each reply is a new `claude -p` that gets the whole conversation as one block of text. The block is different

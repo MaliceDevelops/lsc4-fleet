@@ -274,7 +274,7 @@ def claude_account(home, cfg):
            'read': (c.get('fetchedAtMs') or 0) / 1000}
     sl = home + '/portal-statusline.json'
     if os.path.exists(sl) and os.path.getmtime(sl) > out['read']:
-        st = json.load(open(sl, encoding='utf-8'))
+        st = json.load(open(sl, encoding='utf-8-sig'))   # Windows PowerShell 5 writes a byte-order mark
         rl = st.get('rate_limits') or {}
         out.update(src='status line', read=os.path.getmtime(sl),
                    windows={'five': win(rl.get('five_hour'), 'used_percentage'),
