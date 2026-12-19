@@ -118,7 +118,7 @@ function drawMapAsks(asks: Record<string, MapAsk>): void {
 
 /** One repo's part of the tools box. */
 function toolsChangeHtml(repo: string, change: ToolsChange): string {
-  const what = change.flags_only ? 'matches.csv' : 'tools/ folder or HOW-TO-MATCH.md';
+  const what = change.flags_only ? 'matches.csv' : 'tools/ folder, HOW-TO-MATCH.md or REGALLOC-STUDY.md';
   const since = change.since
     ? `changed since you OK'd ${change.flags_only ? 'it' : 'them'}`
     : "is not OK'd on this PC yet";
@@ -164,7 +164,7 @@ function drawTools(tools: SettingsView['tools']): void {
       `${held.every(([, change]) => change.flags_only) ? 'OK, use these flags' : 'OK, run the new tools'}</button></span>`;
   toolsBox.innerHTML = '<div class="warn mapwait"><b>The fleet has stopped claiming and compiling.</b> ' +
     held.map(([repo, change]) => toolsChangeHtml(repo, change)).join(' ') +
-    '\nThe fleet runs those tools on this PC and tells the AI what HOW-TO-MATCH.md says: look at the changes on ' +
+    '\nThe fleet runs those tools on this PC and tells the AI what HOW-TO-MATCH.md and REGALLOC-STUDY.md say: look at the changes on ' +
     "GitHub, and OK them only if they're the team's own work.\n" + okButton + '</div>';
 }
 

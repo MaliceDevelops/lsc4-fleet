@@ -12,6 +12,14 @@ the full comparison. A new result or one whose earlier comparison is no longer i
 as do compile errors. This does not shorten the starting listing or matching guide, change scoring or the
 compile budget, or alter the Standard and Extended context defaults.
 
+## Stalled rows in Search
+
+When a row's best score stops rising, Search takes stall steps instead of restarting after a third of the budget:
+Fleet's own rewordings of the best source and the C++ repo's `REGALLOC-STUDY.md` sections for the difference left,
+then the kinds of change not tried yet, then a new conversation from the best source (with `max` effort for the rest of
+a big row whose difference is structural). The effort otherwise stays as the agent sets it. See
+[the search loop](SEARCH-LOOP.md#when-a-row-stalls-combined-matching-beta).
+
 ## Reference crosswalk and exclusions
 
 The 20 local audits represent several overlapping ideas, not 20 interchangeable codebases. The beta uses compatible techniques rather than copying reference source, toolchains or assets. The individual report remains the source for evidence paths and alternatives.

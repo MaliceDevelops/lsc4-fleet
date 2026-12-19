@@ -552,7 +552,8 @@ def check(on=None):
 def test_compile(s, ready):
     """(ok, detail) for the checklist's test compile, or None when the clones, compiler or image aren't there yet."""
     if 'cpp' in tools_hold.tools_held():   # it runs the C++ repo's tools/match.py: never a copy that waits for your OK
-        return False, "the C++ repo's tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them: OK them at the top of this page first"
+        return False, ("the C++ repo's tools/, HOW-TO-MATCH.md, REGALLOC-STUDY.md or matches.csv flags changed since you OK'd them: "
+                       "OK them at the top of this page first")
     if why := tools_hold.flags_held(CPP_CLONE):
         return False, why
     return smoke(s) if ready else None
