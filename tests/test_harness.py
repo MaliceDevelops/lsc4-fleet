@@ -137,6 +137,9 @@ class Tests(unittest.TestCase):
         # SEH funclet cl places after its parent: cl hands the funclet the parent's frame in r12 and rebuilds r31 from it;
         # starting the function without r12 set catches it (82A04D18's __except filter: std r31; addi r31, r12, -0x60; ...).
         self.assertIn('reads r12', harness_feedback.inside(words('std r31, -8(r1)', 'addi r31, r12, -0x60', 'lbz r11, 0x7f(r31)', 'cntlzw r11, r11', 'blr')))
+        # switch case body cl places after the jump table: parent threads `this` to the case through r11 (parent's first
+        # instruction `mr r11, r3`), case body's first instruction `mr r3, r11` (8260CF24, 8260CF34: cases of 8260CEE0).
+        self.assertIn('reads r11', harness_feedback.inside(words('mr r3, r11', 'b 0x8260ca48')))
         self.assertIn('no PowerPC instruction', harness_feedback.cannot_match('82A75784  01010088  .long 0x01010088 \n82A75788  02010088  .long 0x02010088 '))
         self.assertEqual(harness_feedback.odd_word('82000000  4e800020  blr \n82000004  00000000  .long 0x00000000 \n82000008  01010088  .long 0x01010088 '), '')
         for whole in (words('mflr r12', 'std r30, -0x18(r1)', 'stw r31, -0x14(r1)', 'stwu r1, -0x80(r1)', 'mr r31, r3', 'lwz r3, 4(r31)',
