@@ -269,6 +269,7 @@ export interface AgentSettings {
   helps?: string;
   loop?: string;
   cpu_preflight?: boolean;
+  stack_search?: string;   // 'off' | 'quick' | 'standard' | 'thorough' (stack_search.LEVELS)
   cli_session?: boolean;
   harness_profile?: string;
   effort?: string;
@@ -311,6 +312,7 @@ export interface Settings {
   max_prs: number | string;
   report_to_map: boolean;
   held_popups: boolean;
+  stack_cpu?: string;   // the share of this PC's cores a deep search uses: 'auto' | '25' | '50' | '75'
   browser?: string;   // where start.cmd's window opens a page (browsers.NAMES); '': the default browser
   usage_cutoffs?: UsageCutoffs;
   update_channel?: UpdateChannel;   // what Settings > Update follows (default stable)
@@ -406,6 +408,7 @@ export interface SettingsView {
   running: string[];      // the agents whose fleet runs
   wait: Record<string, MapAsk>;
   tools: Partial<Record<'cpp' | 'rust', ToolsChange>>;
+  stack_cores?: Record<string, number>;   // this PC's cores ('have') and how many each stack_cpu choice uses
   browsers?: BrowserChoice[];   // the popular browsers found on this PC (browsers.found)
   map: MapState;
 }

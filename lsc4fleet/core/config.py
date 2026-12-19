@@ -47,6 +47,7 @@ DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
             'files': '',   # the one downloads folder Find files looks in for the XDK and the game image (game_files)
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
+            'stack_cpu': 'auto',   # the share of this PC's cores a deep search uses (stack_search.CPU)
             'agents': [], 'report_to_map': False, 'held_popups': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'usage_cutoffs': {},   # remaining % at which subscription CLIs stop (cli_limits.WINDOWS)
             'browser': '',   # where start.cmd's window opens a page (browsers.NAMES); '': the default browser
@@ -356,6 +357,7 @@ def workers(s=None):
                      harness_profile=harness_profile(a), litellm_model=a.get('litellm_model', ''),
                      runs=int(a.get('runs') or 0), early_stop=int(a.get('early_stop') or 0), local_tries=int(a.get('local_tries', 0)),
                      cpu_preflight=a.get('cpu_preflight', True) is True,
+                     stack_search=a.get('stack_search', ''),   # stack_search.level: '' its default
                      cli_session=a.get('cli_session') is True,   # claude_sessions.py
                      rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # rolling_claims.advance
                      ramp=int(a['ramp']) if str(a.get('ramp', '')).strip() else RAMP,   # fleet.ramp_slots: minutes; 0 off

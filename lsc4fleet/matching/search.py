@@ -705,6 +705,12 @@ def _work_row(args, guide, matched, row, info, profile, beta):
         if best[1] != last:
             s.add(best[1], best[2], best[3], 'rewording', best[4], base=last, counts=False)
             write('%s/%s.cpp' % (d, addr), best[1])
+    stacked = {}
+    if not skipped and not note:
+        last = best[1]
+        best, stacked = harness.deep_search(args, row, best)
+        if best[1] != last:
+            s.add(best[1], best[2], best[3], 'stack.py', best[4], base=last, counts=False)
     if talk:
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(talk.log, f, indent=1)
@@ -723,6 +729,7 @@ def _work_row(args, guide, matched, row, info, profile, beta):
     cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
                        cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})
     r.update(cpu_counts)
+    harness.add_stacked(r, stacked)
     if skipped:
         r['skipped'] = skipped
     else:

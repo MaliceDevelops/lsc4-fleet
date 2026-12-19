@@ -132,6 +132,7 @@ test('the model, connection and provider preset supply the displayed defaults', 
   assert.equal(fieldDefaults(opus, claude).harness_profile, 'standard');
   assert.equal(fieldDefaults(opus, claude).cpu_preflight, true);
   assert.equal(fieldDefaults(opus, claude).cli_session, false);
+  assert.equal(fieldDefaults(opus, claude).stack_search, 'standard');
   assert.equal(fieldDefaults(fable, claude).harness_profile, 'standard');
   assert.equal(fable.harness_profile, undefined);
   assert.equal(fieldDefaults(fable, claude).pr_rows, 20);

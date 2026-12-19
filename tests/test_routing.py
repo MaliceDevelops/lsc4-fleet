@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lsc4fleet.batches import claiming, rolling_claims
+from lsc4fleet.matching import stack_search
 from lsc4fleet.core import common, config, function_sizes as sizes
 from lsc4fleet.fleet import routing
 from lsc4fleet.matching import cli_agents, harness
@@ -110,6 +111,18 @@ class TestRouting(unittest.TestCase):
             self.assertFalse(any(w['cli_session'] for w in config.workers().values()))   # off by default
             settings_api.save_settings(dict(agent_updates=dict(first=dict(cli_session=True))))
             self.assertEqual([w['cli_session'] for w in config.workers().values()].count(True), 1)
+        first = lambda: next(a for a in config.load()['agents'] if a['name'] == 'first')
+        self.assertEqual(stack_search.level(first()), 'standard')   # the deep search is on until someone turns it off
+        settings_api.save_settings(dict(agent_updates=dict(first=dict(stack_search='off'))))
+        settings_api.save_settings(dict(agents=[{k: v for k, v in a.items() if k != 'stack_search'} for a in config.load()['agents']]))
+        self.assertEqual(stack_search.level(first()), 'off')   # an older client omits the choice: it stays
+        with self.assertRaisesRegex(ValueError, 'stack_search must be one of'):
+            settings_api.save_settings(dict(agent_updates=dict(first=dict(stack_search='max'))))
+        self.assertEqual(config.load()['stack_cpu'], 'auto')
+        settings_api.save_settings(dict(stack_cpu='50'))
+        self.assertEqual(config.load()['stack_cpu'], '50')
+        with self.assertRaisesRegex(ValueError, 'CPU for deep search'):
+            settings_api.save_settings(dict(stack_cpu='100'))
         with self.assertRaisesRegex(ValueError, 'cpu_preflight must be true or false'):
             settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight='true'))))
         for agent in (dict(api_model='claude-fable-5-2'), dict(api_model='claude-fable-5-2', harness_profile='auto'),

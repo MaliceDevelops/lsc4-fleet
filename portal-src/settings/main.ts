@@ -15,7 +15,7 @@ import { setUpDemo } from '../shared/demo.js';
 import { callPortal, demo, messageOf } from '../shared/portal-api.js';
 import { setSizeProgress, suggestedSizes } from '../shared/routing.js';
 import { escapeHtml } from '../shared/text.js';
-import { drawAgentForms, fillBrowser, fillTopFields, LAYOUT_FIELDS, newAgent, readForm } from './agent-forms.js';
+import { drawAgentForms, fillBrowser, fillStackCpu, fillTopFields, LAYOUT_FIELDS, newAgent, readForm } from './agent-forms.js';
 import { anyJobRunning, drawFleetStatus } from './fleet-status.js';
 import { showAntigravity } from './agy-sign-in.js';
 import { drawMapSignIn, setUpMapSignIn } from './map-sign-in.js';
@@ -51,6 +51,7 @@ function draw(view: SettingsView): void {
   byId('me', HTMLElement).innerHTML = meHtml(view);
   fillTopFields(view.settings);
   fillBrowser(view);
+  fillStackCpu(view);
   drawAgentForms(view);
   const links = view.settings.agents.map(a =>
     `<a href="#edit/${encodeURIComponent(a.name)}">${escapeHtml(a.name)} <small>${escapeHtml(a.api_model || a.connect)}</small></a>`);
