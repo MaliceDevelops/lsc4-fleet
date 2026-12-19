@@ -27,7 +27,8 @@ Containers have no network and no capabilities. The C++ clone, the XDK and the g
 ## Containers kept open
 
 A new container takes 3-5 s per compile, nearly all of it starting Wine. An open one takes about 0.4 s and writes nothing
-to the disk: its Wine prefix and its temporary files are in RAM, about 1.3 GB each.
+to the disk: its Wine prefix, its temporary files and a copy of the game image (match.py reads all of it on every
+compile) are in RAM, about 1.3 GB each.
 
 - Another one starts only while the others are busy and more than 10 GB of memory is free. One closes after 10 idle
   minutes, or as soon as less than 7 GB is free.
