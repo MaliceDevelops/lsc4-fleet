@@ -58,7 +58,7 @@ process. [CLI operation and troubleshooting](docs/CLI.md) covers Antigravity tra
 output limits, cancellation and call timing.
 
 A recognized account or quota refusal pauses that CLI across restarts. For a known reset or Retry-After interval,
-the fleet waits until one minute after it. Otherwise resolve the sign-in or limit in the CLI, then press **Test** in
+the fleet waits until one minute after it, or after the earliest when the refusal names several. Otherwise resolve the sign-in or limit in the CLI, then press **Test** in
 Settings. A successful test clears the pause. A test cannot skip a known waiting period.
 
 The **Agents** page's **Subscription usage** card shows what is left on Claude CLI, Codex CLI, Antigravity CLI
