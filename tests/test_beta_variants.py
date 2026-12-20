@@ -181,6 +181,22 @@ class Loop(unittest.TestCase):
         r, _, _ = self.row(True, answers, compiler=lambda *a: stock.build(*a).replace('-> EXACT', '-> NOT EXACT'))
         self.assertEqual((r['exact'], r['score'], r['beta_composition_runs']), (False, '5/5', 1))
 
+    def test_focused_variants_require_opt_in_evidence_and_budget(self):
+        mine = ['li r8, 7', 'mr r3, r8', 'blr']
+        game = ['li r9, 7', 'mr r3, r9', 'blr']
+        for code in (LifetimeAndTypedInit.life, LifetimeAndTypedInit.typed):
+            code = code.replace('Fun', 'f')
+            for enabled, limit, expected in (('0', 2, 0), ('1', 1, 0), ('1', 2, 1)):
+                with patch.dict(os.environ, {'LSC4_FOCUSED_VARIANTS': enabled}):
+                    def compiler(wt, text, addr, sym, flags):
+                        return stock.listing(mine if text.strip() == code.strip() else game, game)
+                    result = self.row(True, [stock.reply(code)], compiler=compiler, runs=limit)[0]
+                    self.assertEqual(result['beta_primitive_runs'], expected, (enabled, limit, result['runs']))
+                    self.assertEqual(result['runs'], 1 + expected)
+        with patch.dict(os.environ, {'LSC4_FOCUSED_VARIANTS': '1'}):
+            out = stock.compiled(stock.listing(mine, [game[0], 'mr r3, r10', 'blr']))
+            self.assertEqual(search.primitive_kind(out, 'f', '/O2'), '')
+
     def test_real_flag_policy_and_remaining_single_slot(self):
         code = 'unsigned f(unsigned x) { return x + (x << 2); }'
         want = ['add r3, r4, r5', 'blr']
