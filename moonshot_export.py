@@ -22,6 +22,7 @@ REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,63}\Z")
 choices = {
     "what": set("""start compile repeat empty format banned done error stack_start stack_result
 stack_busy stack_far stack_skip cpu_preflight_result sibling_probe ask reply failed hold line stall deep_effort""".split()),
+    "loop": {"search"},
     "effort": set("minimal low medium high max xhigh".split()),
     "harness_profile": set("standard standard-rust frontier frontier-rust extended extended-rust combined-beta".split()),
     "flags": {"/O1", "/O2"},
@@ -42,6 +43,9 @@ def valid_revision(v):
 def valid_reasoning(v):
     return type(v) in (int, float) and 0 <= v < 10**12 and math.isfinite(v)
 
+def legacy_call(r):
+    return r["what"] in ("ask", "reply", "failed") and "attempt" not in r and "outcome" not in r
+
 def rows(path):
     calls = path.name == "calls.jsonl"
     with path.open("rb") as stream:
@@ -60,10 +64,10 @@ def rows(path):
                   str(r.get("what")) in choices["what"])
             if ok and calls:
                 ok = r.get("what") in CALL_WHAT
-                if ok and r.get("what") in ("ask", "reply", "failed"):
+                if ok and not legacy_call(r) and r["what"] in ("ask", "reply", "failed"):
                     ok = valid_attempt(r.get("attempt"))
                     if ok and r.get("what") in TERMINAL:
-                        ok = r.get("outcome") in OUTCOMES
+                        ok = isinstance(r.get("outcome"), str) and r["outcome"] in OUTCOMES
             yield r if ok else None
 
 def clean(r, origin, sizes):
@@ -144,7 +148,7 @@ def main():
                     if r is None:
                         counts["skipped"] += 1
                         continue
-                    if calls:
+                    if calls and not legacy_call(r):
                         aid, what = r.get("attempt"), r.get("what")
                         if what == "ask":
                             if aid in open_attempts or aid in closed_attempts:
@@ -161,6 +165,11 @@ def main():
                             closed_attempts.add(aid)
                             outcomes[r["outcome"]] += 1
                     data = clean(r, origin, sizes)
+                    if calls and legacy_call(r):
+                        counts["legacy_unpaired"] += 1
+                        data["legacy_unpaired"] = True
+                        if r["what"] in TERMINAL:
+                            data["outcome"] = "unknown"
                     counts["rows"] += 1
                     counts["sized"] += int("size" in data)
                     f.write((json.dumps(data, separators=(",", ":"), allow_nan=False)+"\n").encode())

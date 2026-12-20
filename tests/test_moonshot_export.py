@@ -222,6 +222,8 @@ class ExporterTests(unittest.TestCase):
                 {'t': 105.1, 'addr': '82100000', 'what': 'reply', 'attempt': a5, 'outcome': 'weird',
                  'limit': 24000},
             ]
+            calls.extend([{'t': 106, 'addr': '82100000', 'what': 'ask'},
+                          {'t': 107, 'addr': '82100000', 'what': 'reply', 'tok': [50, 3], 'why': 'never-exported'}])
             (worker / 'events.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in events), encoding='utf-8')
             (worker / 'calls.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in calls) + '{"t":', encoding='utf-8')
             with patch.object(moonshot_export, 'root', root), patch.object(moonshot_export, 'state', state), \
@@ -237,13 +239,17 @@ class ExporterTests(unittest.TestCase):
                 self.assertNotIn('secret-worker-name', archive.read('manifest.json').decode())
                 self.assertEqual(manifest['w01/events.jsonl'], {'rows': 1, 'sized': 1, 'skipped': 1})
                 call_counts = manifest['w01/calls.jsonl']
-                self.assertEqual(call_counts['rows'], 8)
+                self.assertEqual(call_counts['rows'], 10)
                 self.assertEqual(call_counts['skipped'], 5)   # two malformed + three lifecycle/outcome rejections
                 self.assertEqual(call_counts['rejected'], 2)
                 self.assertEqual(call_counts['outcomes'], {'length': 1, 'stop': 1, 'unknown': 1})
                 self.assertEqual(call_counts['unresolved'], 2)
                 exported = [json.loads(line) for line in archive.read('w01/calls.jsonl').decode().splitlines()]
-                self.assertEqual(len(exported), 8)
+                self.assertEqual(len(exported), 10)
+                self.assertEqual(call_counts['legacy_unpaired'], 2)
+                self.assertTrue(exported[-1]['legacy_unpaired'])
+                self.assertEqual(exported[-1]['outcome'], 'unknown')
+                self.assertEqual(exported[-1]['tok'], [50, 3])
                 first_ask, first_reply = exported[0], exported[1]
                 self.assertEqual(first_ask['size'], 156)   # targets.csv is authoritative over the log
                 self.assertEqual(first_reply['outcome'], 'length')
