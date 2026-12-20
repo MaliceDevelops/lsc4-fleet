@@ -22,7 +22,7 @@ from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness, moonshot
 from lsc4fleet.matching import (beta_variants, beta_verifier, coverage_feedback, cpu_preflight, harness_feedback,
-                                stall_ladder, tricks)
+                                stall_ladder, structural_challengers, tricks)
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -237,13 +237,15 @@ def gap(out):
 
 class Search:
     """What was tried on one row: every file and listing seen, the best overall and since the last restart, the ledger."""
-    def __init__(s, files, frontier=False, coverage=None):
+    def __init__(s, files, frontier=False, coverage=None, challengers=None):
         s.frontier, s.coverage = frontier, coverage
         s.files, s.listings = files, {}   # (source, symbol, flags) -> match.py's output; listing id -> its first run
         s.best = s.local = None
         s.near, s.ledger = [], []
         s.runs = s.rose = s.flat = s.repeats = s.restarts = 0
         s.cov_80 = None
+        use_challengers = structural_challengers.enabled() if challengers is None else bool(challengers)
+        s.challengers = structural_challengers.ChallengerPool() if use_challengers else None
 
     def add(s, src, sym, flags, why, out, base=None, counts=True):
         """Record one compile; returns (trial, the run that gave the same listing before)."""
@@ -265,6 +267,8 @@ class Search:
             s.local, s.flat = t, 0
         if same is None:
             s.near = sorted(s.near + [t], key=lambda x: -x.rank)[:5]
+            if s.challengers is not None:
+                s.challengers.observe(t, s.best)
         s.ledger.append('%d. %s %s: %s' % (t.n, flags, t.why, 'same listing as %d' % same if same is not None else s.short(t)))
         return t, same
 
@@ -279,9 +283,18 @@ class Search:
             t = s.local or s.best
             out.append(shown(t, 'The best of this attempt' if t is not s.best else 'The best so far',
                              s.frontier, coverage=s.coverage))
-            other = next((x for x in s.near if x is not t and compile_compare.aligned(x.out)[2] != compile_compare.aligned(t.out)[2]), None)
-            if other:
-                out.append('A different near miss, run %d (%s): %s' % (other.n, other.why, '; '.join(compile_compare.aligned(other.out)[2][:6])))
+            if s.challengers is not None:
+                for x in s.challengers.alternatives():
+                    if x is not t:
+                        out.append('A structurally distinct alternative, run %d (%s; %s): %s' % (
+                            x.n, x.why, structural_challengers.describe_signature(x.out),
+                            '; '.join(compile_compare.aligned(x.out)[2][:6])))
+            else:
+                other = next((x for x in s.near if x is not t and
+                              compile_compare.aligned(x.out)[2] != compile_compare.aligned(t.out)[2]), None)
+                if other:
+                    out.append('A different near miss, run %d (%s): %s' % (
+                        other.n, other.why, '; '.join(compile_compare.aligned(other.out)[2][:6])))
         if fresh:
             out.append('None of these worked. Start again from the game\'s listing with a different structure: other types, '
                        'an inline helper, another signature or control flow.')
@@ -502,11 +515,13 @@ def work_row(args, guide, matched, row):
     profile = config.harness_profile(info)
     beta = config.combined_beta(profile)
     cov = coverage_feedback.enabled(info, args)
-    with beta_verifier.row_scope(beta), coverage_feedback.row_scope(cov):
-        return _work_row(args, guide, matched, row, info, profile, beta, cov)
+    challengers = structural_challengers.enabled(info, args)
+    with (beta_verifier.row_scope(beta), coverage_feedback.row_scope(cov),
+          structural_challengers.row_scope(challengers)):
+        return _work_row(args, guide, matched, row, info, profile, beta, cov, challengers)
 
 
-def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
+def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challengers=None):
     n, addr, size, hint = row
     d = '%s/%s/harness' % (harness.STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
@@ -533,7 +548,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
         seen['sibling_budget'] = min(3, limit - used)
     best = seeds.seed(args, addr, seen, **sibling) if args.seed else (-1.0, None, None, None, '')
     sibling_runs = seen.get('sibling_probes', 0)
-    s = Search(files, frontier, cov)
+    s = Search(files, frontier, cov, challengers=challengers)
     seed = best
     start, probes, told = best[0], len(files) - sibling_runs, set()
     extras_built = {'composition': 0, 'primitive': 0}
@@ -550,7 +565,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     # The restart floor must not turn a fresh one-build focused trial into a multi-build trial.
     floor = min(per, limit) if beta and moonshot.enabled('LSC4_FOCUSED_VARIANTS') else per
     limit, early = max(limit - used, floor), False
-    replies = quiet = blank = 0
+    replies = quiet = blank = visit_replies = 0
     if carry:   # a restart goes on where the row was: replies, streak without a better score (s.runs - s.rose), time
         replies, t0 = carry.get('replies', 0), t0 - carry.get('secs', 0)
     hardest = -4   # the last reply that was asked for at the highest effort
@@ -593,7 +608,16 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
             effort = dict(effort='low' if blank else ladder.effort() if ladder else
                           'max' if close and replies - hardest >= 4 else info['effort'])
             hardest = replies if effort['effort'] == 'max' else hardest
-        messages = talk.messages(hints.before_reply(addr, best) + '\n\n%d compiles left. %s' % (left, (
+        routed, challenger_note = None, ''
+        if s.challengers is not None:
+            routed = s.challengers.select(visit_replies + 1)
+            if routed is not None:
+                pre_best_rank = s.best.rank if s.best else -1.0
+                pre_group_rank = routed.trial.rank
+                challenger_note = '\n\n' + structural_challengers.routing_note(
+                    routed, visit_replies + 1, s.best,
+                    lambda tr, title: shown(tr, title, frontier, packet, coverage=cov))
+        messages = talk.messages(hints.before_reply(addr, best) + challenger_note + '\n\n%d compiles left. %s' % (left, (
             'Send one complete file, no variants.' if few == 1 else
             'Send a complete file; up to %d variants are welcome.' % (few - 1))))
         prior_variants = getattr(model_calls.CALLER, 'variants', None)
@@ -602,9 +626,10 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
             reply = model_calls.ask(args.worker, messages, usage, **effort)
         finally:
             model_calls.CALLER.variants = prior_variants
+        visit_replies += 1
         replies += 1
         tried, sym, flags, notes = candidates(reply, few)
-        new, fresh, top = 0, 0, None
+        new, fresh, top, turn_trials = 0, 0, None, []
         options = [flags, '/O1'] if flags == '/O2' and int(addr, 16) >= harness.O1_FROM else [flags]
 
         def sources():
@@ -629,6 +654,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
                 if new >= left:
                     break
                 t, same = s.add(src, sym, option, why, compile_compare.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
+                turn_trials.append(t)
                 new += 1
                 if cov and s.cov_80 is None and compile_compare.score(t.out)[1]:
                     if compile_compare.coverage(t.out).get('covers_80_anchors'):
@@ -651,6 +677,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
                     break
             if exact:
                 break
+        if routed is not None:
+            s.challengers.record_turn(routed.sig, turn_trials, pre_best_rank, pre_group_rank)
         quiet = 0 if fresh else quiet + 1
         blank = 0 if tried else blank + 1
         full_feedback = None
@@ -759,6 +787,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     if cov:
         r.update(coverage_feedback=True, cov_80_runs=s.cov_80[0] if s.cov_80 else None,
                  cov_80_secs=s.cov_80[1] if s.cov_80 else None)
+    if s.challengers is not None:
+        r.update(s.challengers.stats())
     cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
                        cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})
     r.update(cpu_counts)
