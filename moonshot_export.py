@@ -14,9 +14,15 @@ numbers = set("""round eq tot best runs replies rust_chars seed_probes seed_rese
 cached repeated sibling_probes pass_no input_tokens listing_count builds compiles start closest
 code secs exact compact_trial compact flat_trial flat_stopped seed_trial seed_eligible reset
 had_warning had_hint had_pivot""".split())
+OUTCOMES = frozenset(("stop", "length", "content_filter", "tool_calls", "function_call", "error", "unknown"))
+TERMINAL = frozenset(("reply", "failed"))
+CALL_WHAT = frozenset(("ask", "reply", "failed", "hold", "line"))
+ATTEMPT = re.compile(r"[0-9a-f]{16}\Z")
+REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,63}\Z")
 choices = {
     "what": set("""start compile repeat empty format banned done error stack_start stack_result
 stack_busy stack_far stack_skip cpu_preflight_result sibling_probe ask reply failed hold line stall deep_effort""".split()),
+    "loop": {"search"},
     "effort": set("minimal low medium high max xhigh".split()),
     "harness_profile": set("standard standard-rust frontier frontier-rust extended extended-rust combined-beta".split()),
     "flags": {"/O1", "/O2"},
@@ -25,7 +31,23 @@ stack_busy stack_far stack_skip cpu_preflight_result sibling_probe ask reply fai
 def numeric(v):
     return type(v) in (int, float, bool) and abs(v) < 10**15 and math.isfinite(v)
 
+def count(v, low, high):
+    return type(v) is int and low <= v <= high
+
+def valid_attempt(v):
+    return isinstance(v, str) and ATTEMPT.fullmatch(v) is not None
+
+def valid_revision(v):
+    return isinstance(v, str) and REVISION.fullmatch(v) is not None
+
+def valid_reasoning(v):
+    return type(v) in (int, float) and 0 <= v < 10**12 and math.isfinite(v)
+
+def legacy_call(r):
+    return r["what"] in ("ask", "reply", "failed") and "attempt" not in r and "outcome" not in r
+
 def rows(path):
+    calls = path.name == "calls.jsonl"
     with path.open("rb") as stream:
         limit = path.stat().st_size
         while stream.tell() < limit:
@@ -37,12 +59,16 @@ def rows(path):
                 r = json.loads(line)
             except (ValueError, UnicodeError, RecursionError):
                 r = None
-            if (isinstance(r, dict) and numeric(r.get("t")) and
-                    re.fullmatch("[0-9a-fA-F]{8}", str(r.get("addr"))) and
-                    str(r.get("what")) in choices["what"]):
-                yield r
-            else:
-                yield None
+            ok = (isinstance(r, dict) and numeric(r.get("t")) and
+                  re.fullmatch("[0-9a-fA-F]{8}", str(r.get("addr"))) and
+                  str(r.get("what")) in choices["what"])
+            if ok and calls:
+                ok = r.get("what") in CALL_WHAT
+                if ok and not legacy_call(r) and r["what"] in ("ask", "reply", "failed"):
+                    ok = valid_attempt(r.get("attempt"))
+                    if ok and r.get("what") in TERMINAL:
+                        ok = isinstance(r.get("outcome"), str) and r["outcome"] in OUTCOMES
+            yield r if ok else None
 
 def clean(r, origin, sizes):
     out = {k: v for k, v in r.items() if k in numbers and numeric(v)}
@@ -55,10 +81,21 @@ def clean(r, origin, sizes):
             out[k] = v
     if re.fullmatch("[0-9a-f]{12}", str(r.get("listing_id"))):
         out["listing_id"] = str(r["listing_id"])
+    if r.get("what") in TERMINAL and r.get("outcome") in OUTCOMES:
+        out["outcome"] = r["outcome"]
+    for k, validator in (("limit", lambda v: count(v, 1, 10**7)),
+                         ("reasoning", valid_reasoning),
+                         ("variants", lambda v: count(v, 0, 64)),
+                         ("attempt", valid_attempt),
+                         ("revision", valid_revision)):
+        if validator(r.get(k)):
+            out[k] = r[k]
     addr = str(r["addr"]).upper()
     out.update(addr=addr, elapsed=round(r["t"] - origin, 2))
     if addr in sizes:
         out["size"] = sizes[addr]
+    elif count(r.get("size"), 1, 10**8):
+        out["size"] = r["size"]
     return out
 
 def main():
@@ -104,15 +141,41 @@ def main():
                 print(worker, "->", workers[worker], "(local mapping only)")
             name = workers[worker] + "/" + p.name
             counts = collections.Counter()
+            calls = p.name == "calls.jsonl"
+            open_attempts, closed_attempts, outcomes = set(), set(), collections.Counter()
             with archive.open(name, "w", force_zip64=True) as f:
                 for r in rows(p):
                     if r is None:
                         counts["skipped"] += 1
                         continue
+                    if calls and not legacy_call(r):
+                        aid, what = r.get("attempt"), r.get("what")
+                        if what == "ask":
+                            if aid in open_attempts or aid in closed_attempts:
+                                counts["skipped"] += 1
+                                counts["rejected"] += 1
+                                continue
+                            open_attempts.add(aid)
+                        elif what in TERMINAL:
+                            if aid not in open_attempts or aid in closed_attempts:
+                                counts["skipped"] += 1
+                                counts["rejected"] += 1
+                                continue
+                            open_attempts.discard(aid)
+                            closed_attempts.add(aid)
+                            outcomes[r["outcome"]] += 1
                     data = clean(r, origin, sizes)
+                    if calls and legacy_call(r):
+                        counts["legacy_unpaired"] += 1
+                        data["legacy_unpaired"] = True
+                        if r["what"] in TERMINAL:
+                            data["outcome"] = "unknown"
                     counts["rows"] += 1
                     counts["sized"] += int("size" in data)
                     f.write((json.dumps(data, separators=(",", ":"), allow_nan=False)+"\n").encode())
+            if calls:
+                counts["outcomes"] = dict(sorted(outcomes.items()))
+                counts["unresolved"] = len(open_attempts)
             summary[name] = dict(counts)
         archive.writestr("manifest.json", json.dumps(summary, indent=2))
     with zipfile.ZipFile(output) as archive:

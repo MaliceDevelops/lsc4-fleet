@@ -530,7 +530,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     sibling = ({'sibling_row': (size, pin)} if beta and pin and used < limit and most > carry.get('replies', 0)
                and not carry.get('sibling_probes') else {})
     if sibling:
-        seen['sibling_budget'] = 1
+        seen['sibling_budget'] = min(3, limit - used)
     best = seeds.seed(args, addr, seen, **sibling) if args.seed else (-1.0, None, None, None, '')
     sibling_runs = seen.get('sibling_probes', 0)
     s = Search(files, frontier, cov)
@@ -596,7 +596,12 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
         messages = talk.messages(hints.before_reply(addr, best) + '\n\n%d compiles left. %s' % (left, (
             'Send one complete file, no variants.' if few == 1 else
             'Send a complete file; up to %d variants are welcome.' % (few - 1))))
-        reply = model_calls.ask(args.worker, messages, usage, **effort)
+        prior_variants = getattr(model_calls.CALLER, 'variants', None)
+        model_calls.CALLER.variants = max(0, few - 1)   # 0: single file; >0: variants welcome
+        try:
+            reply = model_calls.ask(args.worker, messages, usage, **effort)
+        finally:
+            model_calls.CALLER.variants = prior_variants
         replies += 1
         tried, sym, flags, notes = candidates(reply, few)
         new, fresh, top = 0, 0, None

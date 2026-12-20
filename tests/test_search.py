@@ -63,7 +63,7 @@ class Tests(unittest.TestCase):
     def run_row(self, answers, row=('-', '82000004', 64, ''), compiler=build, seed=None, rounds=8, used=0, carry=None,
                 packet='the packet Base budget per pass: 10 compiles.', **info):
         """work() on one row with stub answers: (result, the prompts sent, the events)."""
-        sent, n, self.efforts = [], iter(range(10 ** 6)), []
+        sent, n, self.efforts, self.variant_modes = [], iter(range(10 ** 6)), [], []
         with tempfile.TemporaryDirectory() as d:
             Path(d, 'w/harness').mkdir(parents=True)
             if seed:
@@ -71,6 +71,7 @@ class Tests(unittest.TestCase):
 
             def ask(worker, msgs, usage, effort=None):
                 self.efforts.append(effort)
+                self.variant_modes.append(getattr(model_calls.CALLER, 'variants', None))
                 sent.append([dict(m) for m in msgs])
                 usage[0] += 100
                 k = next(n)
@@ -96,6 +97,7 @@ class Tests(unittest.TestCase):
         self.assertIn('no variants', sent[0][-1]['content'])
         self.assertNotIn('Base budget', sent[0][-1]['content'])
         self.assertIn('up to 3 variants', sent[1][-1]['content'])
+        self.assertEqual(self.variant_modes[:2], [0, 3])   # single-file then multiple variants
         self.assertIn('write the li constant', sent[1][-1]['content'])   # the guide's line for this mismatch
         self.assertEqual([(e['what'], e.get('builds')) for e in ev], [('start', None), ('compile', 1), ('compile', 3), ('done', None)])
         self.assertTrue(ev[2]['exact'] and ev[3]['exact'])
