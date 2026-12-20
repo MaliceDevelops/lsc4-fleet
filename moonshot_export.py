@@ -14,6 +14,7 @@ numbers = set("""round eq tot best runs replies rust_chars seed_probes seed_rese
 cached repeated sibling_probes pass_no input_tokens listing_count builds compiles start closest
 code secs exact compact_trial compact flat_trial flat_stopped seed_trial seed_eligible reset
 had_warning had_hint had_pivot trial_group adaptive_extra edit_protocol edit_blocks edit_ok edit_bad out_tokens edit_offers
+inverse_draft inverse_draft_builds inverse_draft_start
 edit_replies edits_ok edits_rejected full_replies_in_edit_mode excerpt_offers edit_out_tokens fresh""".split())
 OUTCOMES = frozenset(("stop", "length", "content_filter", "tool_calls", "function_call", "error", "unknown"))
 TERMINAL = frozenset(("reply", "failed"))
@@ -22,7 +23,7 @@ ATTEMPT = re.compile(r"[0-9a-f]{16}\Z")
 REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,63}\Z")
 choices = {
     "what": set("""start compile repeat empty format banned done error stack_start stack_result
-stack_busy stack_far stack_skip cpu_preflight_result sibling_probe ask reply failed hold line stall deep_effort""".split()),
+stack_busy stack_far stack_skip cpu_preflight_result sibling_probe inverse_draft ask reply failed hold line stall deep_effort""".split()),
     "loop": {"search"},
     "effort": set("minimal low medium high max xhigh".split()),
     "harness_profile": set("standard standard-rust frontier frontier-rust extended extended-rust combined-beta".split()),

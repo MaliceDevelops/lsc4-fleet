@@ -27,7 +27,7 @@ import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
 from lsc4fleet.matching import (beta_verifier, claude_sessions, cli_limits, compile_compare, coverage_feedback,
                                 cpu_preflight)
-from lsc4fleet.matching import harness_feedback, model_calls, moonshot
+from lsc4fleet.matching import harness_feedback, inverse_draft, model_calls, moonshot
 from lsc4fleet.matching import row_commit, rust_context, seeds, siblings, stack_search, tricks
 from lsc4fleet.core import source_rules
 from lsc4fleet.batches import tools_hold
@@ -421,6 +421,7 @@ def _work_row(args, guide, matched, row, profile, beta, cov=False):
     if not skipped and not note:
         best, stacked = deep_search(args, row, best)
     eq, tot, exact = compile_compare.score(best[4])
+    exact = exact and not inverse_draft.mechanical(best[1])   # a Search row's draft, read back as this one's seed
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=rnd, runs=total + cpu[2], sym=best[2],
              flags=best[3], src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3),
              harness_profile=profile, related_fixes=hints.picked, rust_chars=rust_chars,

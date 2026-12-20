@@ -22,7 +22,7 @@ from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness, moonshot
 from lsc4fleet.matching import (adaptive_budget, beta_variants, beta_verifier, coverage_feedback, cpu_preflight,
-                                edit_protocol, experiment_memory, harness_feedback, one_shot_initial, regional_assembly,
+                                edit_protocol, experiment_memory, harness_feedback, inverse_draft, one_shot_initial, regional_assembly,
                                 stall_ladder, structural_challengers, tricks)
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
@@ -600,14 +600,14 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     # that stalled with more than register choice left) instead of max every fourth reply on any close row
     ladder = stall_ladder.Ladder(args.wt, info.get('effort') or '', info.get('cpu_preflight') is True and not note) \
         if beta else None
-    exact, talk, skipped, rust_chars, packet = compile_compare.score(best[4])[2], None, '', 0, ''
+    exact, talk, skipped, rust_chars, packet = inverse_draft.settled(best[4], best[1]), None, '', 0, ''
     if not exact:
         packet, skipped, rust_chars = harness.profile_packet(
             args.wt, row, matched, getattr(args, 'row_pin', None), profile)
         if (info.get('cpu_preflight') is True and not skipped and not note and not cpu_started
                 and not prior.get('cpu_preflight_started') and not used and not replies):
             best, cpu_started, cpu_attempts, cpu_builds = preflight(args, row, best, files)
-            exact = compile_compare.score(best[4])[2]
+            exact = inverse_draft.settled(best[4], best[1])
         packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', packet)
     memory = experiment_memory.RowMemory(harness.STATE_DIR, args.wt, addr, size, packet_text=packet, row_pin=pin) \
         if mem and not exact and not skipped else None
@@ -621,6 +621,19 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     s.runs += sibling_runs
     if carry:
         s.rose = -carry.get('flat', 0)
+    # M14 (opt-in): the listing translated to C++ that compiles, so the model starts from a whole file instead of none
+    draft_stats, drafted = {}, None
+    if (not exact and not skipped and inverse_draft.enabled(info)
+            and inverse_draft.eligible(size, best, carry or used, note, replies)):
+        drafted, draft_stats = inverse_draft.start(args, addr, packet, s, limit)
+        if drafted is not None and drafted is s.best:
+            best = (drafted.rank, drafted.src, drafted.sym, drafted.flags, drafted.out)
+            write('%s/%s.cpp' % (d, addr), drafted.src)
+        else:
+            drafted = None
+        model_calls.log_event(args, 'inverse_draft', addr, n, best=best, out=drafted.out if drafted else '',
+                              builds=draft_stats['inverse_draft_builds'],
+                              **{k: v for k, v in draft_stats.items() if k != 'inverse_draft_builds'})
     # M12 (opt-in; None leaves the stretch above as it always was): after the CPU preflight, so its gains aren't the plan's
     plan = adaptive_budget.plan_for(info, args, size, budget(size, info, args.passes), per, best[0] if best[1] else None, LONGEST)
     if plan:
@@ -631,7 +644,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     pending_retry, one_shot_fallback, failed_build_rounds = False, False, 0
     if not exact:
         fruitless = memory.fruitless_note() if memory else ''
-        regional = (not skipped and regional_assembly.enabled(info, args)
+        regional = (not skipped and not drafted and regional_assembly.enabled(info, args)
                     and not (carry or prior or used or replies or sibling_runs or cpu_started))
         one_shot_cold = (not regional and one_shot_initial.enabled(info, args)
                          and one_shot_initial.eligible(size, best=best[1], carry=carry, prior=prior, used=used,
@@ -648,6 +661,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
             talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', '') + fruitless)
         if s.best:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet, coverage=cov)
+        if s.best and inverse_draft.mechanical(s.best.src):
+            talk.head += inverse_draft.NOTE
         if regional:
             best, exact, replies, regional_stats = regional_assembly.run(
                 args, row, info, packet, guide, s, talk, best, files, usage,
@@ -782,9 +797,14 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                     top = t
                 else:
                     notes.append('Run %d, %s %s: %s' % (t.n, option, t.why, 'same listing as run %d' % same if same is not None else brief(t)))
-                exact = compile_compare.score(t.out)[2]
+                exact = inverse_draft.settled(t.out, src)
                 if exact:
+                    if inverse_draft.mechanical(best[1]):   # an EXACT draft ties with its renamed file: keep the latter
+                        s.best, best = t, (t.rank, src, sym, option, t.out)
+                        write('%s/%s.cpp' % (d, addr), src)
                     break
+                if compile_compare.score(t.out)[2]:
+                    notes.append(inverse_draft.RENAME)
             if exact:
                 break
         if routed is not None:
@@ -830,7 +850,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                     if s.best is t and t.rank > best[0]:
                         best = (t.rank, got[1], got[2], got[3], got[4])
                         write('%s/%s.cpp' % (d, addr), got[1])
-                    exact = compile_compare.score(t.out)[2]
+                    exact = inverse_draft.settled(t.out, t.src)
                     extra.append(shown(t, 'Fleet reworded run %d by itself (%d tries), and this one got closer' % (
                         was.n, n_tried), frontier, packet, coverage=cov))
                 elif n_tried:
@@ -901,7 +921,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(talk.log, f, indent=1)
     eq, tot, exact = compile_compare.score(best[4])
-    if exact and regional_assembly.contains_unresolved(best[1]):
+    if exact and (regional_assembly.contains_unresolved(best[1]) or inverse_draft.mechanical(best[1])):
         exact = False
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used + cpu_builds, sym=best[2], flags=best[3],
              src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
@@ -927,6 +947,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
         r.update(s.challengers.stats())
     if regional_stats:
         r.update(regional_stats)
+    r.update(draft_stats)
     if one_shot_active:
         r.update(one_shot_initial=True, one_shot_prompt_chars=one_shot_prompt_chars,
                  one_shot_retry_prompt_chars=one_shot_retry_prompt_chars, one_shot_retries=one_shot_retries,
@@ -948,7 +969,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                 **beta_stats, **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
                                       'seed_probes', 'restarts',
                                       'local_runs', 'local', 'listings')}, **mem_counts, **cpu_counts, **adaptive,
-                **edit_counts, **assignment)
+                **edit_counts, **draft_stats, **assignment)
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)

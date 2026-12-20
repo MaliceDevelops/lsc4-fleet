@@ -374,6 +374,7 @@ def workers(s=None):
                      adaptive_budget=a['adaptive_budget'] if a.get('adaptive_budget') is True or (   # M12, opt-in: true, or most extra compiles
                          type(a.get('adaptive_budget')) is int and a['adaptive_budget'] > 0) else (False if "adaptive_budget" in a else None),
                      edit_protocol=a.get('edit_protocol') is True,
+                     inverse_draft=a.get('inverse_draft') is True,
                      one_shot_initial=a.get('one_shot_initial') is True,
                      usage_url=usage_url(a),
                      line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))

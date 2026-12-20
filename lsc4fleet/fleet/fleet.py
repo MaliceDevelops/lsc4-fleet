@@ -134,6 +134,8 @@ def history(ag, b):
             if e['what'] == 'sibling_probe':   # (search.work_row: sibling probes charged once across restarts)
                 r['used'] += e.get('builds') or 0
                 r['sibling_probes'] = r.get('sibling_probes', 0) + (e.get('builds') or 0)
+            if e['what'] == 'inverse_draft':   # (Fleet's own drafts, charged to the row like a reply's files)
+                r['used'] += e.get('builds') or 0
             if e['what'] == 'cpu_preflight_start':
                 r['cpu_preflight_started'] = True
             elif e['what'] == 'cpu_preflight_attempt':

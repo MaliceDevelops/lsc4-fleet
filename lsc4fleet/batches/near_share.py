@@ -1,6 +1,6 @@
 """Near misses shared in a batch's PR (near-misses/), so the next agent starts from the closest source."""
 import os, re
-from lsc4fleet.matching import harness, seeds
+from lsc4fleet.matching import harness, inverse_draft, seeds
 from lsc4fleet.core import common
 from lsc4fleet.batches import claiming, commits
 
@@ -19,7 +19,8 @@ def near_misses(ag, tip):
             off = int(tot) - int(eq) if eq.isdigit() and tot.isdigit() else 0
             if r['exact']:
                 done.add(a)
-            elif (off > 0 and 100 * int(eq) >= pct * int(tot) and (r.get('early') or (r.get('runs') or 0) >= full) and r.get('src') and a in b['released']
+            elif (off > 0 and 100 * int(eq) >= pct * int(tot) and (r.get('early') or (r.get('runs') or 0) >= full) and r.get('src')
+                  and not inverse_draft.mechanical(r['src']) and a in b['released']
                   and not r.get('shared') and (a not in best or off < best[a][0])):
                 best[a] = off, r
     here = lambda rev: set(re.findall(r'([0-9A-F]{8})\.cpp', common.git('ls-tree', '--name-only', rev, seeds.NEAR_DIR + '/')))
