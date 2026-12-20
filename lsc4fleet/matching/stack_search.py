@@ -50,7 +50,7 @@ def _word(text):
     """One instruction as (opcode, operands), a branch's target left out: it moves with every insertion."""
     op, _, rest = text.partition(' ')
     if op.startswith('b') and not op.endswith(('lr', 'ctr')):
-        rest = re.sub(r'(0x)?[0-9a-fA-F]{3,8}$|(0x)?\d+$', 'T', rest)
+        rest = re.sub(r'-?(0x)?[0-9a-fA-F]+$', 'T', rest)   # 0xc and a call's 0xfffffffffffffff4 too
     return op, rest
 
 
