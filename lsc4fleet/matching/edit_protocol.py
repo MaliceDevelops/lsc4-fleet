@@ -41,7 +41,7 @@ Base = collections.namedtuple('Base', 'digest src sym flags n')
 
 def enabled(info=None):
     """Whether this row opts in: the environment variable, or the agent's own `edit_protocol: true`."""
-    return os.environ.get(ENV) == '1' or bool(info and info.get('edit_protocol') is True)
+    return os.environ.get(ENV, '1' if info and info.get('edit_protocol') is True else '0') == '1'
 
 
 def digest(src):
@@ -241,6 +241,7 @@ class Session:
                 item = json.loads(block)
                 if not isinstance(item, dict):
                     raise ValueError('it is not a JSON object')
+                json.dumps(item, ensure_ascii=False).encode('utf-8')  # reject unpaired surrogates before compiling
                 got = item.get('base')
                 if got != base.digest:
                     raise ValueError(
@@ -282,17 +283,23 @@ def session(info, ordinary, refused):
 
 
 def summarize(events):
-    """Per-row comparison figures from events.jsonl lines of one worker (dicts), for the M05 paired test. Rows are
+    """Per-visit comparison figures from events.jsonl lines of one worker (dicts), for the M05 paired test. Rows are
     split by whether their `done` event carries edit_protocol. Valid distinct listings are `fresh` compiles
     (a new listing that compiled), per minute of the span of that row's events; output tokens per EXACT use each
     row's final cumulative `tok`. Rejected edits are `edits_rejected` on `done`. Descriptive only: no test of lift."""
-    rows = collections.defaultdict(list)
+    pending = collections.defaultdict(list)
+    rows = []
     for e in events:
         if e.get('addr') is not None:
-            rows[e['addr']].append(e)
+            addr = e['addr']
+            if e.get('what') == 'start':
+                pending[addr] = []
+            pending[addr].append(e)
+            if e.get('what') == 'done':
+                rows.append(pending.pop(addr))
     groups = {name: dict(rows=0, exact=0, fresh=0, minutes=0.0, out_tokens=0, rejected=0, ok=0)
               for name in ('edit', 'full')}
-    for evs in rows.values():
+    for evs in rows:
         done = next((e for e in reversed(evs) if e.get('what') == 'done'), None)
         if not done:
             continue

@@ -87,6 +87,7 @@ class ApplyTests(unittest.TestCase):
                 self.assertTrue(edit_protocol.enabled({}))
             with patch.dict(os.environ, {edit_protocol.ENV: '0'}):
                 self.assertFalse(edit_protocol.enabled({}))
+                self.assertFalse(edit_protocol.enabled({'edit_protocol': True}))
 
 
 class ViewTests(unittest.TestCase):
@@ -524,6 +525,13 @@ class ComposesWithOtherExperiments(unittest.TestCase):
         self.assertFalse([k for e in ev for k in e if k.startswith('edit')])
 
 class SummaryTests(unittest.TestCase):
+    def test_revisits_do_not_mix_modes_or_count_interrupted_attempts(self):
+        events = [dict(addr='A', what=what, t=i*60, fresh=1, edit_protocol=i == 5)
+                  for i, what in enumerate(('start', 'compile', 'done', 'start', 'compile', 'done',
+                                             'start', 'compile', 'start', 'compile'))]
+        for group in edit_protocol.summarize(events).values():
+            self.assertEqual((group['rows'], group['minutes'], group['fresh']), (1, 2, 1))
+
     def test_per_row_groups_and_rates(self):
         ev = [dict(addr='A', what='start', t=0), dict(addr='A', what='compile', t=30, fresh=1),
               dict(addr='A', what='compile', t=60, fresh=2),
