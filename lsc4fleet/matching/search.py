@@ -20,7 +20,7 @@ Tests: python -I tests/test_search.py"""
 import collections, itertools, json, os, re, subprocess, sys, time
 from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
-from lsc4fleet.matching import compile_compare, model_calls, seeds, harness
+from lsc4fleet.matching import compile_compare, model_calls, seeds, harness, moonshot
 from lsc4fleet.matching import (beta_variants, beta_verifier, coverage_feedback, cpu_preflight, harness_feedback,
                                 stall_ladder, tricks)
 
@@ -168,7 +168,7 @@ def primitive_kind(out, sym, flags):
             return 'unsigned-add-shift'
     # M09: require a consistent one-to-one temporary register change across the whole
     # straight-line listing, with at least two changed instructions. Keep r0 through r3 and r13 fixed.
-    if os.environ.get('LSC4_FOCUSED_VARIANTS') == '1' and len(s.marks) >= 2:
+    if moonshot.enabled('LSC4_FOCUSED_VARIANTS') and len(s.marks) >= 2:
         reg = re.compile(r'\br(?:[4-9]|1[0-2]|1[4-9]|2[0-9]|3[01])\b')
         forward, reverse = {}, {}
         for left, right in zip(s.mine, s.game):
@@ -548,7 +548,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     stale = max(STALE, limit // 15)
     stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= harness.O1_FROM else VARIANTS
     # The restart floor must not turn a fresh one-build focused trial into a multi-build trial.
-    floor = min(per, limit) if beta and os.environ.get('LSC4_FOCUSED_VARIANTS') == '1' else per
+    floor = min(per, limit) if beta and moonshot.enabled('LSC4_FOCUSED_VARIANTS') else per
     limit, early = max(limit - used, floor), False
     replies = quiet = blank = 0
     if carry:   # a restart goes on where the row was: replies, streak without a better score (s.runs - s.rose), time

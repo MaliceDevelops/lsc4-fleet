@@ -163,6 +163,12 @@ corresponding branch before using a branch channel. The updater keeps your selec
 branch. A ZIP installation downloads the selected branch by commit ID. Stable uses the release ZIP or checks out
 the release tag in a clone when it is a fast-forward.
 
+To keep experiments enabled for selected agents, set `"moonshot_agents": ["cappu"]` in local `settings.json`
+and restart the fleet. Each new row checks that this checkout is on the `moonshot` branch. Detached HEAD,
+ZIP installs and other branches receive no automatic switches. The list defaults to empty. Explicit
+`LSC4_RECOVER_METADATA`, `LSC4_COVERAGE_FEEDBACK` and `LSC4_FOCUSED_VARIANTS` values override the defaults
+individually (`0` off, `1` on). Focused edits require combined-beta Search.
+
 **Update now** stops the workers, updates this folder from `github.com/MaliceDevelops/lsc4-fleet`,
 runs pip only when `requirements.txt` changed,
 and starts the app again, with the workers if they were running. `settings.json`,

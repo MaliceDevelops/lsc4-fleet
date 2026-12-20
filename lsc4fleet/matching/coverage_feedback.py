@@ -7,10 +7,9 @@ ranking/verdict scores.
 from contextlib import contextmanager
 from contextvars import ContextVar
 import difflib
-import os
 import re
 
-from lsc4fleet.matching import beta_verifier, harness_feedback
+from lsc4fleet.matching import beta_verifier, harness_feedback, moonshot
 
 
 _ROW_COVERAGE = ContextVar('matching_row_coverage', default=None)
@@ -53,9 +52,9 @@ def enabled(info=None, args=None):
             return True
         if info and info.get('coverage_feedback') is True:
             return True
-        return os.environ.get('LSC4_COVERAGE_FEEDBACK') == '1'
+        return moonshot.enabled('LSC4_COVERAGE_FEEDBACK')
     active = _ROW_COVERAGE.get()
-    return os.environ.get('LSC4_COVERAGE_FEEDBACK') == '1' if active is None else bool(active)
+    return moonshot.enabled('LSC4_COVERAGE_FEEDBACK') if active is None else bool(active)
 
 
 def _table_word_target(insn, table_re):
