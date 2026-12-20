@@ -323,6 +323,18 @@ class RoutingTests(unittest.TestCase):
         self.assertIsNotNone(res['one_shot_first_compile_secs'])
         self.assertEqual(res['one_shot_first_compile_runs'], 1)
 
+    def test_failed_compiles_restore_full_context_with_diagnostics(self):
+        answers = [reply('// 0x82000000: FAILBUILD first'), reply('// 0x82000000: FAILBUILD second'),
+                   reply('// 0x82000000: EXACT')]
+        res, sent, _, _ = self.run_row(answers, enabled=True)
+        self.assertTrue(res['exact'])
+        self.assertTrue(res['one_shot_compile_fallback'])
+        self.assertEqual(res['one_shot_first_compile_runs'], 3)
+        self.assertNotIn('special guide line', sent[1][0]['content'])
+        self.assertIn('special guide line', sent[2][0]['content'])
+        self.assertIn('Matched examples:', sent[2][1]['content'])
+        self.assertIn('error C2065', sent[2][-1]['content'])
+
     def test_retry_is_one_turn_and_keeps_checked_literals(self):
         packet = packet_for(START, large_target()).replace(
             'Matched examples:', 'Image reads (verify literals):\nconstant 12345\nMatched examples: OMIT_ME')

@@ -74,6 +74,7 @@ COMPACT_SYSTEM = (
     "trigraphs (??=) or %:.\n"
     "- No #pragma of any kind and no decompiler names (param_1, local_50, uVar3, iStack_10, "
     "FUN_<address>, DAT_<address>). No volatile unless needed for exact machine code.\n"
+    "- Use only headers known to exist in the supplied context or the XDK. Do not invent project headers.\n"
     "- Includes only plain `#include <name.h>` or `#include \"name.h\"` (a shared struct may use its path "
     "under src/); each # directive starts at column 1.\n"
     "- Core library code at 0x82A0xxxx and up is often /O1: if /O2 gives `cmplwi cr6` where the target has "

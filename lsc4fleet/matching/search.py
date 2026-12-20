@@ -628,7 +628,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     regional_stats = {}
     one_shot_active, one_shot_target, one_shot_prompt_chars = False, None, 0
     one_shot_retries, one_shot_retry_prompt_chars, first_compile = 0, None, None
-    pending_retry = False
+    pending_retry, one_shot_fallback, failed_build_rounds = False, False, 0
     if not exact:
         fruitless = memory.fruitless_note() if memory else ''
         regional = (not skipped and regional_assembly.enabled(info, args)
@@ -808,7 +808,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                     pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search',
                     **({'avoided_builds': round_avoided} if memory else {}),
                     **(proto.last if proto else {}))
-        if one_shot_active and not tried and not exact and not all(harness.parse_reply(reply)[:2]):
+        if (one_shot_active and not one_shot_fallback and not tried and not exact
+                and not all(harness.parse_reply(reply)[:2])):
             talk.log.append({'role': 'assistant', 'content': reply})
             pending_retry = True
             continue
@@ -866,6 +867,14 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
         if top:
             notes.append(tips(guide, top.out, told).strip())
         notes += ['\n' + x for x in extra]
+        if one_shot_active and not one_shot_fallback and first_compile is None and new:
+            failed_build_rounds += 1
+            if failed_build_rounds == 2:
+                one_shot_fallback = True
+                previous_log = talk.log
+                talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', '') + fruitless)
+                talk.log = previous_log + [talk.system]
+                notes.append('Fix the compiler errors in the latest draft using the full guide and target context.')
         talk.add(reply, '\n'.join(x for x in notes if x), s, full_feedback=full_feedback)
     local = 0 if skipped else info.get('local_tries', LOCAL)
     tries, by_model, ideas = 0, s.runs, len(s.ledger)   # (the model's own ideas are what a shared near miss's `tried:` lines tell)
@@ -922,7 +931,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
         r.update(one_shot_initial=True, one_shot_prompt_chars=one_shot_prompt_chars,
                  one_shot_retry_prompt_chars=one_shot_retry_prompt_chars, one_shot_retries=one_shot_retries,
                  one_shot_first_compile_runs=first_compile[0] if first_compile else None,
-                 one_shot_first_compile_secs=first_compile[1] if first_compile else None)
+                 one_shot_first_compile_secs=first_compile[1] if first_compile else None,
+                 one_shot_compile_fallback=one_shot_fallback)
     cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
                        cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})
     r.update(cpu_counts)
