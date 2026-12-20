@@ -9,7 +9,7 @@ export XBOX_CL=/tmp/xbox-cl GTA4_IMAGE=/game/image.bin PYTHONDONTWRITEBYTECODE=1
 # output open, and match.py waits for that
 wineserver -p >/dev/null 2>&1; wineboot -i >/dev/null 2>&1
 cd /tmp
-case "${TOOL:-match.py}" in match.py|stack.py) ;; *) echo "unknown tool"; exit 2 ;; esac
+case "${TOOL:-match.py}" in match.py|stack.py|learn.py) ;; *) echo "unknown tool"; exit 2 ;; esac
 timeout -k 5 "${SECS:-3600}" python3 "/repo/tools/${TOOL:-match.py}" "$@"; rc=$?
 wineserver -k 2>/dev/null
 exit $rc

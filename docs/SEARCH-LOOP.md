@@ -74,6 +74,18 @@ took about 10 seconds, or 35 in Docker.
   `tried:` lines say what the search reached.
 - The same source isn't searched twice, unless `stack.py` itself changed.
 
+### What closed each match
+
+Every match also leaves a record of what had to change, `fixes/<address>.json` in the C++ repository, in the same commit. Fleet runs
+that repository's `tools/learn.py` on the match and the last draft before it. It shrinks the fix to the changes that matter and says
+which of them `reword.py` or `stack.py` would have found. New rewordings come from the ones they would not.
+
+- It makes no model call. It takes one core at low priority, a minute or two for most functions and at most about eight, in the
+  row's own slot. A quarter of your cores at most make records at once.
+- It runs where `match.py` runs, from the batch's approved `tools/`. A C++ clone without `learn.py` (before C++ #1968) goes without.
+- A record holds the changed words only, and never goes out when it names a place on this PC or looks like a key.
+- When `learn.py` fails, the match still goes out, with a record that says `not read`.
+
 ## Harness profiles
 
 **Settings → Agents → Harness profile** controls the information sent to a model in either loop. Save and restart the fleet

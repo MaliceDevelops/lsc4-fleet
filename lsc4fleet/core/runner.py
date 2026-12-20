@@ -125,6 +125,29 @@ def stack(wt, addr, src, args, cores, secs, s=None):
             shutil.rmtree(env['TMP'], ignore_errors=True)
 
 
+def learn(wt, addr, src, draft, args, secs, s=None):
+    """wt's tools/learn.py on a match and the draft before it (None: it looks for a near miss), on one core at low priority."""
+    s = s or config.load()
+    d = tempfile.mkdtemp(prefix='lsc4-learn-')
+    path = '%s/%s.cpp' % (d.replace('\\', '/'), addr)
+    args = ['--json', '--file', addr, path, *args]
+    env = None
+    try:
+        for p, text in ((path, src), (path[:-4] + '.draft.cpp', draft)):
+            if text is not None:
+                with open(p, 'w', encoding='utf-8', newline='\n') as f:
+                    f.write(text)
+        if boxed(s):
+            from lsc4fleet.matching import sandbox
+            return sandbox.fresh(s, wt, args, secs, tool='learn.py', cores=1)
+        env = compile_env(s)
+        return run_tree([config.PY, wt + '/tools/learn.py', *args], secs, low=True, cwd=d, env=env)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+        if env:
+            shutil.rmtree(env['TMP'], ignore_errors=True)
+
+
 def xdk(s=None):
     return (s or config.load())['xdk'].replace('\\', '/').rstrip('/')
 
