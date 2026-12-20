@@ -30,6 +30,9 @@
 <details><summary>M02 · 12 offline tests passed · Live impact unmeasured</summary>
 <p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/92">PR #92</a> adds opt-in feedback on missing behavior. At commit <code>7aa132e</code>, both loops reached 80% anchor coverage in 3.0 simulated seconds versus 7.5 on six synthetic large rows per loop. Search reached the simulated verdict on 6/6 versus 0/6. The single-file loop reached 6/6 in both arms. Short fixtures stayed at 6/6 in both loops.</p>
 <p>The stub explicitly advances on the new wording and can stall on register advice. These tests verify the feedback path. They cannot estimate actual Flash performance. Keep M02 unranked until a paired live run with stock verification.</p></details>
+<details><summary>M03 · 44 offline tests passed · Historical export compatibility issue</summary>
+<p>At <a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/91">PR #91</a> commit <code>2a7d201</code>, six exporter tests and 38 helper tests passed. The new reader requires attempt IDs and terminal outcomes. On a read-only snapshot of the local cappu call log it skipped 57,250 rows and retained only 1,388 queue events. Raw logs remain intact.</p>
+<p>Before adoption, preserve legacy calls in a separate unpaired group with unknown outcomes. Exclude them from termination rates. Test mixed old and new logs before comparing limits. No live improvement measured.</p></details>
 <div class="scroll" tabindex="0" role="region" aria-label="Experiment results">
 <table><thead><tr><th>Rank</th><th>Experiment</th><th>EXACT</th><th>Gained / lost</th><th>EXACT / h</th><th>Δ per hour</th><th>Change</th></tr></thead>
 <tbody id="standings"></tbody><tfoot id="total"></tfoot></table></div>
@@ -86,6 +89,15 @@
   "version": 3,
   "benchmarks": [],
   "offlineTests": [
+    {
+      "id": "M03",
+      "pr": 91,
+      "commit": "2a7d2015436dc9cac07d8fb57e1f168cd3b5661d",
+      "testsPassed": 44,
+      "kind": "exporter and helper tests",
+      "eligibleForRanking": false,
+      "legacyRead": {"skipped": 57250, "queueOnly": 1388}
+    },
     {
       "id": "M02",
       "pr": 92,
