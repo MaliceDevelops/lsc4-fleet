@@ -22,8 +22,8 @@ from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness, moonshot
 from lsc4fleet.matching import (adaptive_budget, beta_variants, beta_verifier, coverage_feedback, cpu_preflight,
-                                experiment_memory, harness_feedback,
-                                one_shot_initial, regional_assembly, stall_ladder, structural_challengers, tricks)
+                                edit_protocol, experiment_memory, harness_feedback, one_shot_initial, regional_assembly,
+                                stall_ladder, structural_challengers, tricks)
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -653,6 +653,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                 limit=limit, most=most, replies=replies, used=used, t0=t0,
                 frontier=frontier, cov=cov, note=note, out_dir=d,
                 seen_attempts=seen.get('attempts', ''))
+    # M05: None unless the row opted in. A one-shot (cold start) row keeps its own protocol, so it never edits.
+    proto = None if one_shot_active else edit_protocol.session(info, candidates, refused)
     while not exact and not skipped and replies < most and quiet < stale and blank < 3:
         if early := hopeless(s, info.get('early_stop'), time.time() - t0, used):
             break
@@ -691,8 +693,10 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                 challenger_note = '\n\n' + structural_challengers.routing_note(
                     routed, visit_replies + 1, s.best,
                     lambda tr, title: shown(tr, title, frontier, packet, coverage=cov))
+        # M05: edit-only replies, once there is a valid baseline; never on a challenger turn or a one-shot retry
+        edit_ask = proto.offer(s, few, usage, hold=retry_this or routed is not None) if proto else ''
         messages = talk.messages(('' if retry_this else hints.before_reply(addr, best))
-                                 + challenger_note + '\n\n%d compiles left. %s' % (left, (
+                                 + challenger_note + '\n\n%d compiles left. %s' % (left, edit_ask or (
             'Send one complete file, no variants.' if few == 1 else
             'Send a complete file; up to %d variants are welcome.' % (few - 1))))
         prior_variants = getattr(model_calls.CALLER, 'variants', None)
@@ -703,7 +707,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
             model_calls.CALLER.variants = prior_variants
         visit_replies += 1
         replies += 1
-        tried, sym, flags, notes = candidates(reply, few)
+        tried, sym, flags, notes = proto.candidates(reply, few, usage) if proto else candidates(reply, few)
         new, fresh, top, round_avoided = 0, 0, None, 0
         turn_trials = []
         options = [flags, '/O1'] if flags == '/O2' and int(addr, 16) >= harness.O1_FROM else [flags]
@@ -729,10 +733,11 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                     continue
                 if new >= left:
                     break
+                parent = (proto and proto.parent) or (tried[0][0] if k else None)   # an edit's base is the source it was offered
                 cached = memory.lookup_failed(src, sym, option) if memory else None
                 if cached is not None:
                     round_avoided += 1
-                    t, same = s.add(src, sym, option, why, cached, base=tried[0][0] if k else None,
+                    t, same = s.add(src, sym, option, why, cached, base=parent,
                                     counts=False, record_memory=False)
                     if family:
                         s.flat, s.repeats = streaks
@@ -752,7 +757,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                         notes.append('Run %d, %s %s: %s' % (
                             t.n, option, t.why, 'same listing as run %d' % same if same is not None else brief(t)))
                     continue
-                t, same = s.add(src, sym, option, why, compile_compare.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
+                t, same = s.add(src, sym, option, why, compile_compare.compile_text(args.wt, src, addr, sym, option),
+                                base=parent)
                 turn_trials.append(t)
                 new += 1
                 if one_shot_active and first_compile is None and compile_compare.score(t.out)[1]:
@@ -799,7 +805,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                               else 'banned' if harness.parse_reply(reply)[0] and sym else 'format',
                     addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
                     pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search',
-                    **({'avoided_builds': round_avoided} if memory else {}))
+                    **({'avoided_builds': round_avoided} if memory else {}),
+                    **(proto.last if proto else {}))
         if one_shot_active and not tried and not exact and not all(harness.parse_reply(reply)[:2]):
             talk.log.append({'role': 'assistant', 'content': reply})
             pending_retry = True
@@ -918,6 +925,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
                        cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})
     r.update(cpu_counts)
+    edit_counts = proto.counts() if proto else {}
+    r.update(edit_counts)
     harness.add_stacked(r, stacked)
     if skipped:
         r['skipped'] = skipped
@@ -926,7 +935,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     model_calls.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
                 **beta_stats, **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
                                       'seed_probes', 'restarts',
-                                      'local_runs', 'local', 'listings')}, **mem_counts, **cpu_counts, **adaptive)
+                                      'local_runs', 'local', 'listings')}, **mem_counts, **cpu_counts, **adaptive,
+                **edit_counts)
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)

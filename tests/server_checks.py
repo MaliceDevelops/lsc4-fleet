@@ -383,9 +383,11 @@ def selftest():
                 assert 'takes a number from' in str(e)
         settings_api.save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}]})
         assert config.load()['agents'][0]['stop_at'] == 123   # the page never sends it; saving keeps it
+        st['agents'][0]['edit_protocol'] = True
         st['agents'][0]['adaptive_budget'] = 12   # M12, set by hand like local_tries: the page doesn't send it either
         config.save(st)
         settings_api.save_settings({'agents': [{'name': 'muse', 'connect': 'direct', 'jobs': 4}]})
+        assert config.workers()['muse']['edit_protocol'] is True
         assert config.load()['agents'][0]['adaptive_budget'] == 12 and config.workers()['muse']['adaptive_budget'] == 12
         assert st['report_to_map'] is True   # a new install starts with it on
         settings_api.save_settings({'report_to_map': 'yes'}); assert config.load()['report_to_map'] is False
