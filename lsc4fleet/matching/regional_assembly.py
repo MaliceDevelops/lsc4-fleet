@@ -1141,13 +1141,16 @@ def _check_eligibility(size, best, note, packet, limit, most, replies, runs):
         return None, 'review-note-present'
     if size < MIN_SIZE:
         return None, 'below-min-size'
-    if best[1] and best[0] > 0.0:
+    if best[1]:
         return None, 'seeded-row'
     if most - replies < 2 or limit - runs < 1:
         return None, 'insufficient-budget'
     bmap = extract_map(packet)
     if not bmap.ok:
         return bmap, 'ambiguous:' + bmap.ambiguous
+    # Every region plus its skeleton needs one reply and one compile, even with no retries.
+    if 1 + len(bmap.regions) > min(most - replies, limit - runs):
+        return bmap, 'insufficient-budget'
     return bmap, ''
 
 
@@ -1282,7 +1285,8 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
         out, built = compile_partial(src, 'skeleton')
         eq, tot, _ = compile_compare.score(out)
         key = harness_feedback.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
-        model_calls.log_event(args, 'compile' if built else 'repeat', addr, rnd=replies, out=out, best=best,
+        model_calls.log_event(args, 'compile' if built else 'repeat', addr, rnd=replies,
+                              out=out if not compile_compare.score(out)[2] else '', best=best, regional_partial=True,
                               usage=usage, flags=flags, input_tokens=usage[0] - before, listing_id=key,
                               builds=int(built), fresh=int(bool(tot)), loop='search')
         if not tot:
@@ -1370,7 +1374,9 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
                 out, built = compile_partial(assembled, 'fill %s%s' % (reg.rid, ' (%s)' % why if why else ''))
                 eq, tot, _ = compile_compare.score(out)
                 key = harness_feedback.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
-                model_calls.log_event(args, 'compile' if built else 'repeat', addr, rnd=replies, out=out, best=best,
+                model_calls.log_event(args, 'compile' if built else 'repeat', addr, rnd=replies,
+                                      out='' if compile_compare.score(out)[2] else out, best=best,
+                                      regional_partial=True,
                                       usage=usage, flags=flags, input_tokens=usage[0] - before, listing_id=key,
                                       builds=int(built), fresh=int(bool(tot)), loop='search')
                 if not tot:
@@ -1420,7 +1426,7 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
             if not is_submission_eligible(assembled, remaining_after):
                 is_exact = False
             new_snaps, damages = evaluate_regions(block_map, best_out, completed, snapshots) if tot else ({}, [])
-            rollback_damage = bool(tot and damages and not is_exact and attempt < MAX_REGION_RETRIES)
+            rollback_damage = bool(tot and damages and not is_exact)
 
             if rollback_damage:
                 # Charge budget honestly and record in ledger, but do not promote damaged build to s.best.

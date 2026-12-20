@@ -535,6 +535,7 @@ class RegionalSearchRoutingTests(unittest.TestCase):
         return res, events, exact_file, cpp_text, log_data
 
     def test_end_to_end_nested_loop_and_switch_assembly_to_stock_exact(self):
+        os.environ['LSC4_ONE_SHOT_INITIAL'] = '1'
         base = 0x82120000
         addr = '%08X' % base
         pkt, items = build_combined_loop_switch_fixture(base)
@@ -582,6 +583,7 @@ class RegionalSearchRoutingTests(unittest.TestCase):
         self.assertEqual(r['regional_partial_compilations'], len(rids))  # skeleton + R1..R(k-1)
         self.assertEqual(r['regional_damage_events'], 0)
         self.assertEqual(r['regional_preserved_anchors'], r['regional_total_anchors'])
+        self.assertNotIn('one_shot_initial', r)
         self.assertEqual(r['replies'], len(rids) + 1)
         self.assertEqual(r['runs'], len(rids) + 1)
         self.assertEqual(sum(m['role'] == 'assistant' for m in log_data), r['replies'])
@@ -616,9 +618,19 @@ class RegionalSearchRoutingTests(unittest.TestCase):
             # Maliciously return EXACT even when unresolved markers are still present!
             return _stock_from_items(base, items, set(rids), bmap, exact=True)
 
-        # Tight cap: only 2 compiles / 2 replies (skeleton + R1), leaving R2..RK unresolved!
-        r, _, exact_file, cpp_text, _ = self._run_search(
-            pkt, items, addr, fake_ask, fake_compile, info={'runs': 2}, rounds=2, passes=1)
+        # Decline a budget that cannot complete even a perfect skeleton and all regions.
+        _, reason = regional_assembly._check_eligibility(4 * len(items), (-1, None), '', pkt, 2, 2, 0, 0)
+        self.assertEqual(reason, 'insufficient-budget')
+        # A bad region after a valid skeleton must not let a partial EXACT escape into event logs.
+        original = fake_ask
+        def fake_ask(worker, msgs, usage, **kw):
+            return original(worker, msgs, usage, **kw) if calls['n'] < 2 else ''
+
+        r, events, exact_file, cpp_text, _ = self._run_search(
+            pkt, items, addr, fake_ask, fake_compile, info={'runs': 12}, rounds=8, passes=1)
+        partial = [kw for _, kw in events if kw.get('regional_partial')]
+        self.assertTrue(partial)
+        self.assertTrue(all(not kw['out'] for kw in partial))
         self.assertFalse(r['exact'])
         self.assertFalse(exact_file)
         self.assertIsNone(r['src'])
