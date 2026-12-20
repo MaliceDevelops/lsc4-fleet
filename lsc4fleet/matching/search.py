@@ -166,6 +166,20 @@ def primitive_kind(out, sym, flags):
         if (l and r and l.groups()[:2] == r.groups()[:2] and l[3] != l[4] and
                 (l[3], l[4]) == (r[4], r[3])):
             return 'unsigned-add-shift'
+    # M09: require a consistent one-to-one temporary register change across the whole
+    # straight-line listing, with at least two changed instructions. Keep r0 through r3 and r13 fixed.
+    if os.environ.get('LSC4_FOCUSED_VARIANTS') == '1' and len(s.marks) >= 2:
+        reg = re.compile(r'\br(?:[4-9]|1[0-2]|1[4-9]|2[0-9]|3[01])\b')
+        forward, reverse = {}, {}
+        for left, right in zip(s.mine, s.game):
+            if reg.split(left) != reg.split(right):
+                break
+            pairs = zip(reg.findall(left), reg.findall(right))
+            if any(forward.setdefault(x, y) != y or reverse.setdefault(y, x) != x for x, y in pairs):
+                break
+        else:
+            if any(x != y for x, y in forward.items()):
+                return 'register-lifetime'
     # Strong conservative stack signal: only simple r1 loads/stores differ, same opcode and data
     # register. Skip SP writes and update forms rather than mixing two possibly different frames.
     stack = compile_compare.structural_feedback
@@ -204,8 +218,9 @@ def beta_extras(reply, few, ordinary, files, sym, options, veto):
                 yield text, why, 'composition'
     for option in options:
         kind = primitive_kind(files.get((src.strip(), sym, option), ''), sym, option)
-        if kind:
-            for text, why in beta_variants.primitive_variants(src, kind=kind, veto=veto):
+        kinds = ('lifetime', 'typed-init') if kind == 'register-lifetime' else ((kind,) if kind else ())
+        for op in kinds:
+            for text, why in beta_variants.primitive_variants(src, kind=op, veto=veto):
                 if text.strip() not in seen:
                     yield text, why, 'primitive'
                     return
@@ -532,7 +547,9 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     # a big `runs` buys more fresh starts, not longer stuck ones, and more of them before the row counts as done
     stale = max(STALE, limit // 15)
     stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= harness.O1_FROM else VARIANTS
-    limit, early = max(limit - used, per), False
+    # The restart floor must not turn a fresh one-build focused trial into a multi-build trial.
+    floor = min(per, limit) if beta and os.environ.get('LSC4_FOCUSED_VARIANTS') == '1' else per
+    limit, early = max(limit - used, floor), False
     replies = quiet = blank = 0
     if carry:   # a restart goes on where the row was: replies, streak without a better score (s.runs - s.rose), time
         replies, t0 = carry.get('replies', 0), t0 - carry.get('secs', 0)

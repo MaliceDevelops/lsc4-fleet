@@ -108,6 +108,38 @@ class Primitives(unittest.TestCase):
         self.assertEqual(beta.primitive_variants('int f() { unsigned x; return x + (x << 2); }', kind='unsigned-add-shift'), [])
 
 
+class LifetimeAndTypedInit(unittest.TestCase):
+    """M09: opt-in 'lifetime' and 'typed-init' candidates, one factor each, on adjacent statements only."""
+    head = 'unsigned int Fun(unsigned int x) {\n    '
+    life = head + 'unsigned int y;\n    unsigned int t = x;\n    y = 7;\n    return t;\n}\n'
+    typed = head + 'unsigned int y;\n    y = x;\n    return y;\n}\n'
+
+    def test_lifetime_moves_a_declaration_below_an_independent_store(self):
+        self.assertEqual(beta.primitive_variants(self.life, kind='lifetime'), [(
+            self.life.replace('unsigned int t = x;\n    y = 7;', 'y = 7;\n    unsigned int t = x;'), 'local lifetime')])
+        self.assertEqual(beta.primitive_variants(self.life, kind='lifetime', veto=lambda s: 'y = 7;\n' in s), [])
+
+    def test_typed_init_sets_the_value_at_the_declaration(self):
+        self.assertEqual(beta.primitive_variants(self.typed, kind='typed-init'), [(
+            self.typed.replace('unsigned int y;\n    y = x;', 'unsigned int y = x;'), 'local typed-init')])
+
+    def test_new_kinds_abstain_on_unsafe_or_uncertain_cases(self):
+        cases = {
+            'store reads the moved declaration': (self.life.replace('y = 7;', 'y = t;').replace('return t;', 'return y;'), 'lifetime'),
+            'store writes an operand of the initialiser': (self.life.replace('y = 7;', 'x = 7;'), 'lifetime'),
+            'store writes the declared name itself': (self.life.replace('y = 7;', 't = 7;'), 'lifetime'),
+            'comment between the adjacent statements': (self.typed.replace('y = x;', '/* note */ y = x;'), 'typed-init'),
+            'a declaration sits between decl and store': (self.typed.replace('    y = x;', '    unsigned int z = x;\n    y = z;'), 'typed-init'),
+            'volatile local': (self.typed.replace('unsigned int y;', 'volatile unsigned int y;'), 'typed-init'),
+        }
+        for name, (code, kind) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(beta.primitive_variants(code, kind=kind), [])
+        self.assertEqual(beta.primitive_variants(self.typed, kind='unknown-kind'), [])
+        self.assertEqual(beta.primitive_variants(self.life, kind='typed-init'), [])
+        self.assertEqual(beta.primitive_variants(self.typed, kind='lifetime'), [])
+
+
 class Loop(unittest.TestCase):
     # Reuse the stock public work() -> search.work_row() mock setup without inheriting unrelated tests.
     def row(self, enabled, answers, **kwargs):
@@ -148,6 +180,22 @@ class Loop(unittest.TestCase):
         # Even a completely aligned synthesized candidate is NOT exact if the stock checker says no.
         r, _, _ = self.row(True, answers, compiler=lambda *a: stock.build(*a).replace('-> EXACT', '-> NOT EXACT'))
         self.assertEqual((r['exact'], r['score'], r['beta_composition_runs']), (False, '5/5', 1))
+
+    def test_focused_variants_require_opt_in_evidence_and_budget(self):
+        mine = ['li r8, 7', 'mr r3, r8', 'blr']
+        game = ['li r9, 7', 'mr r3, r9', 'blr']
+        for code in (LifetimeAndTypedInit.life, LifetimeAndTypedInit.typed):
+            code = code.replace('Fun', 'f')
+            for enabled, limit, expected in (('0', 2, 0), ('1', 1, 0), ('1', 2, 1)):
+                with patch.dict(os.environ, {'LSC4_FOCUSED_VARIANTS': enabled}):
+                    def compiler(wt, text, addr, sym, flags):
+                        return stock.listing(mine if text.strip() == code.strip() else game, game)
+                    result = self.row(True, [stock.reply(code)], compiler=compiler, runs=limit)[0]
+                    self.assertEqual(result['beta_primitive_runs'], expected, (enabled, limit, result['runs']))
+                    self.assertEqual(result['runs'], 1 + expected)
+        with patch.dict(os.environ, {'LSC4_FOCUSED_VARIANTS': '1'}):
+            out = stock.compiled(stock.listing(mine, [game[0], 'mr r3, r10', 'blr']))
+            self.assertEqual(search.primitive_kind(out, 'f', '/O2'), '')
 
     def test_real_flag_policy_and_remaining_single_slot(self):
         code = 'unsigned f(unsigned x) { return x + (x << 2); }'
