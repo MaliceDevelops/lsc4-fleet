@@ -38,6 +38,8 @@ MAX_ARMS_PER_GROUP = 4
 MAX_SKELETON_RETRIES = 1
 MAX_REGION_RETRIES = 1
 MAX_SNIPPET_WORDS = 120
+THIN_SHARE = 0.25             # a region whose build adds fewer instructions than this share of its words gets one retry
+MAX_ERROR_LINES = 6
 NOP_WORD = 0x60000000
 
 DECL_MARKER = '/* M04_SHARED_DECLARATIONS */'
@@ -46,6 +48,7 @@ UNRESOLVED_MARKER_RE = re.compile(r'/\*\s*M04_UNRESOLVED_REGION:\s*(R\d+)\s*\*/'
 ANY_UNRESOLVED_RE = re.compile(r'M04_UNRESOLVED_REGION')
 REGION_FENCE = re.compile(r'```(?:region|cpp|c\+\+|c)[ \t]*\n(.*?)```', re.S)
 DECL_FENCE = re.compile(r'```declarations[ \t]*\n(.*?)```', re.S)
+LOCALS_FENCE = re.compile(r'```locals[ \t]*\n(.*?)```', re.S)
 TRY_LINE = re.compile(r'^\W*try:\s*(.+)', re.M | re.I)
 LABEL_DEF = re.compile(r'^\s*(L_[0-9A-F]{8})\s*:', re.M)
 INCLUDE_OR_COMMENT = re.compile(r'^\s*(?://.*|/\*.*?\*/|#\s*include\b.*)?$')
@@ -854,6 +857,14 @@ def evaluate_regions(block_map, out, completed_ids=(), prev_snapshots=None):
     return snapshots, damage
 
 
+def net_loss(before, after):
+    """Whether a build covers no more anchors in all than the one before it did.
+
+    Calls in an unlinked build carry no target, so when a region adds code the aligner may pair an old call with
+    another row. An anchor that moved that way is not damage; only a build that gained nothing for it is undone."""
+    return sum(x.covered_anchors for x in after.values()) <= sum(x.covered_anchors for x in before.values())
+
+
 def _region_brief(reg, block_map):
     """One-paragraph factual description of one planned region."""
     parts = [
@@ -904,9 +915,11 @@ def skeleton_prompt(block_map, addr, left):
         '1. The shared declaration table (structs, extern globals, `Sub_XXXXXXXX` prototypes, shared locals) '
         'with `%s` right before the function definition so later regions can append declarations if needed.'
         % DECL_MARKER,
-        '2. The complete control-flow skeleton for the function, preserving shared variables, cross-region labels, '
-        'switch dispatch, and exits.',
+        '2. The function with its signature and the locals several regions share. Regions are filled in address order, '
+        'so list their markers in that order; each region writes its own labels, branches and exits later.',
         '3. Every planned region placed as its exact explicit unresolved marker once: %s.' % markers,
+        'Give every padding array a plain positive size (`char pad_20[0x10];`), never a subtraction: a zero or negative '
+        'size does not compile.',
         'Do NOT fill the detailed region bodies yet; unresolved regions stay explicit and ineligible for submission '
         'until every region is filled in subsequent replies.',
         'Planned conservative region map (proven branches, calls, loops and validated jump tables only):',
@@ -930,20 +943,20 @@ def _region_words_snippet(reg, block_map):
     return '\n'.join(out)
 
 
-def _shared_decl_summary(skeleton, extra_decls, max_lines=36):
-    """Extract the declaration prefix before the first function body for region prompts."""
-    src = _insert_declarations(skeleton, extra_decls)
-    if DECL_MARKER in src:
-        head = src.split(DECL_MARKER, 1)[0].strip()
+def _shared_decl_summary(skeleton, sym, max_lines=160):
+    """Every shared declaration plus the signature and shared locals, as the next region compiles against them."""
+    span = _function_span(skeleton, sym)
+    if span:
+        first = UNRESOLVED_MARKER_RE.search(skeleton, span[1])
+        src = skeleton[:first.start() if first else span[1] + 1]
     else:
-        head = src.split('{', 1)[0].strip()
-    lines = [l for l in head.splitlines() if l.strip()]
+        src = skeleton.split(DECL_MARKER, 1)[0]
+    lines = [l for l in src.replace(DECL_MARKER, '').splitlines() if l.strip()]
     if not lines:
         return ''
-    shown = lines[:max_lines]
-    if len(lines) > max_lines:
-        shown.append('// ... (%d more declaration lines)' % (len(lines) - max_lines))
-    return 'Current shared declarations:\n```cpp\n%s\n```' % '\n'.join(shown)
+    if len(lines) > max_lines:   # the newest declarations and the signature are last
+        lines = ['// ... (%d earlier lines)' % (len(lines) - max_lines)] + lines[-max_lines:]
+    return 'Current shared declarations, signature and locals:\n```cpp\n%s\n```' % '\n'.join(lines)
 
 
 def region_prompt(block_map, reg, idx, completed_ids, unresolved_ids, left, feedback_note='', decl_summary=''):
@@ -965,8 +978,12 @@ def region_prompt(block_map, reg, idx, completed_ids, unresolved_ids, left, feed
         _region_words_snippet(reg, block_map),
         'Reply format:',
         '- Put ONLY the C++ code replacing `%s` inside one ```region (or ```cpp) block.' % (UNRESOLVED_FMT % reg.rid),
-        '- If %s needs new shared extern/struct/prototype declarations, put them in an optional ```declarations block.'
-        % reg.rid,
+        '- If %s needs new shared extern/struct/prototype declarations, put them in an optional ```declarations block. '
+        'To add a field to a struct already declared, send the whole struct again with every field it has. A global or '
+        'function already declared keeps its type: cast where you use it.' % reg.rid,
+        '- A local that another region also uses goes in an optional ```locals block, declared without a value. Put '
+        "this region's own locals inside `{ }`.",
+        '- Write every instruction group of this region as real code. An empty or comment-only body is refused.',
         '- Preserve cross-region variables, labels, exits, and all previously completed regions. '
         'Do not emit any `M04_UNRESOLVED_REGION` marker.',
         '%d compiles left for this row.' % left,
@@ -1002,10 +1019,10 @@ def validate_skeleton(src, block_map):
 
 
 def parse_region_reply(reply):
-    """Extract (body, extra_declarations, why, error) from one region reply."""
+    """Extract (body, extra_declarations, why, error) from one region reply; parse_locals reads its ```locals block."""
     decl_blocks = DECL_FENCE.findall(reply)
     extra_decl = '\n'.join(b.strip() for b in decl_blocks if b.strip())
-    without_decl = DECL_FENCE.sub('', reply)
+    without_decl = LOCALS_FENCE.sub('', DECL_FENCE.sub('', reply))
     blocks = REGION_FENCE.findall(without_decl)
     if not blocks:
         return '', extra_decl, '', 'I need one ```region or ```cpp block with the C++ code for this region.'
@@ -1014,9 +1031,18 @@ def parse_region_reply(reply):
         return '', extra_decl, '', 'The region code block was empty.'
     if contains_unresolved(body) or contains_unresolved(extra_decl):
         return '', extra_decl, '', 'Region replacement must not contain M04_UNRESOLVED_REGION markers.'
+    if is_hollow(body):
+        return '', extra_decl, '', ('The region body holds no code (only comments, braces or labels). Write the C++ for '
+                                    'every instruction of this region.')
     m = TRY_LINE.search(without_decl)
     why = m.group(1).strip()[:120] if m else ''
     return body, extra_decl, why, ''
+
+
+def parse_locals(reply):
+    """The cross-region local declarations in a reply's ```locals blocks; '' when a marker is hidden in one."""
+    text = '\n'.join(b.strip() for b in LOCALS_FENCE.findall(reply) if b.strip())
+    return '' if contains_unresolved(text) else text
 
 
 def _insert_declarations(src, decls):
@@ -1032,6 +1058,188 @@ def _insert_declarations(src, decls):
     while pos < len(lines) and INCLUDE_OR_COMMENT.match(lines[pos].strip()):
         pos += 1
     return ''.join(lines[:pos]) + blob + '\n' + ''.join(lines[pos:])
+
+
+_NOT_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
+_SCALAR_RETURN = re.compile(
+    r'(?:\b(?:int|unsigned|signed|char|short|long|float|double|bool|__int64|size_t|BOOL|DWORD|UINT)\b|\*\s*$)')
+_GOTO = re.compile(r'\bgoto\s+([A-Za-z_]\w*)\s*;')
+_LABEL = re.compile(r'(?:^|[;{}])\s*([A-Za-z_]\w*)\s*:(?!:)', re.M)
+_ERROR_AT = re.compile(r'\((\d+)\)\s*:\s*(?:fatal )?error\b')
+
+
+def _mask(src):
+    """src with comments and literals blanked out, every offset and newline kept."""
+    return _NOT_CODE.sub(lambda m: re.sub(r'[^\n]', ' ', m.group()), src)
+
+
+def is_hollow(body):
+    """True when a region body holds no code: only comments, braces, labels or (void)x statements."""
+    code = re.sub(r'\(\s*void\s*\)\s*\w+\s*;', ' ', _mask(body))
+    code = re.sub(r'\b(?!default\b)[A-Za-z_]\w*\s*:(?!:)', ' ', code)
+    return not re.search(r'\w', code)
+
+
+def _function_span(src, sym):
+    """(start of the definition, its '{', its '}') for the function sym names, or None."""
+    code = _mask(src)
+    m = re.search(r'[^;{}]*\b%s\s*\([^;{}]*\)\s*(?:const\s*)?\{' % re.escape(sym or ''), code) if sym else None
+    if not m:
+        return None
+    depth, start = 0, m.end() - 1
+    for i in range(start, len(code)):
+        depth += (code[i] == '{') - (code[i] == '}')
+        if depth == 0:
+            head = m.start() + len(m.group()) - len(m.group().lstrip())
+            return head, start, i
+    return None
+
+
+def scaffold_partial(src, sym):
+    """A compilable stand-in for a file with unresolved regions; used only for partial builds, never kept or submitted.
+
+    Legal skeletons fail in cl for what the missing regions will supply: a label with nothing after it (C2143), a
+    goto into a region not there yet (C2094) and a non-void function whose return is in the last region (C4716)."""
+    if not contains_unresolved(src):
+        return src
+    src = UNRESOLVED_MARKER_RE.sub(lambda m: m.group() + ' ;', src)
+    span = _function_span(src, sym)
+    if not span:
+        return src
+    head, opening, end = span
+    body = _mask(src)[opening + 1:end]
+    labels = set(_LABEL.findall(body))
+    tail = ['%s: ;' % name for name in dict.fromkeys(_GOTO.findall(body)) if name not in labels]
+    returns = _mask(src)[head:opening].split(sym.split('::')[-1], 1)[0].splitlines()
+    if _SCALAR_RETURN.search(returns[-1].strip() if returns else ''):
+        tail.append('return 0;')
+    return src[:end] + ''.join('\n    ' + x for x in tail) + '\n' + src[end:] if tail else src
+
+
+def salvage_skeleton(src, sym, block_map):
+    """The model's own declarations and signature around a plain body with each region marker once, or ''."""
+    span = _function_span(src, sym)
+    if not span:
+        return ''
+    head, opening, end = span
+    before, after = src[:head], src[end + 1:]
+    if contains_unresolved(before + after):
+        return ''
+    if DECL_MARKER not in before:
+        before = before.rstrip('\n') + '\n\n' + DECL_MARKER + '\n'
+    markers = '\n'.join('    ' + UNRESOLVED_FMT % reg.rid for reg in block_map.regions)
+    return before + src[head:opening] + '{\n' + markers + '\n}' + after
+
+
+def _statements(text):
+    """Top-level declarations as (start, end) spans of text, each through its ';' or preprocessor line."""
+    code, spans, depth, start = _mask(text), [], 0, None
+    i = 0
+    while i < len(code):
+        c = code[i]
+        if start is None:
+            if c.isspace():
+                i += 1
+                continue
+            if c == '#':
+                end = code.find('\n', i)
+                end = len(code) if end < 0 else end
+                spans.append((i, end))
+                i = end
+                continue
+            start = i
+        depth += (c == '{') - (c == '}')
+        if c == ';' and depth == 0:
+            spans.append((start, i + 1))
+            start = None
+        i += 1
+    if start is not None and code[start:].strip():
+        spans.append((start, len(code.rstrip())))
+    return spans
+
+
+def _declared(text):
+    """(kind, name) one declaration introduces; ('raw', its words) for anything not recognised."""
+    code = ' '.join(_mask(text).split())
+    if m := re.match(r'(?:struct|class|union)\s+(\w+)[^;{(=]*\{', code):
+        return 'struct', m[1]
+    if code.startswith('extern') and '{' in code or code.startswith(('typedef', '#', 'template', 'enum', 'namespace')):
+        return 'raw', ' '.join(text.split())
+    if re.match(r'(?:struct|class|union)\s+\w+\s*;', code):
+        return 'raw', code
+    if m := re.match(r'[^({=]*?\b(\w+)\s*\(', code):
+        return 'name', m[1]
+    if m := re.match(r'[^({=]*?\b(\w+)\s*(?:\[[^\]]*\]\s*)*;', code):
+        return 'name', m[1]
+    return 'raw', ' '.join(text.split())
+
+
+def _fields(text):
+    names = re.findall(r'\b(\w+)\s*(?:\[[^\]]*\]\s*)*[;,]', _mask(text).partition('{')[2])
+    return {x for x in names if not re.match(r'_*pad', x, re.I)}
+
+
+def merge_declarations(skeleton, blob, sym=''):
+    """(skeleton with blob's declarations merged in, notes for the model).
+
+    A struct that keeps every named field replaces the earlier definition, so a region can extend it. A global or a
+    function already declared keeps its first declaration: completed regions compile against that one."""
+    notes = []
+    for a, b in _statements(blob):
+        text = blob[a:b].strip()
+        span = _function_span(skeleton, sym)
+        limit = span[0] if span else len(skeleton)
+        kind, name = _declared(text)
+        old = next(((x, y) for x, y in _statements(skeleton[:limit]) if _declared(skeleton[x:y]) == (kind, name)), None)
+        if not old:
+            skeleton = _insert_declarations(skeleton, [text])
+            continue
+        before = skeleton[old[0]:old[1]]
+        if ' '.join(_mask(before).split()) == ' '.join(_mask(text).split()) or kind == 'raw':
+            continue
+        if kind == 'struct' and not (lost := _fields(before) - _fields(text)):
+            skeleton = skeleton[:old[0]] + text + skeleton[old[1]:]
+        elif kind == 'struct':
+            notes.append('struct %s kept its earlier definition: yours drops %s' % (name, ', '.join(sorted(lost)[:4])))
+        else:
+            notes.append('%s keeps its earlier declaration `%s`; cast at the use' % (name, ' '.join(before.split())[:120]))
+    return skeleton, notes
+
+
+def add_locals(skeleton, text, sym):
+    """Declare cross-region locals at the top of the function, leaving out names it declares already."""
+    span = _function_span(skeleton, sym)
+    if not span:
+        return skeleton
+    head, opening, end = span
+    code = _mask(skeleton)[head:end]   # a parameter counts as declared too
+    new = [text[a:b].strip() for a, b in _statements(text)]
+    new = [x for x in new if (d := _declared(x))[0] != 'name'
+           or not re.search(r'[\w*&>\]]\s*[ *&]%s\s*(?:=|;|,|\[|\))' % re.escape(d[1]), code)]
+    if not new:
+        return skeleton
+    return skeleton[:opening + 1] + ''.join('\n    ' + x for x in new) + skeleton[opening + 1:]
+
+
+def carry_over(failed, sent, used):
+    """sent, after the declarations of a failed attempt that this reply uses without declaring them again.
+
+    The model does not resend what it thinks it already declared; what it does resend is its correction, and wins."""
+    mine = {_declared(sent[a:b]) for a, b in _statements(sent)}
+    words = set(re.findall(r'\w+', _mask(sent + '\n' + used)))
+    keep = [failed[a:b].strip() for a, b in _statements(failed)
+            if (d := _declared(failed[a:b])) not in mine and d[0] != 'raw' and d[1] in words]
+    return '\n'.join([*keep, sent]).strip()
+
+
+def _error_lines(out, src):
+    """The lines cl's errors point at: the model never sees the assembled file, so a bare line number says nothing."""
+    lines = src.splitlines()
+    at = [n for n in dict.fromkeys(int(x) for x in _ERROR_AT.findall(str(out))) if 0 < n <= len(lines)]
+    if not at:
+        return ''
+    return '\nThose lines of the assembled file:\n' + '\n'.join(
+        '(%d) %s' % (n, lines[n - 1].strip()[:160]) for n in at[:MAX_ERROR_LINES])
 
 
 def assemble_source(skeleton, filled_bodies, extra_decls=(), finalize=False):
@@ -1113,7 +1321,7 @@ def _reset_talk_for_search(talk, packet, note, s, frontier, cov, extra_note=''):
 
 
 def _stats_dict(active, fallback, block_map, completed, complete_compiles, partial_compiles,
-                damage_events, snapshots, usage_start, usage_now, t_start):
+                damage_events, snapshots, usage_start, usage_now, t_start, quality=None):
     total_anchors = (
         sum(len(r.calls) + len(r.exits) + len(r.switches) for r in block_map.regions)
         if block_map and block_map.regions else 0
@@ -1132,6 +1340,9 @@ def _stats_dict(active, fallback, block_map, completed, complete_compiles, parti
         'regional_total_anchors': total_anchors,
         'regional_tokens': [usage_now[0] - usage_start[0], usage_now[1] - usage_start[1]],
         'regional_secs': round(time.time() - t_start, 4),
+        'regional_hollow_replies': (quality or {}).get('hollow', 0),
+        'regional_thin_regions': (quality or {}).get('thin', 0),
+        'regional_skeleton_salvaged': (quality or {}).get('salvaged', 0),
     }
 
 
@@ -1173,8 +1384,9 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
 
     completed = []
     filled_bodies = {}
-    extra_decls = []
     snapshots = {}
+    emitted = 0
+    quality = {'hollow': 0, 'thin': 0, 'salvaged': 0}
     complete_compiles = 0
     partial_compiles = 0
     damage_events = 0
@@ -1193,6 +1405,7 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
     def compile_partial(src, why):
         """Compile an unresolved intermediate assembly: charges budget, never eligible for submission."""
         nonlocal partial_compiles
+        src = scaffold_partial(src, sym)
         key = (src.strip(), sym, flags)
         if key in files:
             return files[key], False
@@ -1275,6 +1488,12 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
             fallback = 'model-sent-full-file'
             break
         if status == 'invalid':
+            # The markers are ours to place: keep what only the model can supply, and its retry for real errors.
+            rebuilt = salvage_skeleton(src, r_sym, block_map)
+            if rebuilt and validate_skeleton(rebuilt, block_map)[0] == 'ok' and not _source_error(args.wt, rebuilt, addr):
+                src, status = rebuilt, 'ok'
+                quality['salvaged'] = 1
+        if status == 'invalid':
             model_calls.log_event(args, 'format', addr, rnd=replies, out='', best=best, usage=usage,
                                   input_tokens=usage[0] - before, builds=0, fresh=0, loop='search')
             talk.add(reply, err_msg, s)
@@ -1291,10 +1510,11 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
                               builds=int(built), fresh=int(bool(tot)), loop='search')
         if not tot:
             err_fb = compile_compare.feedback(out, packet, frontier=frontier, coverage=cov)[:1200]
-            talk.add(reply, 'Skeleton did not compile:\n' + err_fb, s)
+            talk.add(reply, 'Skeleton did not compile:\n' + err_fb + _error_lines(out, scaffold_partial(src, sym)) + '\n', s)
             skel_feedback = 'Previous skeleton did not compile; fix declarations/syntax and keep all markers.'
             continue
         skeleton = src
+        emitted = coverage_feedback.analyze(out)['emitted']
         snapshots, _ = evaluate_regions(block_map, out, (), {})
         talk.add(reply, 'Skeleton compiled (%d/%d; unresolved regions stay ineligible for submission).' % (eq, tot), s)
         break
@@ -1307,7 +1527,7 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
         if not exact:
             _reset_talk_for_search(talk, base_packet, '', s, frontier, cov)
         stats = _stats_dict(True, fallback, block_map, completed, complete_compiles, partial_compiles,
-                            damage_events, snapshots, usage_start, usage, t_reg)
+                            damage_events, snapshots, usage_start, usage, t_reg, quality)
         return best, exact, replies, stats
 
     # Phase 2: fill one complete region per reply, assemble whole file, check anchors & damage.
@@ -1316,13 +1536,16 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
             break
         reg_feedback = ''
         filled_ok = False
+        thin = None         # a build that compiled but is mostly missing: kept if the retry does no better
+        draft = skeleton    # the skeleton with this region's declarations
+        sent_decls = sent_locals = ''   # what its failed attempt declared: the model counts on it
         for attempt in range(MAX_REGION_RETRIES + 1):
             if not budget_ok():
                 fallback = 'budget-exhausted'
                 break
             unresolved_now = [r.rid for r in block_map.regions if r.rid not in completed]
             before = usage[0]
-            decl_summary = _shared_decl_summary(skeleton, extra_decls)
+            decl_summary = _shared_decl_summary(draft, sym)
             prompt = region_prompt(
                 block_map, reg, r_idx, completed, unresolved_now, limit - s.runs, reg_feedback, decl_summary)
             reply = _ask_one(args, talk, usage, info, prompt)
@@ -1334,7 +1557,15 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
                 reg_feedback = 'Previous reply was empty; send a concise C++ body for %s.' % reg.rid
                 continue
             body, extra_decl, why, perr = parse_region_reply(reply)
+            kept_notes = []
+            if not contains_unresolved(extra_decl):
+                sent_decls = carry_over(sent_decls, extra_decl, body)
+            sent_locals = carry_over(sent_locals, parse_locals(reply), body)
+            draft, kept_notes = merge_declarations(skeleton, sent_decls, sym)
+            draft = add_locals(draft, sent_locals, sym)
+            kept = ('\nDeclarations: ' + '; '.join(kept_notes) + '.') if kept_notes else ''
             if perr:
+                quality['hollow'] += 'holds no code' in perr
                 model_calls.log_event(args, 'format', addr, rnd=replies, out='', best=best, usage=usage,
                                       input_tokens=usage[0] - before, builds=0, fresh=0, loop='search')
                 talk.add(reply, perr, s)
@@ -1342,10 +1573,9 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
                 continue
 
             trial_bodies = dict(filled_bodies, **{reg.rid: body})
-            trial_decls = list(extra_decls) + ([extra_decl] if extra_decl else [])
             remaining_after = [r.rid for r in block_map.regions if r.rid not in trial_bodies]
             final_region = len(remaining_after) == 0
-            assembled = assemble_source(skeleton, trial_bodies, trial_decls, finalize=final_region)
+            assembled = assemble_source(draft, trial_bodies, finalize=final_region)
 
             # Enforce explicit unresolved markers invariant and cross-region label preservation.
             if final_region and not is_submission_eligible(assembled, remaining_after):
@@ -1368,6 +1598,7 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
                                       input_tokens=usage[0] - before, builds=0, fresh=0, loop='search')
                 talk.add(reply, refusal, s)
                 reg_feedback = refusal
+                draft, sent_decls, sent_locals = skeleton, '', ''   # what was refused may be in the declarations
                 continue
 
             if not final_region:
@@ -1381,25 +1612,39 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
                                       builds=int(built), fresh=int(bool(tot)), loop='search')
                 if not tot:
                     err_fb = compile_compare.feedback(out, packet, frontier=frontier, coverage=cov)[:1200]
-                    talk.add(reply, 'Region %s failed to compile (rolled back):\n%s' % (reg.rid, err_fb), s)
+                    talk.add(reply, 'Region %s failed to compile (body rolled back, declarations kept):\n%s%s%s\n' % (
+                        reg.rid, err_fb, _error_lines(out, scaffold_partial(assembled, sym)), kept), s)
                     reg_feedback = ('Region %s failed to compile; fix syntax/types without altering other regions.'
                                     % reg.rid)
                     continue
                 new_snaps, damages = evaluate_regions(block_map, out, completed, snapshots)
-                if damages:
+                if damages and net_loss(snapshots, new_snaps):
                     damage_events += len(damages)
                     dmg_msg = _format_damage(damages)
                     talk.add(reply, dmg_msg + ' Rolled back %s.' % reg.rid, s)
                     reg_feedback = dmg_msg
                     continue
+                now = coverage_feedback.analyze(out)['emitted']
+                if now - emitted < THIN_SHARE * reg.word_count:
+                    if thin is None or now > thin[3]:
+                        thin = (trial_bodies, draft, new_snaps, now)
+                    if attempt < MAX_REGION_RETRIES:
+                        missing = [c for c in reg.calls if c not in new_snaps[reg.rid].covered_calls] \
+                            if reg.rid in new_snaps else []
+                        reg_feedback = ('Region %s compiled but added only %d instructions for its %d words%s. Send the '
+                                        'whole region.' % (reg.rid, max(0, now - emitted), reg.word_count, (
+                                            '; calls still missing: ' + ', '.join('+0x%X Sub_%s' % c for c in missing[:8]))
+                                            if missing else ''))
+                        talk.add(reply, reg_feedback + kept + '\n', s)
+                        continue
+                    talk.add(reply, 'Region %s is incomplete; going on with the fuller build of it.%s\n' % (reg.rid, kept), s)
+                    break   # committed below
                 # Commit non-damaging partial region (still ineligible for submission!).
-                filled_bodies = trial_bodies
-                extra_decls = trial_decls
+                filled_bodies, skeleton, snapshots, emitted = trial_bodies, draft, new_snaps, now
                 completed.append(reg.rid)
-                snapshots = new_snaps
                 fb = compile_compare.feedback(out, packet, frontier=frontier, coverage=cov)[:1000]
-                talk.add(reply, 'Region %s compiled (%d/%d; %d/%d regions done, ineligible until all resolved).\n%s'
-                         % (reg.rid, eq, tot, len(completed), len(block_map.regions), fb), s)
+                talk.add(reply, 'Region %s compiled (%d/%d; %d/%d regions done, ineligible until all resolved).\n%s%s\n'
+                         % (reg.rid, eq, tot, len(completed), len(block_map.regions), fb, kept), s)
                 filled_ok = True
                 break
 
@@ -1426,7 +1671,7 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
             if not is_submission_eligible(assembled, remaining_after):
                 is_exact = False
             new_snaps, damages = evaluate_regions(block_map, best_out, completed, snapshots) if tot else ({}, [])
-            rollback_damage = bool(tot and damages and not is_exact)
+            rollback_damage = bool(tot and damages and not is_exact and net_loss(snapshots, new_snaps))
 
             if rollback_damage:
                 # Charge budget honestly and record in ledger, but do not promote damaged build to s.best.
@@ -1465,17 +1710,16 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
             if not top or not tot:
                 err_fb = (compile_compare.feedback(top.out, packet, frontier=frontier, coverage=cov)[:1200]
                           if top else '')
-                talk.add(reply, 'Final region %s failed to compile (rolled back):\n%s' % (reg.rid, err_fb), s)
+                talk.add(reply, 'Final region %s failed to compile (body rolled back, declarations kept):\n%s%s%s\n' % (
+                    reg.rid, err_fb, _error_lines(top.out, assembled) if top else '', kept), s)
                 reg_feedback = ('Final region %s failed to compile; fix syntax/types without altering other regions.'
                                 % reg.rid)
                 continue
             complete_compiles += 1
             if damages and not is_exact:
                 damage_events += len(damages)
-            filled_bodies = trial_bodies
-            extra_decls = trial_decls
+            filled_bodies, skeleton, snapshots = trial_bodies, draft, new_snaps
             completed.append(reg.rid)
-            snapshots = new_snaps
             exact = is_exact
             if s.best is top and top.rank > best[0]:
                 best = (top.rank, assembled, sym, top.flags, top.out)
@@ -1488,6 +1732,11 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
             filled_ok = True
             break
 
+        if not filled_ok and not fallback and thin:
+            filled_bodies, skeleton, snapshots, emitted = thin
+            completed.append(reg.rid)
+            quality['thin'] += 1
+            filled_ok = True
         if not filled_ok and not fallback:
             fallback = 'region-failed:' + reg.rid
             break
@@ -1505,5 +1754,5 @@ def run(args, row, info, packet, guide, s, talk, best, files, usage, *,
         _reset_talk_for_search(talk, base_packet, '', s, frontier, cov, extra_note=handoff_note)
 
     stats = _stats_dict(True, fallback, block_map, completed, complete_compiles, partial_compiles,
-                        damage_events, snapshots, usage_start, usage, t_reg)
+                        damage_events, snapshots, usage_start, usage, t_reg, quality)
     return best, exact, replies, stats
