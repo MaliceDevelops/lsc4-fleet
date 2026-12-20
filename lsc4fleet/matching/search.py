@@ -22,7 +22,7 @@ from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness, moonshot
 from lsc4fleet.matching import (beta_variants, beta_verifier, coverage_feedback, cpu_preflight, harness_feedback,
-                                stall_ladder, tricks)
+                                regional_assembly, stall_ladder, tricks)
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -576,10 +576,17 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     s.runs += sibling_runs
     if carry:
         s.rose = -carry.get('flat', 0)
+    regional_stats = {}
     if not exact:
         talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', ''))
         if s.best:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet, coverage=cov)
+        if not skipped and regional_assembly.enabled(info, args):
+            best, exact, replies, regional_stats = regional_assembly.run(
+                args, row, info, packet, guide, s, talk, best, files, usage,
+                limit=limit, most=most, replies=replies, used=used, t0=t0,
+                frontier=frontier, cov=cov, note=note, out_dir=d,
+                seen_attempts=seen.get('attempts', ''))
     while not exact and not skipped and replies < most and quiet < stale and blank < 3:
         if early := hopeless(s, info.get('early_stop'), time.time() - t0, used):
             break
@@ -745,6 +752,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(talk.log, f, indent=1)
     eq, tot, exact = compile_compare.score(best[4])
+    if exact and regional_assembly.contains_unresolved(best[1]):
+        exact = False
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used + cpu_builds, sym=best[2], flags=best[3],
              src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
              harness_profile=profile, related_fixes=hints.picked, rust_chars=rust_chars,
@@ -759,6 +768,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     if cov:
         r.update(coverage_feedback=True, cov_80_runs=s.cov_80[0] if s.cov_80 else None,
                  cov_80_secs=s.cov_80[1] if s.cov_80 else None)
+    if regional_stats:
+        r.update(regional_stats)
     cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
                        cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})
     r.update(cpu_counts)
