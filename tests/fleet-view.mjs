@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fleetRows, fleetEvents } from '../portal/js/agents/fleet-view.js';
-import { partsOf } from '../portal/js/agents/matched-so-far.js';
+import { donePercent, partsOf } from '../portal/js/agents/matched-so-far.js';
 import { demoRequest } from '../portal/js/shared/demo.js';
 import { defaultLabel, fieldDefaults, matchesDefault } from '../portal/js/settings/defaults.js';
 import { ALPHA_WARNING, BETA_WARNING, chooseProfile, CONNECT_NAMES, harnessProfileHtml, newAgent } from '../portal/js/settings/agent-forms.js';
@@ -123,6 +123,16 @@ test('a range is complete only when all code has matched, including SDK exclusio
   assert.equal(completed({ total: 10, matched: 9, sdk: 1 }), true);
   assert.equal(completed({ total: 10, matched: 8, sdk: 1, held: { open: 0, claimed: 1 } }), false);
   assert.equal(completed({ total: 0, matched: 0, sdk: 0 }), false);
+});
+
+test('the per-band percent counts SDK/linker as done, so "0 left" and the percent never disagree', () => {
+  // The band the user hit: 7256 matched + 267 SDK = 7523 total, "0 left". Must read 100%, not 96.5%.
+  assert.equal(donePercent({ matched: 7256, sdk: 267, total: 7523 }), '100.0%');
+  assert.equal(donePercent({ matched: 8, sdk: 2, total: 10 }), '100.0%');
+  // Partial progress keeps the SDK share in the numerator: 5 matched + 2 SDK out of 10 = 70%.
+  assert.equal(donePercent({ matched: 5, sdk: 2, total: 10 }), '70.0%');
+  assert.equal(donePercent({ matched: 0, sdk: 0, total: 10 }), '0.0%');
+  assert.equal(donePercent({ matched: 0, sdk: 0, total: 0 }), '\u2014');
 });
 
 test('the model, connection and provider preset supply the displayed defaults', () => {
