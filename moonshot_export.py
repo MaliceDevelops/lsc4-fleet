@@ -13,7 +13,7 @@ state = root / "state"
 numbers = set("""round eq tot best runs replies rust_chars seed_probes seed_resets start_aligned
 cached repeated sibling_probes pass_no input_tokens listing_count builds compiles start closest
 code secs exact compact_trial compact flat_trial flat_stopped seed_trial seed_eligible reset
-had_warning had_hint had_pivot""".split())
+had_warning had_hint had_pivot adaptive_extra""".split())
 OUTCOMES = frozenset(("stop", "length", "content_filter", "tool_calls", "function_call", "error", "unknown"))
 TERMINAL = frozenset(("reply", "failed"))
 CALL_WHAT = frozenset(("ask", "reply", "failed", "hold", "line"))

@@ -21,7 +21,7 @@ import collections, itertools, json, os, re, subprocess, sys, time
 from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness, moonshot
-from lsc4fleet.matching import (beta_variants, beta_verifier, coverage_feedback, cpu_preflight,
+from lsc4fleet.matching import (adaptive_budget, beta_variants, beta_verifier, coverage_feedback, cpu_preflight,
                                 experiment_memory, harness_feedback,
                                 one_shot_initial, regional_assembly, stall_ladder, structural_challengers, tricks)
 
@@ -77,8 +77,9 @@ def describe_budget(info, passes=2, rounds=8):
                  % (cpu_preflight.MAX_BUILDS, cpu_preflight.END_BUILDS))
     beta = config.combined_beta(config.harness_profile(info))
     sources = VARIANTS + (beta_variants.MAX_COMPOSITIONS + 1 if beta else 0)
+    cap = adaptive_budget.setting(info)
     return (('%s, plus up to %d more while its score is still rising; up to %d sources per reply '
-             'and %d replies per row%s%s')
+             'and %d replies per row%s%s%s')
             % (runs, STRETCH, sources, most_replies(info, passes, rounds),
                (' (combined beta: up to two reply compositions and one local alternative after ordinary sources, '
                 'all within the row budget; when the best stops rising for %d compiles and %d replies, by turns: '
@@ -86,7 +87,10 @@ def describe_budget(info, passes=2, rounds=8):
                 'not tried yet, a new conversation from it)' % (stall_ladder.STALL_COMPILES, stall_ladder.STALL_REPLIES))
                if beta else '',
                '; then, for a row at most %d instructions short, up to %d tries '
-               'that only add compiler barriers, without the model' % (GAP, local) if local else ''))
+               'that only add compiler barriers, without the model' % (GAP, local) if local else '',
+               ('; for rows of %d bytes and up M12 replaces that stretch with grants of %d compiles, at most %d more in all, each '
+                'earned by a material gain or covered call or exit and fresh listings since the last grant'
+                % (adaptive_budget.MIN_BYTES, adaptive_budget.GRANT, cap)) if cap else ''))
 
 
 def hopeless(s, early, secs, before=0):
@@ -616,6 +620,10 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     s.runs += sibling_runs
     if carry:
         s.rose = -carry.get('flat', 0)
+    # M12 (opt-in; None leaves the stretch above as it always was): after the CPU preflight, so its gains aren't the plan's
+    plan = adaptive_budget.plan_for(info, args, size, budget(size, info, args.passes), per, best[0] if best[1] else None, LONGEST)
+    if plan:
+        limit = min(limit, plan.base)
     regional_stats = {}
     one_shot_active, one_shot_target, one_shot_prompt_chars = False, None, 0
     one_shot_retries, one_shot_retry_prompt_chars, first_compile = 0, None, None
@@ -648,8 +656,15 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     while not exact and not skipped and replies < most and quiet < stale and blank < 3:
         if early := hopeless(s, info.get('early_stop'), time.time() - t0, used):
             break
-        if s.runs >= limit and not (s.runs < limit + STRETCH and s.runs - s.rose < RISING and s.rose):
-            break
+        if plan:   # M12: what is added past the budget is earned by progress, and bounded (adaptive_budget.py)
+            left = plan.left(s.runs, limit, carried=getattr(args, 'used', 0), side=probes + cpu_builds, replies=replies, most=most,
+                             secs=time.time() - t0)
+            if left <= 0:
+                break
+        else:
+            if s.runs >= limit and not (s.runs < limit + STRETCH and s.runs - s.rose < RISING and s.rose):
+                break
+            left = max(limit, min(s.rose + RISING, limit + STRETCH)) - s.runs
         retry_this = False
         if one_shot_active and pending_retry:
             built = one_shot_initial.retry_prompt(one_shot_target, best if best[1] else None, hint)
@@ -659,7 +674,6 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
             one_shot_retries += 1
             one_shot_retry_prompt_chars = len(built.system) + len(built.user)
             pending_retry, retry_this = False, True
-        left = max(limit, min(s.rose + RISING, limit + STRETCH)) - s.runs
         # the first real comparison comes before any variant; a one-shot retry is single-file too
         few = 1 if blank or not s.best or retry_this else min(per, left)
         before, effort = usage[0], {}
@@ -750,6 +764,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                     extras_built[family] += 1
                     s.flat, s.repeats = 0 if s.local is t else streaks[0], streaks[1]
                 fresh += same is None and bool(compile_compare.score(t.out)[1])
+                if plan:
+                    plan.note(s.runs, t.rank, same is None and bool(compile_compare.score(t.out)[1]), t.out)
                 if s.best is t and t.rank > best[0]:
                     best = (t.rank, src, sym, option, t.out)
                     write('%s/%s.cpp' % (d, addr), src)
@@ -881,6 +897,10 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                       beta_composition_runs=extras_built['composition'],
                       beta_primitive_runs=extras_built['primitive'], **ladder.counts()) if beta else {}
     r.update(beta_stats)
+    adaptive = {}
+    if plan:
+        r['adaptive_budget'] = plan.summary(s.runs, limit)
+        adaptive = {'adaptive_extra': r['adaptive_budget']['extra']}
     if cov:
         r.update(coverage_feedback=True, cov_80_runs=s.cov_80[0] if s.cov_80 else None,
                  cov_80_secs=s.cov_80[1] if s.cov_80 else None)
@@ -906,7 +926,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     model_calls.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
                 **beta_stats, **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
                                       'seed_probes', 'restarts',
-                                      'local_runs', 'local', 'listings')}, **mem_counts, **cpu_counts)
+                                      'local_runs', 'local', 'listings')}, **mem_counts, **cpu_counts, **adaptive)
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)
