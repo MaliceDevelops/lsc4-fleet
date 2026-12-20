@@ -201,3 +201,32 @@ times in the end, while such rows took 15% of all compiles. Scores rise a word a
 them. Why barriers are off: in those batches they ran 6,823 compiles on 203 rows and settled none. Swapping the two sides of
 a sum or product instead is no help either: cl orders those operands itself (each of 31 such swaps of saved near misses
 compiled to the listing it came from, and none of 456 settled a row).
+
+## Edit-only replies (M05, opt-in)
+
+Off by default and not a moonshot default. Set `LSC4_EDIT_PROTOCOL=1` in the environment, or `"edit_protocol": true`
+on an agent (read by `lsc4fleet/matching/edit_protocol.py`; the Settings page does not list it).
+
+The first reply of a row is a whole file, as ever. Once the attempt has a source that compiled to a listing, each prompt
+offers that source's digest (sha256, 16 hex of the stripped text) and asks for ` ```edit ` blocks instead of a file:
+`{"base": "<digest>", "why": "...", "replace": [["old", "new"]]}`. Each block is an independent alternative applied to
+the offered source, never to another block. A block is refused whole when its digest is stale or unknown, an old string is
+missing or occurs more than once (overlaps counted), two pairs overlap, nothing changes, the symbol disappears, the result
+repeats an earlier alternative, or search.py's usual source rules refuse it. Everything that survives is compiled, counted
+and scored exactly like a variant: same `few`, same budget and stretch, same `/O1` second build, same match.py verdict.
+Each offer carries the exact source it names: whole under 2 KiB, otherwise an excerpt of the declarations and the lines
+nearest the differences (a heuristic that only chooses what to show; marked gaps cannot be named in an edit, so a change
+there takes a full-file reply). The model never prints an edited best itself, so it is always shown the current one.
+
+A full-file reply is always accepted. Two replies in a row with nothing usable turn the offers off for the row and the stock
+instruction returns. A restart from scratch has no baseline, so the next prompt asks for a whole file again; a restart
+from the best source offers it. Combined-beta compositions and primitives need a full reply and do not run on an edit reply. No edits are offered on a
+structural-challenger turn (M10: that turn improves the challenger's source) or a one-shot retry, and a one-shot cold-start
+row (M13) never uses them; regional assembly (M04) runs before the loop and is untouched. A source that M08's memory knows to
+have failed is answered from the memory and not built, as for any source.
+
+`done` events and the row result gain `edit_protocol`, `edit_offers`, `edit_replies`, `edits_ok`, `edits_rejected`,
+`full_replies_in_edit_mode`, `excerpt_offers`, `edit_out_tokens` and `edit_off`; each reply event gains `edit_mode`, `edit_blocks`,
+`edit_ok`, `edit_bad` and `out_tokens`. `edit_protocol.summarize(events)` turns one worker's events into the paired
+figures M05 asks for. Tests: `python -I tests/test_edit_protocol.py`. Rollback: unset the variable or the agent key; the
+stock path is unchanged while off (session() returns None and every hook is skipped).
