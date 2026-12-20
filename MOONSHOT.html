@@ -8,7 +8,7 @@
 <header><div><div class="tag">LSC4 Fleet &nbsp; / &nbsp; Research notebook &nbsp; 01</div>
 <h1>MOONSHOT</h1><p>How can Flash match more functions per hour, from tiny getters to 2 KiB and beyond?</p>
 <svg viewBox="0 0 320 230" aria-hidden="true"><g fill="none" stroke="#55847b"><circle cx="171" cy="115" r="106"/><circle cx="171" cy="115" r="86"/><path d="M0 115H320M171 0V230"/><ellipse cx="171" cy="115" rx="163" ry="41" transform="rotate(-28 171 115)" stroke="#b7f5cd"/></g><circle cx="171" cy="115" r="65" fill="#b7f5cd"/><circle cx="194" cy="102" r="58" fill="#102f33"/><circle cx="274" cy="27" r="6" fill="#ffb76e"/></svg></div></header>
-<nav><div><a href="#results">Results</a><a href="#evidence">01 Evidence</a><a href="#cohort1">01B Contributor</a><a href="#queue">02 Ranked work</a><a href="#playbooks">03 Frontier playbooks</a><a href="#trial">04 Trial design</a><a href="#sources">05 Data notes</a></div></nav>
+<nav><div><a href="#results">Results</a><a href="#evidence">01 Evidence</a><a href="#cohort1">01B Contributor</a><a href="#cohort2">01C Ember</a><a href="#queue">02 Ranked work</a><a href="#playbooks">03 Frontier playbooks</a><a href="#trial">04 Trial design</a><a href="#sources">05 Data notes</a></div></nav>
 <main><section id="results">
 <style>
 #results .scroll{overflow:auto;background:white;border:1px solid var(--line);border-radius:10px}
@@ -70,6 +70,20 @@
 <details><summary>Overlap, errors and sample limits</summary><p>45 addresses also appear locally. Three contributor wins followed local cappu misses in the comparison set: <code>82447B88</code>, <code>8278BCC8</code> (two local misses, 83.33% best) and <code>82334918</code> (two misses, 50% best). A fourth win, <code>82632878</code>, had local activity without a finish. Address overlap does not establish identical source, pins or chronology.</p>
 <p>There were 10 CLI timeouts, three malformed CLI responses and seven credit failures. Keep these separate from algorithm misses. The inventory lists 6,409 functions, but only 69 had activity. Six had no finish. Neither worker supplies a 2 KiB trial or verified Flash baseline. Different target sizes, seeds and budgets prevent a model or loop ranking.</p>
 <p>Derived records are saved locally in <code>state/moonshot/cd4eb496.json</code>. The embedded summary records the archive digest and repository revisions. Counts come from event and call records, with wins deduplicated by address. These are reported EXACT outcomes without independent recompilation.</p></details></section>
+<section id="cohort2"><div class="tag">01C / Contributor 02 · 8c26d08d · 19 December 2026 ET</div>
+<h2>Eleven of 16 large wins started within five points of EXACT.</h2>
+<p>Six workers associated with Muse Ember 1.1 account for 26,448 of 29,048 attempts. Names come from settings snapshots. Individual requests lack verified model revisions. The archive covers multiple checkouts and retries. These results do not measure Moonshot lift.</p>
+<div class="metrics"><div><small>2 KiB and up</small><b>390</b>Distinct targets tried</div><div><small>Completed</small><b>237</b>At least one finish</div><div><small>EXACT</small><b>16</b>All with /O2</div><div><small>Largest win</small><b>4,044 B</b>Started at 84.98%</div></div>
+<div class="grid"><div class="panel"><h3>Give improving rows another chance</h3>
+<p>Ten winning visits reported over 30 builds, sometimes including earlier work. Nine winning replies used multiple builds. Compiler flags and variants share that count. Test extra builds on improving rows against the same total spend allocated to fresh starts.</p>
+<p>Four wins started without a score. At <code>82A5F8D0</code> (2,708 B), rank rose from 6.39% to 35.81% to 48.21% before EXACT on reply eight. At <code>82470180</code> the first reply failed formatting and the second scored 0.34%. Reply ten succeeded.</p></div>
+<div class="panel"><h3>Watch long replies for missing code</h3>
+<p>7,964 of 12,037 large replies reported over 24,000 output tokens. Of 1,788 paired replies reporting exactly 64,000, 1,493 were empty, 278 failed formatting and 17 reached a compile event. No provider finish reasons establish why. Reported tokens can include reasoning.</p>
+<p>For <a href="#M03">M03</a>, measure visible source length separately from reasoning. Search already requests a single file after a blank. Test a shorter retry prompt that preserves the best source and missing behavior while dropping stale comparisons. Keep total spend equal.</p></div></div>
+<details><summary>Size breakdown and comparison with Cappu</summary>
+<p>Distinct EXACT / attempted by bytes, including unfinished work. 1–128 B 658/1313 · 129–512 B 1673/3004 · 513–1024 B 437/1458 · 1025–2047 B 130/918 · 2048–4095 B 16/305 · 4096+ B 0/85.</p>
+<p>On Cappu’s first seven large finishes after launch, neither cohort solved any of those addresses. Looking back across the first five logged reply events per address, Ember led on five, Cappu on one, and one remained unscored on both. This includes pre-update work, different budgets and restarts. A controlled rerun needs identical starting source and compiler settings.</p>
+<p>Reply audit pairs events by ordinal within attempts with equal reply and event counts, requiring an event within ten seconds after the reply. Counts include compile, empty, format, repeat and banned events. Rank is a search heuristic. Only EXACT counts as a win.</p></details></section>
 <section id="queue"><div class="tag">02 / Experiment backlog</div><h2>Ranked by likely benefit and cost to test</h2>
 <p>Owners implement the experiments. Flash 1017 remains the evaluation model. The first three tasks can run independently. All tasks are proposals. The ranking favors low-cost fixes, then larger algorithm changes.</p>
 <div class="filters" id="filters" hidden></div><article id="M01" data-scope="Fleet"><span class="rank">M01</span><div><div class="row"><small>Fleet · Independent</small><span class="owner">Claude 5.5 Haiku</span></div><h3>Recover misplaced reply metadata</h3><p>20 of 118 saved replies put symbol metadata inside the selected code fence. All 20 had compiler errors afterward. Some also had unrelated C++ errors.</p><code>lsc4fleet/matching/harness.py · parse_reply</code><p><strong>Test.</strong> Count recovered valid builds, unchanged valid replies and ambiguous rejects. Require zero changes to already-valid source.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on recover misplaced reply metadata. Start with lsc4fleet/matching/harness.py · parse_reply. Accept a single unambiguous trailing symbol and optional flags pair inside the final C++ fence using the existing grammars. Remove only that suffix. Reject conflicts with outside metadata. Preserve labels, comments, strings, raw strings and variants. Run the ordinary checks on reconstructed source. Add regression fixtures for both loops and replay locally without model calls. Count recovered valid builds, unchanged valid replies and ambiguous rejects. Require zero changes to already-valid source. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
@@ -97,9 +111,9 @@
 <p>The earlier small sample uses the first 29,464 event lines, positive-total done events and distinct address/listing pairs for tagged compiles. Largest score denominator was 78 words. All scored finishes used combined beta. Frontier examples use the saved conversations, exact records and sources under <code>state/{opus,agycli}/harness/</code>.</p>
 <p>For each contributor ZIP, record an anonymous cohort ID, date range, model provenance, version, size coverage and missing fields. Deduplicate overlapping exports before pooling. Revision 1 remains the local baseline. Revision 2 adds contributor 01 separately. No raw logs or source files are embedded.</p>
 <p class="note"><strong>For agents</strong> · Read <code>script#moonshot-data</code> as JSON. Each task has a stable ID, numerical rank, scope, owner, dependencies, evidence, entry points, prompt and success measure. Select a task explicitly before implementing it.</p></section>
-<footer>LSC4 / MOONSHOT &nbsp; · &nbsp; Revision 3 &nbsp; · &nbsp; Static research snapshot &nbsp; · &nbsp; <a href="#results">Back to results ↑</a></footer></main>
+<footer>LSC4 / MOONSHOT &nbsp; · &nbsp; Revision 4 &nbsp; · &nbsp; Static research snapshot &nbsp; · &nbsp; <a href="#results">Back to results ↑</a></footer></main>
 <script id="moonshot-data" type="application/json">{
-  "version": 3,
+  "version": 4,
   "benchmarks": [],
   "offlineTests": [
     {
@@ -363,6 +377,278 @@
     }
   ],
   "contributors": [
+    {
+      "id": "8c26d08d",
+      "sha256": "14e176a5f2b3158d3bc74c36b9ca2f35c8e9201e656ae5d695ed8d6a29c5de9f",
+      "eligibleForRanking": false,
+      "model": "muse-ember-1.1",
+      "attribution": "settings snapshots only",
+      "workers": [
+        "agent-01",
+        "agent-02",
+        "agent-07",
+        "agent-08",
+        "agent-09",
+        "agent-10"
+      ],
+      "attempts": 26448,
+      "bands": [
+        {
+          "minBytes": 1,
+          "maxBytes": 128,
+          "attempted": 1313,
+          "completed": 1312,
+          "exact": 658
+        },
+        {
+          "minBytes": 129,
+          "maxBytes": 512,
+          "attempted": 3004,
+          "completed": 2984,
+          "exact": 1673
+        },
+        {
+          "minBytes": 513,
+          "maxBytes": 1024,
+          "attempted": 1458,
+          "completed": 1400,
+          "exact": 437
+        },
+        {
+          "minBytes": 1025,
+          "maxBytes": 2047,
+          "attempted": 918,
+          "completed": 649,
+          "exact": 130
+        },
+        {
+          "minBytes": 2048,
+          "maxBytes": 4095,
+          "attempted": 305,
+          "completed": 189,
+          "exact": 16
+        },
+        {
+          "minBytes": 4096,
+          "maxBytes": null,
+          "attempted": 85,
+          "completed": 48,
+          "exact": 0
+        }
+      ],
+      "winVisits": [
+        {
+          "addr": "821537B8",
+          "size": 2128,
+          "start_best": -1.0,
+          "runs": 80,
+          "replies": 26,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "821F2360",
+          "size": 2520,
+          "start_best": 0.961,
+          "runs": 179,
+          "replies": 20,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "821C4148",
+          "size": 2244,
+          "start_best": 0.9857,
+          "runs": 162,
+          "replies": 12,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "8227C1F8",
+          "size": 2168,
+          "start_best": 0.9982,
+          "runs": 33,
+          "replies": 9,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "825FF008",
+          "size": 2452,
+          "start_best": 0.9918,
+          "runs": 77,
+          "replies": 2,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "8272D728",
+          "size": 2204,
+          "start_best": -1.0,
+          "runs": 14,
+          "replies": 5,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "82A5F8D0",
+          "size": 2708,
+          "start_best": -1.0,
+          "runs": 24,
+          "replies": 8,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "82725250",
+          "size": 4044,
+          "start_best": 0.8498,
+          "runs": 81,
+          "replies": 27,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "82724790",
+          "size": 2748,
+          "start_best": 0.9881,
+          "runs": 38,
+          "replies": 2,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "82615A80",
+          "size": 3864,
+          "start_best": 0.9938,
+          "runs": 19,
+          "replies": 1,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "82470180",
+          "size": 2340,
+          "start_best": -1.0,
+          "runs": 21,
+          "replies": 10,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "824227F0",
+          "size": 2068,
+          "start_best": 0.969,
+          "runs": 4,
+          "replies": 1,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "828EAD60",
+          "size": 3508,
+          "start_best": 0.9909,
+          "runs": 120,
+          "replies": 22,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "823151D0",
+          "size": 2932,
+          "start_best": 0.9804,
+          "runs": 34,
+          "replies": 3,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "821DC630",
+          "size": 3140,
+          "start_best": 0.9975,
+          "runs": 52,
+          "replies": 2,
+          "final_flags": "/O2"
+        },
+        {
+          "addr": "824CA7F0",
+          "size": 2056,
+          "start_best": 0.961,
+          "runs": 27,
+          "replies": 4,
+          "final_flags": "/O2"
+        }
+      ],
+      "replyPairs": [
+        {
+          "at64000": false,
+          "event": "compile",
+          "count": 7059
+        },
+        {
+          "at64000": true,
+          "event": "empty",
+          "count": 1493
+        },
+        {
+          "at64000": true,
+          "event": "format",
+          "count": 278
+        },
+        {
+          "at64000": false,
+          "event": "repeat",
+          "count": 45
+        },
+        {
+          "at64000": true,
+          "event": "compile",
+          "count": 17
+        },
+        {
+          "at64000": false,
+          "event": "format",
+          "count": 17
+        },
+        {
+          "at64000": false,
+          "event": "banned",
+          "count": 1
+        }
+      ],
+      "firstFiveEvents": {
+        "columns": [
+          "address",
+          "ember",
+          "cappu"
+        ],
+        "unscored": -1,
+        "rows": [
+          [
+            "8266C400",
+            0.4352,
+            -1.0
+          ],
+          [
+            "8261EEC8",
+            0.6111,
+            0.1949
+          ],
+          [
+            "8245FDE0",
+            0.7804,
+            0.2424
+          ],
+          [
+            "822E8998",
+            -1.0,
+            -1.0
+          ],
+          [
+            "8250BCE8",
+            0.7054,
+            0.0116
+          ],
+          [
+            "8249DFD0",
+            -1.0,
+            0.2535
+          ],
+          [
+            "82998860",
+            0.1351,
+            0.0042
+          ]
+        ]
+      }
+    },
     {
       "id": "cd4eb496",
       "sha256": "cbc9920953f177f3190824692d470e270bba69606a67756269ff0670ba6ac9d1",
