@@ -25,7 +25,8 @@ matches.csv line inserted in address order, and the row committed alone with the
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
-from lsc4fleet.matching import beta_verifier, claude_sessions, cli_limits, compile_compare, cpu_preflight
+from lsc4fleet.matching import (beta_verifier, claude_sessions, cli_limits, compile_compare, coverage_feedback,
+                                cpu_preflight)
 from lsc4fleet.matching import harness_feedback, model_calls
 from lsc4fleet.matching import row_commit, rust_context, seeds, siblings, stack_search, tricks
 from lsc4fleet.core import source_rules
@@ -179,13 +180,15 @@ def work(args, guide, matched, row):
 
 
 def work_row(args, guide, matched, row):
-    profile = config.harness_profile(BACKENDS.get(args.worker, {}))
+    info = BACKENDS.get(args.worker, {})
+    profile = config.harness_profile(info)
     beta = config.combined_beta(profile)
-    with beta_verifier.row_scope(beta):
-        return _work_row(args, guide, matched, row, profile, beta)
+    cov = coverage_feedback.enabled(info, args)
+    with beta_verifier.row_scope(beta), coverage_feedback.row_scope(cov):
+        return _work_row(args, guide, matched, row, profile, beta, cov)
 
 
-def _work_row(args, guide, matched, row, profile, beta):
+def _work_row(args, guide, matched, row, profile, beta, cov=False):
     n, addr, size, hint = row
     d = '%s/%s/harness' % (STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
@@ -199,7 +202,7 @@ def _work_row(args, guide, matched, row, profile, beta):
     usage, t0, limit = [0, 0], time.time(), cap(size)
     frontier = profile in config.FRONTIER_PROFILES
     hints = tricks.Hints(frontier)
-    seen = dict(frontier=frontier)
+    seen = dict(frontier=frontier, coverage=cov, t0=t0)
     row_pin = getattr(args, 'row_pin', None)
     seed_args = {}
     if beta and args.seed and args.rounds > 0 and args.passes > 0 and row_pin:
@@ -240,7 +243,7 @@ def _work_row(args, guide, matched, row, profile, beta):
         if reset:
             prompt += '\nReconstruct from the game listing first. Your earlier best is retained for comparison.'
         else:
-            prompt += seeds.seed_note(best, packet_text, frontier)
+            prompt += seeds.seed_note(best, packet_text, frontier, coverage=cov)
         msgs = [{'role': 'system', 'content': RULES + guide}, {'role': 'user', 'content': prompt}]
         runs, empty, hist, extra, rnd = 0, 0, [], 0, 0
         seen.update(hist=hist, pass_no=pass_no+1, previous=None if reset else best[1], pivots=0,
@@ -271,7 +274,7 @@ def _work_row(args, guide, matched, row, profile, beta):
                 if seen.get('last_output') != best[4] and best[1]:
                     eq, tot, _ = compile_compare.score(best[4])
                     if not any(best[1].strip() in m['content'] for m in msgs):
-                        msgs[-1]['content'] += seeds.seed_note(best, packet_text, frontier)
+                        msgs[-1]['content'] += seeds.seed_note(best, packet_text, frontier, coverage=cov)
                     msgs[-1]['content'] += '\nReturn to the %d/%d best (%s) for this edit.' % (eq, tot, best[3])
                 msgs[-1]['content'] += '\n' + pivot
             best, exact, used, blank = one_round(args, d, addr, msgs, usage, best, rnd, left, seen)
@@ -284,7 +287,7 @@ def _work_row(args, guide, matched, row, profile, beta):
                 flat_stopped = True
                 break
             if reset and rnd == 1:
-                msgs[-1]['content'] += seeds.seed_note(best, packet_text, frontier)
+                msgs[-1]['content'] += seeds.seed_note(best, packet_text, frontier, coverage=cov)
         total += runs
         replies += rnd
         pass_replies.append(rnd)
@@ -308,6 +311,10 @@ def _work_row(args, guide, matched, row, profile, beta):
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
     beta_counts = {'sibling_probes': sibling_probes} if beta else {}
     r.update(beta_counts)
+    if cov:
+        cov80 = seen.get('cov_80')
+        r.update(coverage_feedback=True, cov_80_runs=cov80[0] if cov80 else None,
+                 cov_80_secs=cov80[1] if cov80 else None)
     add_stacked(r, stacked)
     names = 'cpu_preflight_started', 'cpu_preflight_attempts', 'cpu_preflight_builds'
     cpu_counts = dict(zip(names, cpu)) if cpu[0] else {}
@@ -433,9 +440,13 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
                     break
                 result = compile_compare.compile_text(args.wt, src, addr, sym, option)   # (alone in a fresh folder, as <ADDR>.cpp)
                 used += 1
+                seen['builds'] = seen.get('builds', 0) + 1
                 files[key] = result
                 harness_feedback.remember(seen, [l for l in result.splitlines() if compile_compare.ROW.match(l)], previous, src, option,
                             'p%dr%d' % (seen.get('pass_no', 1), rnd))
+                if seen.get('coverage') and 'cov_80' not in seen and compile_compare.score(result)[1]:
+                    if compile_compare.coverage(result).get('covers_80_anchors'):
+                        seen['cov_80'] = (seen['builds'], round(time.time() - seen.get('t0', time.time()), 4))
                 if compile_compare.score(result)[1] and compile_compare.rank(result) > best[0]:
                     best = (compile_compare.rank(result), src, sym, option, result)
                     with open('%s/%s.cpp' % (d, addr), 'w', encoding='utf-8') as f:
@@ -451,7 +462,9 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
         exact = compile_compare.score(out)[2]
         key = harness_feedback.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
         times = seen.get('lst', {}).get(key, 0)
-        note = compile_compare.feedback(out, seen.get('packet', ''), repeated=times >= 3, frontier=seen.get('frontier', False))
+        cov = seen['coverage'] if 'coverage' in seen else coverage_feedback.enabled(BACKENDS.get(args.worker, {}), args)
+        note = compile_compare.feedback(out, seen.get('packet', ''), repeated=times >= 3,
+                                        frontier=seen.get('frontier', False), coverage=cov)
         if beta_verifier.enabled() and seen.get('frontier'):
             note += compile_compare.beta_flag_note(files, src, sym, flags, frontier=True, repeated=times >= 3)
         if not used:
@@ -502,10 +515,13 @@ def main():
     ap.add_argument('--seed', action=argparse.BooleanOptionalAction, default=True, help='recompile previous attempts (default on)')
     ap.add_argument('--harness-profile', choices=config.HARNESS_PROFILES,
                     help='override this worker for this run; frontier ids are Extended context (alpha), more input tokens')
+    ap.add_argument('--coverage-feedback', action='store_true', help='enable opt-in stock-listing coverage feedback')
     ap.add_argument('--passes', type=int, default=1)  # fresh conversations, retaining the best across passes
     args = ap.parse_args()
     if args.harness_profile:
         BACKENDS[args.worker]['harness_profile'] = args.harness_profile
+    if args.coverage_feedback:
+        BACKENDS[args.worker]['coverage_feedback'] = True
     model_calls.MAX_TOKENS = args.max_tokens
     row_commit.image_ok()
     args.wt = args.wt.replace('\\', '/')
