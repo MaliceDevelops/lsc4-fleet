@@ -574,7 +574,12 @@ def _work_row(args, guide, matched, row, info, profile, beta):
         messages = talk.messages(hints.before_reply(addr, best) + '\n\n%d compiles left. %s' % (left, (
             'Send one complete file, no variants.' if few == 1 else
             'Send a complete file; up to %d variants are welcome.' % (few - 1))))
-        reply = model_calls.ask(args.worker, messages, usage, **effort)
+        prior_variants = getattr(model_calls.CALLER, 'variants', None)
+        model_calls.CALLER.variants = max(0, few - 1)   # 0: single file; >0: variants welcome
+        try:
+            reply = model_calls.ask(args.worker, messages, usage, **effort)
+        finally:
+            model_calls.CALLER.variants = prior_variants
         replies += 1
         tried, sym, flags, notes = candidates(reply, few)
         new, fresh, top = 0, 0, None

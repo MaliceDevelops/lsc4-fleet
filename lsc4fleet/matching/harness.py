@@ -162,6 +162,8 @@ def profile_packet(wt, row, matched, row_pin, profile):
 
 def work(args, guide, matched, row):
     model_calls.CALLER.addr = row[1]
+    model_calls.CALLER.size = row[2]
+    model_calls.CALLER.variants = 0   # classic harness asks for one complete file
     model_calls.CALLER.pin = (getattr(args, 'row_pin', None) or [None])[0]   # the batch's decoder, for vmx()
     try:
         with claude_sessions.row():
@@ -175,7 +177,7 @@ def work(args, guide, matched, row):
         model_calls.log_event(args, 'error', row[1], row[0])   # so the portal stops showing the row as running
         raise
     finally:
-        model_calls.CALLER.addr = model_calls.CALLER.pin = None
+        model_calls.CALLER.addr = model_calls.CALLER.size = model_calls.CALLER.variants = model_calls.CALLER.pin = None
 
 
 def work_row(args, guide, matched, row):
