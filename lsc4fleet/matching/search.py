@@ -608,7 +608,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
             talk.log = previous_log + [talk.system]
             one_shot_retries += 1
             one_shot_retry_prompt_chars = len(built.system) + len(built.user)
-            pending_retry = retry_this = True
+            pending_retry, retry_this = False, True
         left = max(limit, min(s.rose + RISING, limit + STRETCH)) - s.runs
         # the first real comparison comes before any variant; a one-shot retry is single-file too
         few = 1 if blank or not s.best or retry_this else min(per, left)
@@ -629,8 +629,6 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
         finally:
             model_calls.CALLER.variants = prior_variants
         replies += 1
-        parsed_src, parsed_sym, _ = harness.parse_reply(reply)
-        malformed = not reply.strip() or not parsed_src or not parsed_sym
         tried, sym, flags, notes = candidates(reply, few)
         new, fresh, top = 0, 0, None
         options = [flags, '/O1'] if flags == '/O2' and int(addr, 16) >= harness.O1_FROM else [flags]
@@ -698,9 +696,13 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
                               else 'banned' if harness.parse_reply(reply)[0] and sym else 'format',
                     addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
                     pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search')
-        if one_shot_active and malformed and not exact:
+        if one_shot_active and not tried and not exact and not all(harness.parse_reply(reply)[:2]):
+            talk.log.append({'role': 'assistant', 'content': reply})
             pending_retry = True
             continue
+        if retry_this:
+            # The single-file restriction lasted one turn. Restore the variant protocol for later comparisons.
+            talk.system = {'role': 'system', 'content': one_shot_initial.COMPACT_SYSTEM}
         step, extra = 0, []
         if ladder and not exact:
             step, since = ladder.next(s, replies)

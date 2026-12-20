@@ -323,6 +323,20 @@ class RoutingTests(unittest.TestCase):
         self.assertIsNotNone(res['one_shot_first_compile_secs'])
         self.assertEqual(res['one_shot_first_compile_runs'], 1)
 
+    def test_retry_is_one_turn_and_keeps_checked_literals(self):
+        packet = packet_for(START, large_target()).replace(
+            'Matched examples:', 'Image reads (verify literals):\nconstant 12345\nMatched examples: OMIT_ME')
+        answers = ['', reply('// 0x82000000: STUB'), reply('// 0x82000000: EXACT')]
+        res, sent, _, meta = self.run_row(answers, packet=packet, enabled=True)
+        self.assertEqual(res['one_shot_retries'], 1)
+        self.assertEqual(meta['modes'], [0, 0, 3])
+        for messages in sent[:2]:
+            self.assertIn('constant 12345', messages[1]['content'])
+            self.assertNotIn('OMIT_ME', messages[1]['content'])
+        self.assertIn('Lined up:', sent[2][-1]['content'])
+        self.assertIn('variant blocks', sent[2][0]['content'])
+        self.assertFalse(one_shot_initial._is_mtctr(0x7c0803a6, 'mtlr'))
+
     def test_retry_after_format_failure_keeps_best_and_missing_behavior(self):
         env_rows = large_target()
         os.environ['LSC4_ONE_SHOT_INITIAL'] = '1'

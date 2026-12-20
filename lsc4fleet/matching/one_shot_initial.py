@@ -34,7 +34,7 @@ STORE_GAP = 4
 Row = namedtuple('Row', 'pc word text note')
 Switch = namedtuple('Switch', 'offset table entries')
 Anchors = namedtuple('Anchors', 'calls exits branches switches stores unknown')
-Target = namedtuple('Target', 'start size rows anchors')
+Target = namedtuple('Target', 'start size rows anchors literals')
 Prompt = namedtuple('Prompt', 'system user')
 
 HEADER = re.compile(
@@ -142,7 +142,7 @@ def _cond_target(word, pc):
 
 
 def _is_mtctr(word, op):
-    return op == 'mtctr' or (word >> 26 == 31 and ((word >> 1) & 0x3ff) == 467)
+    return op == 'mtctr' or (word & 0xfc1fffff) == 0x7c0903a6
 
 
 def _is_lwzx(word, op):
@@ -334,7 +334,10 @@ def target_from_packet(packet, addr=None, size=None):
         if pc != start + 4 * i or not text:
             return None
         rows.append(Row(pc, word, text, note))
-    return Target(start, psize, tuple(rows), _anchors(start, psize, rows))
+    # harness.packet appends checked image reads before the unneeded example section.
+    suffix = '\n'.join(lines[2 + count:]).partition('\nMatched examples:')[0].strip()
+    literals = suffix if suffix.startswith('Image reads (') else ''
+    return Target(start, psize, tuple(rows), _anchors(start, psize, rows), literals)
 
 
 def _bounded(items, limit, suffix='in checked target'):
@@ -400,6 +403,8 @@ def _target_lines(target):
     for row in target.rows:
         line = '%08X  %08x  %s' % (row.pc, row.word, row.text)
         lines.append(line + ('  ; ' + row.note if row.note else ''))
+    if target.literals:
+        lines.append(target.literals)
     return lines
 
 
