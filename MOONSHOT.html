@@ -40,6 +40,9 @@
 <p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/94">PR #94</a> passed five focused tests. In a repeat of the synthetic evaluation, 13 probes produced nine accepted fixtures and four misses. Changing the pinned image prevented all probes.</p>
 <p>The test substitutes a scripted model and compiler, assumes ten seconds per reply and half a second per probe, and compares standard with combined beta. To isolate M07, compare combined beta with and without family probes on the same real targets up to 128 bytes, using the stock verifier.</p>
 <p>Follow-up <code>cffd939</code> limits family source lookups to four per allowed probe, at most 12. A regression fixture checks that even a large family with duplicate candidates respects the bound.</p></details>
+<details><summary>M09 · 46 focused checks passed · Live impact unmeasured</summary>
+<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/95">PR #95</a> adds lifetime and typed initialization edits. Set <code>LSC4_FOCUSED_VARIANTS=1</code> for combined-beta Search. Repeated register evidence guides selection. The tests cover routing and a one-build budget.</p>
+<p>Compare the same seeded rows with the switch on and off. Hold other experiments fixed. Count verified wins by builds 10 and 60, invalid candidates and CPU seconds per win. A combined run cannot establish M09’s individual contribution.</p></details>
 <details><summary>M11 · No duplicate cache misses · Skip additional caching</summary>
 <p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/90">PR #90</a> passed nine focused tests. The replay reproduced 490 alignment calls, 80 unique keys and 80 misses. The existing cache handled every repeat in this workload. No runtime change was made.</p>
 <p>First-pass alignment remains worth profiling. An 8 KiB repeated-opcode fixture took about 234 ms for alignment in a three-iteration rerun. This excludes model and compiler latency. Measure first-pass cost on real rows before changing the algorithm.</p></details>
@@ -99,6 +102,14 @@
   "version": 3,
   "benchmarks": [],
   "offlineTests": [
+    {
+      "id": "M09",
+      "pr": 95,
+      "commit": "b5cf6901cf8b7f4d8103df5686181190e64e40d9",
+      "testsPassed": 46,
+      "kind": "variant, Search and line length tests",
+      "eligibleForRanking": false
+    },
     {
       "id": "M07",
       "pr": 94,
