@@ -3,7 +3,7 @@ up with the game's (aligned), and the feedback the model gets next."""
 import ast, difflib, os, re, shutil, subprocess, tempfile, types
 from functools import lru_cache
 from lsc4fleet.core import config, pinning, runner, source_rules
-from lsc4fleet.matching import beta_verifier, harness_feedback, model_calls, structural_feedback
+from lsc4fleet.matching import beta_verifier, coverage_feedback, harness_feedback, model_calls, structural_feedback
 from lsc4fleet.batches import tools_hold
 
 
@@ -451,7 +451,12 @@ def _diagnostic_edits(mine, game, locked):
         (tag, i+locked, end+locked, j+locked, stop+locked) for tag, i, end, j, stop in tail]
 
 
-def feedback(out, packet_text='', repeated=False, frontier=False):
+def coverage(out):
+    """Opt-in read-only stock-listing coverage summary. Never a verdict or ranking input."""
+    return coverage_feedback.analyze(decoded(out))
+
+
+def feedback(out, packet_text='', repeated=False, frontier=False, coverage=None):
     """What the model is told of a compile (the only way a compile's output reaches it), with every path on this PC and
     anything shaped like a key blanked: cl quotes file names, and a model can make it print more."""
     stock = out
@@ -464,6 +469,10 @@ def feedback(out, packet_text='', repeated=False, frontier=False):
         rows = [l for l in out.splitlines() if ROW.match(l)]
         eq, total, exact = score(out)
         summary = SUMMARY.search(summ[-1])
+        cov_on = coverage_feedback.enabled() if coverage is None else bool(coverage)
+        cov_report = coverage_feedback.analyze(out) if cov_on and not exact else None
+        below_half_gate = bool(cov_report and cov_report.get('below_half_gate'))
+        cov_lines = coverage_feedback.format_lines(cov_report) if cov_report else []
         marks = harness_feedback.positional(rows)
         extra = []
         if not exact and marks and eq >= .7 * total and summary[3] == summary[4]:
@@ -476,10 +485,14 @@ def feedback(out, packet_text='', repeated=False, frontier=False):
                      if not any(('+0x%X:' % k) in l and u in l and v in l for l in diff)]
             if pairs:
                 extra.append('By position (yours | game): ' + '; '.join(pairs))
-        regs, shown = harness_feedback.renamed(harness_feedback.in_place(diff))   # (diff stays whole: pairs use it)
-        if diff and not regs and not shown:   # (only in-place pairs: better those than no difference at all)
-            shown = diff
-        if not exact:
+        in_place_diff = harness_feedback.in_place(diff)   # (diff stays whole: pairs use it)
+        if below_half_gate:
+            regs, shown = [], in_place_diff
+        else:
+            regs, shown = harness_feedback.renamed(in_place_diff)
+            if diff and not regs and not shown:   # (only in-place pairs: better those than no difference at all)
+                shown = diff
+        if not exact and not below_half_gate:
             extra += harness_feedback.moved(shown, ' '.join(extra))
         if not diff and not exact:
             shown = [l for l in rows if l.startswith('**')] or ['No differing words printed. Check size and symbol.']
@@ -504,5 +517,6 @@ def feedback(out, packet_text='', repeated=False, frontier=False):
         # headline metric matches the ranking metric. match.py's own summary line (with mine/theirs,
         # same-order %, NOT EXACT reason and other context) stays on its own second line.
         text = 'Lined up: %d of %d lined up (by position: %d/%d equal).\n%s\nDifferences:\n%s%s' % (
-            a, at, int(summary[1]), int(summary[2]), summ[-1], '\n'.join(values + regs + shown + extra), more)
+            a, at, int(summary[1]), int(summary[2]), summ[-1],
+            '\n'.join(values + cov_lines + regs + shown + extra), more)
     return config.scrub(config.paths(text))

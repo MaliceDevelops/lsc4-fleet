@@ -368,6 +368,7 @@ def workers(s=None):
                      keep=int(a.get('keep', 20)), keep_week=int(a.get('keep_week', 10)),
                      keep_month=int(a.get('keep_month', 10)),
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
+                     coverage_feedback=a.get('coverage_feedback') is True,
                      usage_url=usage_url(a),
                      line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
             if a['connect'] == 'direct':

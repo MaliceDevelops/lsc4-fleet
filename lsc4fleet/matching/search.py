@@ -21,7 +21,8 @@ import collections, itertools, json, os, re, subprocess, sys, time
 from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness
-from lsc4fleet.matching import beta_variants, beta_verifier, cpu_preflight, harness_feedback, stall_ladder, tricks
+from lsc4fleet.matching import (beta_variants, beta_verifier, coverage_feedback, cpu_preflight, harness_feedback,
+                                stall_ladder, tricks)
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -221,12 +222,13 @@ def gap(out):
 
 class Search:
     """What was tried on one row: every file and listing seen, the best overall and since the last restart, the ledger."""
-    def __init__(s, files, frontier=False):
-        s.frontier = frontier
+    def __init__(s, files, frontier=False, coverage=None):
+        s.frontier, s.coverage = frontier, coverage
         s.files, s.listings = files, {}   # (source, symbol, flags) -> match.py's output; listing id -> its first run
         s.best = s.local = None
         s.near, s.ledger = [], []
         s.runs = s.rose = s.flat = s.repeats = s.restarts = 0
+        s.cov_80 = None
 
     def add(s, src, sym, flags, why, out, base=None, counts=True):
         """Record one compile; returns (trial, the run that gave the same listing before)."""
@@ -260,7 +262,8 @@ class Search:
         out = ['Your experiments on this function so far:'] + s.ledger[-24:]
         if s.best and not fresh:
             t = s.local or s.best
-            out.append(shown(t, 'The best of this attempt' if t is not s.best else 'The best so far', s.frontier))
+            out.append(shown(t, 'The best of this attempt' if t is not s.best else 'The best so far',
+                             s.frontier, coverage=s.coverage))
             other = next((x for x in s.near if x is not t and compile_compare.aligned(x.out)[2] != compile_compare.aligned(t.out)[2]), None)
             if other:
                 out.append('A different near miss, run %d (%s): %s' % (other.n, other.why, '; '.join(compile_compare.aligned(other.out)[2][:6])))
@@ -270,9 +273,10 @@ class Search:
         return '\n'.join(out)
 
 
-def shown(t, title, frontier=False, packet=''):
+def shown(t, title, frontier=False, packet='', coverage=None):
     return '%s is run %d (%s):\n```cpp\n%s\n```\nsymbol: %s\nflags: %s\n%s' % (
-        title, t.n, t.why, t.src.strip(), t.sym, t.flags, compile_compare.feedback(t.out, packet, frontier=frontier))
+        title, t.n, t.why, t.src.strip(), t.sym, t.flags,
+        compile_compare.feedback(t.out, packet, frontier=frontier, coverage=coverage))
 
 
 class Talk:
@@ -292,9 +296,9 @@ class Talk:
         t.log.append(msgs[-1])
         return msgs
 
-    def comparison(t, trial, packet, frontier, beta):
+    def comparison(t, trial, packet, frontier, beta, coverage=None):
         """Only refer to a byte-identical disassembly already in an immediately preceding full turn."""
-        full = compile_compare.feedback(trial.out, packet, frontier=frontier)
+        full = compile_compare.feedback(trial.out, packet, frontier=frontier, coverage=coverage)
         score = compile_compare.score(trial.out)
         if not beta or not score[1] or score[2]:
             return full, None
@@ -482,11 +486,12 @@ def work_row(args, guide, matched, row):
     info = harness.BACKENDS.get(args.worker, {})
     profile = config.harness_profile(info)
     beta = config.combined_beta(profile)
-    with beta_verifier.row_scope(beta):
-        return _work_row(args, guide, matched, row, info, profile, beta)
+    cov = coverage_feedback.enabled(info, args)
+    with beta_verifier.row_scope(beta), coverage_feedback.row_scope(cov):
+        return _work_row(args, guide, matched, row, info, profile, beta, cov)
 
 
-def _work_row(args, guide, matched, row, info, profile, beta):
+def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     n, addr, size, hint = row
     d = '%s/%s/harness' % (harness.STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
@@ -513,7 +518,7 @@ def _work_row(args, guide, matched, row, info, profile, beta):
         seen['sibling_budget'] = 1
     best = seeds.seed(args, addr, seen, **sibling) if args.seed else (-1.0, None, None, None, '')
     sibling_runs = seen.get('sibling_probes', 0)
-    s = Search(files, frontier)
+    s = Search(files, frontier, cov)
     seed = best
     start, probes, told = best[0], len(files) - sibling_runs, set()
     extras_built = {'composition': 0, 'primitive': 0}
@@ -557,7 +562,7 @@ def _work_row(args, guide, matched, row, info, profile, beta):
     if not exact:
         talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', ''))
         if s.best:
-            talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet)
+            talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet, coverage=cov)
     while not exact and not skipped and replies < most and quiet < stale and blank < 3:
         if early := hopeless(s, info.get('early_stop'), time.time() - t0, used):
             break
@@ -603,6 +608,9 @@ def _work_row(args, guide, matched, row, info, profile, beta):
                     break
                 t, same = s.add(src, sym, option, why, compile_compare.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
                 new += 1
+                if cov and s.cov_80 is None and compile_compare.score(t.out)[1]:
+                    if compile_compare.coverage(t.out).get('covers_80_anchors'):
+                        s.cov_80 = (s.runs, round(time.time() - t0, 4))
                 if family:
                     extras_built[family] += 1
                     s.flat, s.repeats = 0 if s.local is t else streaks[0], streaks[1]
@@ -627,7 +635,7 @@ def _work_row(args, guide, matched, row, info, profile, beta):
         if not reply.strip():
             notes = ['Your reply was empty: you ran out of tokens while thinking. Pick one small change and send the file.']
         elif top:
-            comparison, full_feedback = talk.comparison(top, packet, frontier, beta)
+            comparison, full_feedback = talk.comparison(top, packet, frontier, beta, coverage=cov)
             notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, comparison))
         if beta and top and fresh and not exact:
             # Contrast only an already-built, identical source/symbol under two *observed* flags.
@@ -654,7 +662,7 @@ def _work_row(args, guide, matched, row, info, profile, beta):
                         write('%s/%s.cpp' % (d, addr), got[1])
                     exact = compile_compare.score(t.out)[2]
                     extra.append(shown(t, 'Fleet reworded run %d by itself (%d tries), and this one got closer' % (
-                        was.n, n_tried), frontier, packet))
+                        was.n, n_tried), frontier, packet, coverage=cov))
                 elif n_tried:
                     extra.append('Fleet tried %d rewordings of run %d by itself (the C++ repo\'s reword.py kinds: '
                                  'named temporaries, const references, reread fields, split float constants...); '
@@ -726,6 +734,9 @@ def _work_row(args, guide, matched, row, info, profile, beta):
                       beta_composition_runs=extras_built['composition'],
                       beta_primitive_runs=extras_built['primitive'], **ladder.counts()) if beta else {}
     r.update(beta_stats)
+    if cov:
+        r.update(coverage_feedback=True, cov_80_runs=s.cov_80[0] if s.cov_80 else None,
+                 cov_80_secs=s.cov_80[1] if s.cov_80 else None)
     cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
                        cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})
     r.update(cpu_counts)
