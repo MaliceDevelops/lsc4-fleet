@@ -98,13 +98,133 @@ The repo's guide, HOW-TO-MATCH.md:
 SYMBOL = r'[A-Za-z_?][\w:~?@$]*'
 
 
-def parse_reply(text):
-    """(source, symbol, flags) from a model reply; source or symbol None when missing."""
+# M01: some replies put their `symbol:` and `flags:` lines inside the final C++ fence, after the source. Those lines are not
+# C++, so the reply never compiles (20 of 118 saved replies in the sample). Opt-in with LSC4_RECOVER_METADATA=1: a trailing
+# symbol line, with an optional flags line, in plain code at the end of the final fence is removed and read as the reply's
+# metadata. A conflict with metadata outside the fence, a repeated line, or no code left is an ambiguous reject. With the
+# setting off, or with no such suffix, a reply is read exactly as before.
+FENCE = re.compile(r'```(?:cpp|c\+\+|c)?[ \t]*\n(.*?)```', re.S)
+SYMBOL_OUT = re.compile(r'symbol:\s*`?(%s)`?' % SYMBOL)
+FLAGS_OUT = re.compile(r'flags:\s*`?(%s)`?' % tools_hold.FLAGS.pattern)
+SYMBOL_LINE = re.compile(r'symbol:[ \t]*`?(%s)`?' % SYMBOL)
+FLAGS_LINE = re.compile(r'flags:[ \t]*`?(%s)`?' % tools_hold.FLAGS.pattern)
+_TOKEN = re.compile(r"[^\W\d]\w*|\.?\d(?:[eEpP][+-]|'?[\w.])*")   # a name or a number: 1'000 is not a char literal
+_RAW_PREFIX = re.compile(r'(?<!\w)(?:u8|[uUL])?R$')
+_DELIM = re.compile(r'[^ ()\\\t\r\n]{0,16}')
+
+
+def recovery_on():
+    return os.environ.get('LSC4_RECOVER_METADATA') == '1'
+
+
+def _code_starts(src):
+    """Offsets of the lines of src that begin in plain code: outside comments, strings, char literals and raw strings,
+    and not continued from a line that ends in a backslash."""
+    starts, state, closer = set(), 'code', ''
+    i, n, line_start, spliced = 0, len(src), True, False
+    while i < n:
+        c = src[i]
+        if line_start:
+            line_start = False
+            if state == 'code' and not spliced:
+                starts.add(i)
+        if c == '\n':
+            j = i - 1
+            if j >= 0 and src[j] == '\r':
+                j -= 1
+            spliced = j >= 0 and src[j] == '\\'
+            if not spliced and state in ('line', 'str', 'chr'):   # these end at the line's end
+                state = 'code'
+            line_start = True
+            i += 1
+        elif state == 'code':
+            if src.startswith('//', i):
+                state, i = 'line', i + 2
+            elif src.startswith('/*', i):
+                state, i = 'block', i + 2
+            elif c == '"' and _RAW_PREFIX.search(src[max(0, i - 4):i]) and (k := src.find('(', i + 1, i + 18)) >= 0 \
+                    and _DELIM.fullmatch(src[i + 1:k]):
+                state, closer, i = 'raw', ')' + src[i + 1:k] + '"', k + 1   # R"delim( ... )delim"
+            elif c in '"\'':
+                state, i = ('str' if c == '"' else 'chr'), i + 1
+            else:
+                m = _TOKEN.match(src, i)
+                i = m.end() if m else i + 1
+        elif state == 'line':
+            i += 1
+        elif state == 'block':
+            state, i = ('code', i + 2) if src.startswith('*/', i) else ('block', i + 1)
+        elif state == 'raw':
+            state, i = ('code', i + len(closer)) if src.startswith(closer, i) else ('raw', i + 1)
+        else:   # a string or char literal
+            if c == '\\':
+                i += 1 if i + 1 < n and src[i + 1] in '\r\n' else 2   # a backslash at a line's end splices, as the newline handler sees
+            else:
+                if c == ('"' if state == 'str' else "'"):
+                    state = 'code'
+                i += 1
+    return starts
+
+
+def _trailing(body):
+    """(status, code, symbol, flags) for the metadata lines ending a fence's body. status is 'none' when there is no
+    trailing symbol line, 'ambiguous' when a line repeats or no code is left, else 'recovered'."""
+    lines = body.splitlines(keepends=True)
+    offs = [0]
+    for line in lines:
+        offs.append(offs[-1] + len(line))
+    starts = _code_starts(body)
+    syms, flags, region, k = [], [], None, len(lines)
+    while k:
+        text = lines[k - 1].strip()
+        if not text:
+            k -= 1
+            continue
+        s, f = SYMBOL_LINE.fullmatch(text), FLAGS_LINE.fullmatch(text)
+        if not (s or f) or offs[k - 1] not in starts:
+            break
+        if s:
+            syms.append(s.group(1))
+        else:
+            flags.append(f.group(1))
+        region = offs[k - 1]
+        k -= 1
+    if not syms:
+        return 'none', None, None, None
+    code = body[:region]
+    if len(syms) > 1 or len(flags) > 1 or not code.strip():
+        return 'ambiguous', None, None, None
+    return 'recovered', code, syms[0], (flags[0] if flags else None)
+
+
+def recover_reply(text):
+    """(source, symbol, flags, status) from a model reply. status: 'plain' (read as before), 'recovered' (metadata lines
+    were taken out of the final fence) or 'ambiguous' (rejected: source and symbol are None)."""
     text = re.sub(r'```(?:variant|json)[ \t]*\n.*?```', '', text, flags=re.S)   # search.py's edits of the block
-    blocks = re.findall(r'```(?:cpp|c\+\+|c)?[ \t]*\n(.*?)```', text, re.S)
-    sym = re.search(r'symbol:\s*`?(%s)`?' % SYMBOL, text)
-    fl = re.search(r'flags:\s*`?(%s)`?' % tools_hold.FLAGS.pattern, text)
-    return (blocks[-1] if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2')
+    blocks = list(FENCE.finditer(text))
+    sym = SYMBOL_OUT.search(text)
+    fl = FLAGS_OUT.search(text)
+    plain = (blocks[-1].group(1) if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2'), 'plain'
+    if not blocks or not recovery_on():
+        return plain
+    status, code, isym, iflags = _trailing(blocks[-1].group(1))
+    if status == 'none':
+        return plain
+    if status == 'ambiguous':
+        return None, None, '/O2', 'ambiguous'
+    outside = text[:blocks[-1].start()] + text[blocks[-1].end():]
+    out_syms, out_flags = SYMBOL_OUT.findall(outside), FLAGS_OUT.findall(outside)
+    if len(out_flags) > 1 or len(out_syms) > 1:
+        return None, None, '/O2', 'ambiguous'
+    if any(s != isym for s in out_syms) or (iflags and any(f != iflags for f in out_flags)):
+        return None, None, '/O2', 'ambiguous'
+    return code, isym, iflags or (out_flags[0] if out_flags else '/O2'), 'recovered'
+
+
+def parse_reply(text):
+    """(source, symbol, flags) from a model reply; source or symbol None when missing or rejected as ambiguous."""
+    src, sym, flags, _ = recover_reply(text)
+    return src, sym, flags
 
 
 class _CapturePin(list):
