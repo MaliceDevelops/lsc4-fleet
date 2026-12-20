@@ -166,8 +166,9 @@ the release tag in a clone when it is a fast-forward.
 To keep experiments enabled for selected agents, set `"moonshot_agents": ["cappu"]` in local `settings.json`
 and restart the fleet. Each new row checks that this checkout is on the `moonshot` branch. Detached HEAD,
 ZIP installs and other branches receive no automatic switches. The list defaults to empty. Explicit
-`LSC4_RECOVER_METADATA`, `LSC4_COVERAGE_FEEDBACK` and `LSC4_FOCUSED_VARIANTS` values override the defaults
-individually (`0` off, `1` on). Focused edits require combined-beta Search.
+`LSC4_RECOVER_METADATA`, `LSC4_COVERAGE_FEEDBACK`, `LSC4_FOCUSED_VARIANTS` and `LSC4_ONE_SHOT_INITIAL` values
+override the defaults individually (`0` off, `1` on). Focused edits require combined-beta Search; one-shot cold-row
+prompts require Search.
 M12's adaptive compile budget for 2 KiB+ rows is never a Moonshot default: set `"adaptive_budget": true` (or a
 number of extra compiles) on an agent, or `LSC4_ADAPTIVE_BUDGET=1`. `LSC4_ADAPTIVE_BUDGET=0` turns it off again.
 See `docs/M12-ADAPTIVE-BUDGETS.md`.

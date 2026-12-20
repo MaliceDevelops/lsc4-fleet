@@ -57,7 +57,7 @@ For a row of 2,048 bytes or more whose agent opted in, **the stretch is replaced
 | user caps | `early_stop`/`GIVEUP`/`LONGEST` are tested first and win; the agent's `adaptive_budget` number caps extras |
 
 Not covered: the end-of-row CPU rewordings (existing cap of 60, run after the loop) and `harness.deep_search`; they run as before.
-A restart's floor of `per` compiles is the stretch's too: ceilings bound only what M12 adds.
+The restart floor cannot exceed remaining headroom. Time and reply limits are checked before every request.
 
 ### Settings
 

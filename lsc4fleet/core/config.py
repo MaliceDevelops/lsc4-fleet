@@ -371,7 +371,8 @@ def workers(s=None):
                      stream=a.get('stream') is True, effort=a.get('effort', ''), usd_per_hour=float(a.get('usd_per_hour') or 0),
                      coverage_feedback=a.get('coverage_feedback') is True,
                      adaptive_budget=a['adaptive_budget'] if a.get('adaptive_budget') is True or (   # M12, opt-in: true, or most extra compiles
-                         type(a.get('adaptive_budget')) is int and a['adaptive_budget'] > 0) else False,
+                         type(a.get('adaptive_budget')) is int and a['adaptive_budget'] > 0) else (False if "adaptive_budget" in a else None),
+                     one_shot_initial=a.get('one_shot_initial') is True,
                      usage_url=usage_url(a),
                      line=None, logo=p.get('logo'), litellm=None, n=i + 1, of=len(names))
             if a['connect'] == 'direct':

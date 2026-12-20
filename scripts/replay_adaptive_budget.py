@@ -109,7 +109,7 @@ def simulate(v, base=BASE, replies_cap=None):
                secs_policy=round(v['end'] - v['start'], 1), gains=0, grants=[], derived_fresh=v['derived_fresh'])
     per = 2 if int(v['addr'], 16) >= O1_FROM else 4
     used = int(min(v['carried'][0], base))
-    limit = max(base - used, per)
+    limit = min(base, max(base - used, per))
     if won:
         res['win_run'] = int(v['carried'][0]) + sum(r['builds'] for r in v['replies'][:win_at + 1])
         res['late'] = res['win_run'] > base
@@ -140,7 +140,7 @@ def simulate(v, base=BASE, replies_cap=None):
         best, runs = top, runs + n
         if r['exact'] and not res['at_risk']:
             break
-    res.update(policy_builds=runs, gains=len(plan.gains), grants=list(plan.grants))
+    res.update(policy_builds=runs, freed=recorded - runs, gains=len(plan.gains), grants=list(plan.grants))
     res['late_retained'] = res['late'] and won and not res['at_risk']
     if not won and v['closed'] and runs >= limit:   # the baseline ran its budget out: would the policy have gone on?
         res['wanted'] = max(0, plan.left(runs, limit, carried=v['carried'][0], replies=k0 + len(v['replies']),
@@ -162,7 +162,7 @@ def summarize(results, bad=0):
             funded_rows.append((r['worker'], r['addr'], pay))
     wanted = sum(r['wanted'] for r in results)
     displaced = [r for r in results if r['displaced']]
-    known_wins = len(wins) - len(displaced)
+    known_wins = sum(not r['displaced'] and not r['at_risk'] for r in wins)
     policy_builds = base_builds - freed + funded
     secs_base = sum(r['secs_base'] for r in results)
     secs_policy = sum(r['secs_policy'] for r in results)
@@ -205,7 +205,8 @@ def report(s):
              '| seconds per win | %s | %s, extensions excluded |' % (b['secs_per_win'], p['secs_per_known_win']),
              '', 'Freed %d builds by stopping %d rows earlier; the policy wanted %d more on others and %d were funded (%d unfunded).' % (
                  p['freed_builds'], p['stopped_earlier'], p['wanted_extension_builds'], p['funded_extension_builds'], p['unfunded_extension_builds']),
-             'Break-even: the funded extensions must win once per %s builds to replace the displaced wins.' % p['break_even_builds_per_extension_win'],
+             ('Break-even: one win per %s funded builds.' % p['break_even_builds_per_extension_win']
+              if p['break_even_builds_per_extension_win'] else 'No funded break-even rate available.'),
              '', 'Unknown, not estimated:']
     lines += ['- %s: %s' % (k.replace('_', ' '), v) for k, v in u.items() if k != 'funded_rows']
     return '\n'.join(lines)

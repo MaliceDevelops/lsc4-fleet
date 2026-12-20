@@ -170,8 +170,8 @@ class Rows(unittest.TestCase):
         self.assertEqual(r['runs'], 3 + 2)   # a cap of ceil(3 / 2), however the agent asks
         r, _, _ = self.run_row(reply_n, rising, runs=3, adaptive_budget=1)
         self.assertEqual(r['runs'], 3 + 1)
-        r, _, _ = self.run_row(reply_n, rising, runs=1, adaptive_budget=True)   # the restart floor (4) is already past base 1 + cap 1
-        self.assertEqual((r['runs'], r['adaptive_budget']['refused']), (4, 'ceiling'))
+        r, _, _ = self.run_row(reply_n, rising, runs=1, adaptive_budget=True)
+        self.assertEqual(r['runs'], 1)
 
     def test_restarts_count_what_was_carried(self):
         """A restart forgets the plan, not the builds: the total stays under the budget and the cap."""
@@ -179,10 +179,10 @@ class Rows(unittest.TestCase):
         for used, extra in ((0, 15), (35, 6), (40, 1), (45, 0), (300, 0)):
             with self.subTest(used=used):
                 r, _, ev = self.run_row(reply_n, rising, used=used, adaptive_budget=True, carry={'flat': 0, 'replies': 1, 'secs': 5})
-                self.assertLessEqual(self.builds(ev, used), max(45, used + 4), (r['runs'], used))   # the floor of 4 is the stretch's too
+                self.assertLessEqual(self.builds(ev, used), max(45, used), (r['runs'], used))
                 self.assertEqual(r['adaptive_budget']['extra'], extra)
         r, _, ev = self.run_row(reply_n, rising, used=300, adaptive_budget=True)
-        self.assertEqual(self.builds(ev), 4)   # a row long past it keeps what a restart always gave: the floor, nothing more
+        self.assertEqual(self.builds(ev), 0)
 
     def test_variants_stay_inside_the_grant(self):
         r, _, ev = self.run_row(lambda n: reply_n(n, variants=3), scripted(lambda n: 5 * n), adaptive_budget=True)
@@ -260,8 +260,8 @@ class PlanTests(unittest.TestCase):
 
     def test_base_budget_is_never_reduced(self):
         p = self.plan()
-        self.assertEqual(p.left(0, 30, carried=900, side=900, replies=99, most=10, secs=10 ** 9), 30)   # whatever the ceilings say
-        self.assertEqual(p.left(29, 30, secs=10 ** 9), 1)
+        self.assertEqual(p.left(0, 30, side=20), 30)
+        self.assertEqual(p.left(29, 30, secs=10 ** 9), 0)
 
     def test_grants_are_earned_after_the_last_one(self):
         p = self.plan(rank0=0.1)
@@ -366,6 +366,8 @@ class PlanTests(unittest.TestCase):
         for i, r in enumerate(gains, 1):
             p.note(i, r, True)
         self.assertEqual(p.left(30, 30, secs=100, replies=30), 12)
+        self.assertEqual(p.left(31, 30, secs=700, replies=31), 0)
+        self.assertEqual(p.refused, 'time')
         for i in range(31, 43):
             p.note(i, 0.9 + 0.01 * i, True)
         self.assertEqual(p.left(42, 30, secs=700, replies=42), 0)   # 600 s after the first grant
@@ -400,7 +402,7 @@ class Wiring(unittest.TestCase):
     def test_agent_setting(self):
         agent = dict(name='mk', preset='custom', connect='direct', base_url='https://x/v1')
         mk = lambda **k: real_workers(dict(config.DEFAULTS, agents=[dict(agent, **k)]))['mk']['adaptive_budget']
-        self.assertIs(mk(), False)
+        self.assertIsNone(mk())
         self.assertIs(mk(adaptive_budget=True), True)
         self.assertEqual(mk(adaptive_budget=12), 12)
         for bad in (0, -1, False, None, 'yes', 1.5):

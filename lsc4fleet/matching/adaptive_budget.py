@@ -111,8 +111,19 @@ class Plan:
         before a restart, counted whole; side: seed recompiles and CPU probes, for the total ceiling."""
         if s.end is None:
             s.end = limit
-        if runs < limit:   # the base budget is the row's, whatever the policy thinks
-            return limit - runs
+        if secs >= s.longest or (s.first_secs is not None and secs - s.first_secs >= s.extra_secs):
+            s.refused = 'time'
+            return 0
+        if replies >= most or (s.first_reply is not None and replies - s.first_reply >= s.cap + EXTRA_REPLY_SLACK):
+            s.refused = 'replies' if replies >= most else 'extra_replies'
+            return 0
+        if runs < limit:
+            # Keep the original model allowance, but never let the restart floor bypass the ceiling.
+            room = s.base + s.cap - carried - side - runs
+            left = min(limit - runs, max(0, s.base - carried - runs, room))
+            if not left:
+                s.refused = 'ceiling'
+            return left
         if s.first_reply is None:
             s.first_reply = replies
         room = s.base + s.cap - (carried + runs + side)   # the total ceiling

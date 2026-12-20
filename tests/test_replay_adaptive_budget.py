@@ -101,6 +101,8 @@ class Simulate(unittest.TestCase):
     def test_a_win_in_a_reply_the_policy_would_shorten_is_at_risk(self):
         r = sim(rising(29) + [(4, 0.9, 4, True)])
         self.assertEqual((r['at_risk'], r['late_retained'], r['displaced']), (True, False, False))
+        policy = rp.summarize([r])['policy']
+        self.assertEqual((policy['known_wins'], policy['freed_builds']), (0, 3))
         r = sim(rising(26) + [(4, 0.9, 4, True)])   # four builds fit in the four that are left
         self.assertEqual((r['at_risk'], r['late']), (False, False))
 
