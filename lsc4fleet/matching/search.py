@@ -21,8 +21,8 @@ import collections, itertools, json, os, re, subprocess, sys, time
 from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness, moonshot
-from lsc4fleet.matching import (beta_variants, beta_verifier, coverage_feedback, cpu_preflight, harness_feedback,
-                                stall_ladder, tricks)
+from lsc4fleet.matching import (beta_variants, beta_verifier, coverage_feedback, cpu_preflight,
+                                experiment_memory, harness_feedback, stall_ladder, tricks)
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -237,17 +237,29 @@ def gap(out):
 
 class Search:
     """What was tried on one row: every file and listing seen, the best overall and since the last restart, the ledger."""
-    def __init__(s, files, frontier=False, coverage=None):
-        s.frontier, s.coverage = frontier, coverage
+    def __init__(s, files, frontier=False, coverage=None, memory=None):
+        s.frontier, s.coverage, s.memory = frontier, coverage, memory
         s.files, s.listings = files, {}   # (source, symbol, flags) -> match.py's output; listing id -> its first run
         s.best = s.local = None
         s.near, s.ledger = [], []
         s.runs = s.rose = s.flat = s.repeats = s.restarts = 0
         s.cov_80 = None
 
-    def add(s, src, sym, flags, why, out, base=None, counts=True):
+    def _ref_rank(s, base, sym, flags, prev_best):
+        if base:
+            b_key = (base.strip(), sym, flags)
+            if b_key in s.files:
+                return compile_compare.rank(s.files[b_key])
+            for (b_src, _, _), b_out in s.files.items():
+                if b_src == base.strip():
+                    return compile_compare.rank(b_out)
+        return prev_best
+
+    def add(s, src, sym, flags, why, out, base=None, counts=True, record_memory=None):
         """Record one compile; returns (trial, the run that gave the same listing before)."""
         s.files[src.strip(), sym, flags] = out
+        prev_best = s.best.rank if s.best else 0.0
+        ref_rank = s._ref_rank(base, sym, flags, prev_best)
         s.runs += counts
         t = Trial(s.runs, compile_compare.rank(out), src, sym, flags, why or 'no reason given', out, base)
         key = harness_feedback.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
@@ -255,6 +267,10 @@ class Search:
         if not key:
             s.ledger.append('%d. %s: no listing (%s)' % (t.n, t.why, next(
                 (l.strip()[-90:] for l in out.splitlines() if 'error' in l or 'no function' in l), 'did not compile')))
+            if s.memory and (counts if record_memory is None else record_memory):
+                s.memory.record(src=src, sym=sym, flags=flags, why=why, out=out, rank=t.rank,
+                                score_delta=t.rank - ref_rank, best_delta=t.rank - prev_best,
+                                listing_fp='', same_in_visit=False, base_src=base)
             return t, None
         first = s.listings.setdefault(key, t.n)
         same = first if first != t.n else None
@@ -266,6 +282,10 @@ class Search:
         if same is None:
             s.near = sorted(s.near + [t], key=lambda x: -x.rank)[:5]
         s.ledger.append('%d. %s %s: %s' % (t.n, flags, t.why, 'same listing as %d' % same if same is not None else s.short(t)))
+        if s.memory and (counts if record_memory is None else record_memory):
+            s.memory.record(src=src, sym=sym, flags=flags, why=why, out=out, rank=t.rank,
+                            score_delta=t.rank - ref_rank, best_delta=t.rank - prev_best,
+                            listing_fp=key, same_in_visit=same is not None, base_src=base)
         return t, same
 
     @staticmethod
@@ -502,11 +522,12 @@ def work_row(args, guide, matched, row):
     profile = config.harness_profile(info)
     beta = config.combined_beta(profile)
     cov = coverage_feedback.enabled(info, args)
-    with beta_verifier.row_scope(beta), coverage_feedback.row_scope(cov):
-        return _work_row(args, guide, matched, row, info, profile, beta, cov)
+    mem = experiment_memory.enabled(info, args)
+    with beta_verifier.row_scope(beta), coverage_feedback.row_scope(cov), experiment_memory.row_scope(mem):
+        return _work_row(args, guide, matched, row, info, profile, beta, cov, mem)
 
 
-def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
+def _work_row(args, guide, matched, row, info, profile, beta, cov=False, mem=False):
     n, addr, size, hint = row
     d = '%s/%s/harness' % (harness.STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
@@ -558,7 +579,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     # that stalled with more than register choice left) instead of max every fourth reply on any close row
     ladder = stall_ladder.Ladder(args.wt, info.get('effort') or '', info.get('cpu_preflight') is True and not note) \
         if beta else None
-    exact, talk, skipped, rust_chars = compile_compare.score(best[4])[2], None, '', 0
+    exact, talk, skipped, rust_chars, packet = compile_compare.score(best[4])[2], None, '', 0, ''
     if not exact:
         packet, skipped, rust_chars = harness.profile_packet(
             args.wt, row, matched, getattr(args, 'row_pin', None), profile)
@@ -567,17 +588,21 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
             best, cpu_started, cpu_attempts, cpu_builds = preflight(args, row, best, files)
             exact = compile_compare.score(best[4])[2]
         packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', packet)
+    memory = experiment_memory.RowMemory(harness.STATE_DIR, args.wt, addr, size, packet_text=packet, row_pin=pin) \
+        if mem and not exact and not skipped else None
+    s.memory = memory
     if best[1]:
         improved = best is not seed
         s.add(best[1], best[2], best[3], 'CPU preflight' if improved else 'your best source from before',
-              best[4], base=seed[1] if improved else None, counts=False)
+              best[4], base=seed[1] if improved else None, counts=False, record_memory=improved)
     # Ordinary historical seed recompiles retain baseline treatment. The opt-in speculative sibling is
     # NOT a free seed or an excuse to enter the rising-score stretch; charge its actual build exactly once.
     s.runs += sibling_runs
     if carry:
         s.rose = -carry.get('flat', 0)
     if not exact:
-        talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', ''))
+        fruitless = memory.fruitless_note() if memory else ''
+        talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', '') + fruitless)
         if s.best:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet, coverage=cov)
     while not exact and not skipped and replies < most and quiet < stale and blank < 3:
@@ -604,7 +629,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
             model_calls.CALLER.variants = prior_variants
         replies += 1
         tried, sym, flags, notes = candidates(reply, few)
-        new, fresh, top = 0, 0, None
+        new, fresh, top, round_avoided = 0, 0, None, 0
         options = [flags, '/O1'] if flags == '/O2' and int(addr, 16) >= harness.O1_FROM else [flags]
 
         def sources():
@@ -628,6 +653,29 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
                     continue
                 if new >= left:
                     break
+                cached = memory.lookup_failed(src, sym, option) if memory else None
+                if cached is not None:
+                    round_avoided += 1
+                    t, same = s.add(src, sym, option, why, cached, base=tried[0][0] if k else None,
+                                    counts=False, record_memory=False)
+                    if family:
+                        s.flat, s.repeats = streaks
+                    else:
+                        if same is None:
+                            s.repeats += 1
+                        notes.append('`%s` matched a previously failed source with identical pins; not compiled again.'
+                                     % (why or 'the file'))
+                    if s.best is t and t.rank > best[0]:
+                        best = (t.rank, src, sym, option, t.out)
+                        write('%s/%s.cpp' % (d, addr), src)
+                    if not top or t.rank > top.rank:
+                        if top:
+                            notes.append('Run %d, %s %s: %s' % (top.n, top.flags, top.why, brief(top)))
+                        top = t
+                    else:
+                        notes.append('Run %d, %s %s: %s' % (
+                            t.n, option, t.why, 'same listing as run %d' % same if same is not None else brief(t)))
+                    continue
                 t, same = s.add(src, sym, option, why, compile_compare.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
                 new += 1
                 if cov and s.cov_80 is None and compile_compare.score(t.out)[1]:
@@ -667,7 +715,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
         model_calls.log_event(args, 'compile' if new else 'repeat' if tried else 'empty' if not reply.strip()
                               else 'banned' if harness.parse_reply(reply)[0] and sym else 'format',
                     addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
-                    pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search')
+                    pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search',
+                    **({'avoided_builds': round_avoided} if memory else {}))
         step, extra = 0, []
         if ladder and not exact:
             step, since = ladder.next(s, replies)
@@ -678,7 +727,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
                 cpu_started, cpu_attempts, cpu_builds = cpu_started or began, cpu_attempts + n_tried, cpu_builds + built
                 if got[1] != was.src:
                     t, _ = s.add(got[1], got[2], got[3], 'a rewording of run %d by Fleet' % was.n, got[4], base=was.src,
-                                 counts=False)
+                                 counts=False, record_memory=True)
                     if s.best is t and t.rank > best[0]:
                         best = (t.rank, got[1], got[2], got[3], got[4])
                         write('%s/%s.cpp' % (d, addr), got[1])
@@ -733,14 +782,14 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
         best, began, tried, built = preflight(args, row, best, files, cpu_preflight.END_BUILDS)
         cpu_started, cpu_attempts, cpu_builds = cpu_started or began, cpu_attempts + tried, cpu_builds + built
         if best[1] != last:
-            s.add(best[1], best[2], best[3], 'rewording', best[4], base=last, counts=False)
+            s.add(best[1], best[2], best[3], 'rewording', best[4], base=last, counts=False, record_memory=True)
             write('%s/%s.cpp' % (d, addr), best[1])
     stacked = {}
     if not skipped and not note:
         last = best[1]
         best, stacked = harness.deep_search(args, row, best)
         if best[1] != last:
-            s.add(best[1], best[2], best[3], 'stack.py', best[4], base=last, counts=False)
+            s.add(best[1], best[2], best[3], 'stack.py', best[4], base=last, counts=False, record_memory=True)
     if talk:
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(talk.log, f, indent=1)
@@ -759,6 +808,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     if cov:
         r.update(coverage_feedback=True, cov_80_runs=s.cov_80[0] if s.cov_80 else None,
                  cov_80_secs=s.cov_80[1] if s.cov_80 else None)
+    mem_counts = memory.metrics() if memory else {}
+    r.update(mem_counts)
     cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
                        cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})
     r.update(cpu_counts)
@@ -770,7 +821,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     model_calls.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
                 **beta_stats, **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
                                       'seed_probes', 'restarts',
-                                      'local_runs', 'local', 'listings')}, **cpu_counts)
+                                      'local_runs', 'local', 'listings')}, **mem_counts, **cpu_counts)
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)
