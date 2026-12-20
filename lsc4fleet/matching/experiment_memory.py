@@ -360,17 +360,8 @@ def _toolchain_pin(wt):
     except Exception:
         return None, 'unreadable sandbox config'
     if sandbox:
-        try:
-            vol = str(config.load().get('sandbox_volume') or '')
-        except Exception:
-            return None, 'unreadable sandbox volume'
-        return {
-            'mode': 'sandbox',
-            'sandbox': str(sandbox),
-            'sandbox_volume': vol,
-            'tools_sha': tools_sha,
-            'xdk_headers_pin': f'sandbox:{sandbox}:{vol}',
-        }, ''
+        # A volume can be repopulated without changing its name or the container tag.
+        return None, 'sandbox compiler and header contents unverified'
     try:
         pins = pinning.pins()
         changed = pinning.compiler_changed()
@@ -528,7 +519,9 @@ def _validate_store(data):
     failed = data.get('failed')
     if not isinstance(ledger, list) or not isinstance(failed, dict):
         return None
-    clean_ledger = [e for e in ledger if isinstance(e, dict) and isinstance(e.get('edit_family'), str)]
+    clean_ledger = [e for e in ledger if isinstance(e, dict)
+                    and all(isinstance(e.get(k), str) for k in ('edit_family', 'listing_fp', 'why', 'outcome'))
+                    and type(e.get('score_delta')) in (float, int)]
     clean_failed = {k: v for k, v in failed.items()
                     if isinstance(k, str) and isinstance(v, dict) and isinstance(v.get('out'), str)}
     return {'v': SCHEMA_VERSION, 'ledger': clean_ledger, 'failed': clean_failed}
@@ -743,7 +736,7 @@ class RowMemory:
                same_in_visit=False, base_src=None):
         """Record a real compile into the bounded ledger and (if safe) failed-source dedup store."""
         self.new_source_builds += 1
-        if listing_fp and (same_in_visit or listing_fp in self.prior_fps):
+        if listing_fp and listing_fp in self.prior_fps:
             self.cross_visit_duplicate_listings += 1
 
         eq, tot, exact = compile_compare.score(out)

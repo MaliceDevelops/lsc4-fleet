@@ -232,12 +232,12 @@ class ExperimentMemoryUnitTests(unittest.TestCase):
                 self.assertIsNone(m_bad_csv.lookup_failed(src, SYM, FLAGS))
                 (env.wt / 'matches.csv').write_text('address,symbol,flags\n', encoding='utf-8')
 
-                # 9. Sandbox mode pin agreement & invalidation
+                # 9. Sandbox tags and volume names cannot pin their contents
                 env.boxed_val = 'lsc4-sandbox:v1'
                 m_sb1 = em.RowMemory(str(env.state), str(env.wt), ADDR, SIZE, packet_text=PACKET_WITH_WORDS, row_pin=['r1'])
                 m_sb1.record(src=src, sym=SYM, flags=FLAGS, why='sandbox fail', out=fail_out,
                              rank=0.8, score_delta=0.0, best_delta=0.0, listing_fp='abc123def456')
-                self.assertIsNotNone(m_sb1.lookup_failed(src, SYM, FLAGS))
+                self.assertIsNone(m_sb1.lookup_failed(src, SYM, FLAGS))
                 env.boxed_val = 'lsc4-sandbox:v2'
                 m_sb2 = em.RowMemory(str(env.state), str(env.wt), ADDR, SIZE, packet_text=PACKET_WITH_WORDS, row_pin=['r1'])
                 self.assertIsNone(m_sb2.lookup_failed(src, SYM, FLAGS))
