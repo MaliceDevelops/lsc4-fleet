@@ -230,3 +230,29 @@ have failed is answered from the memory and not built, as for any source.
 `edit_ok`, `edit_bad` and `out_tokens`. `edit_protocol.summarize(events)` turns one worker's events into the paired
 figures M05 asks for. Tests: `python -I tests/test_edit_protocol.py`. Rollback: unset the variable or the agent key; the
 stock path is unchanged while off (session() returns None and every hook is skipped).
+
+## Inverse draft (M14, opt-in)
+
+Off by default and not a moonshot default. Set `LSC4_INVERSE_DRAFT=1` in the environment, or `"inverse_draft": true` on an
+agent (read by `lsc4fleet/matching/inverse_draft.py`; the Settings page does not list it). A row of the enrolled Moonshot
+trial never gets one, so the trial's groups keep their treatment.
+
+On the first visit to a row of 2 KiB or more with no saved source, or one lined up less than 40%, Fleet translates the
+packet's listing back into a whole C++ file before the first model reply. No model is asked. Branches become `if`/`else`
+and `do`-`while` where they nest and `goto` where they don't; calls, constants, globals and field offsets are the
+listing's. It compiles up to 4 renderings (never more than a quarter of the row's compiles), each charged to the row, also
+across a restart. The closest becomes the row's best source, and the model gets it with its comparison and a note on what
+to trust. Search then goes on as ever. With a draft the row skips M13's compact prompt and M04's regional assembly, which
+both start from an empty page.
+
+Nothing is drafted when the block map is ambiguous (an unvalidated jump table, code no branch reaches); the row then goes
+on as if the option were off, and `inverse_draft_reason` says why. An instruction without a rule stays in the file as a
+`// not translated:` comment.
+
+A draft is not finished C++. Every name it makes up begins with `dr_`, and a source that still has one is never EXACT
+for Fleet, whatever match.py says, and is never shared as a near miss. When one does compile to the game's listing, the
+model is asked to rename things and change nothing else.
+
+`done` events and the row result gain `inverse_draft`, `inverse_draft_builds`, `inverse_draft_start` (the share lined up)
+and `inverse_draft_reason`; an `inverse_draft` event carries the charged builds. Tests:
+`python -I tests/test_inverse_draft.py`. Rollback: unset the variable or the agent key.

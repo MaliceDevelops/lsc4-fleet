@@ -369,7 +369,7 @@ def _save_settings(new):
             b.update(name=name, keys=old.get(name, {}).get('keys', []))
             # set by hand (fleet.py past_stop, search.py), or a page from before `runs` and the ones after it: keep them
             for k in ('stop_at', 'runs', 'early_stop', 'max_bytes', 'pr_rows', 'ramp', 'near_pct', 'local_tries',
-                      'adaptive_budget', 'edit_protocol', *HELP):
+                      'adaptive_budget', 'edit_protocol', 'inverse_draft', *HELP):
                 if k in old.get(name, {}) and not (k in ('runs', 'early_stop', 'max_bytes', 'pr_rows', 'ramp', 'near_pct', *HELP) and k in a):
                     b[k] = old[name][k]
             if updates is not None:
