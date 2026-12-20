@@ -90,6 +90,13 @@ class Commit(unittest.TestCase):
         t.assertEqual(make.call_args[0][2], 'h')
         t.assertIn('fixes/82000020.json', t.files(tip))
 
+    def test_made_once_and_kept_with_the_row(t):   # a push that is tried again does not run learn.py again
+        rows = [dict(test_near.row(a, '40/40', exact=True), helper='h') for a in ('82000020', '82000030')]
+        with patch.object(fix_record, 'make', side_effect=lambda wt, r, w: dict(RECORD, addr=r['addr'])) as make:
+            commits.build(t.ag, t.main, rows)
+            commits.build(t.ag, t.main, rows)
+        t.assertEqual((make.call_count, [r['fix']['addr'] for r in rows]), (2, ['82000020', '82000030']))
+
     def test_none_for_an_older_cpp_repo(t):
         tip, kept = commits.build(t.ag, t.main, [test_near.row('82000020', '40/40', exact=True)])
         t.assertEqual((len(kept), [f for f in t.files(tip) if f.startswith('fixes/')]), (1, []))

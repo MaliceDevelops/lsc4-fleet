@@ -68,6 +68,12 @@ def build(ag, parent, rows):
             r['src'] = src
             ready.append(r)
 
+    need = [r for r in ready if 'fix' not in r]   # rows from before records, and helpers' matches: made once, side by side
+    if need:                                      # (fix_record.BUSY bounds how many run), and kept with the row for the next push
+        with concurrent.futures.ThreadPoolExecutor(min(8, len(need))) as ex:
+            for r, fix in zip(need, ex.map(lambda r: fix_record.make(common.CPP_CLONE, r, r.get('helper') or r.get('key') or ag.name), need)):
+                r['fix'] = fix
+
     def show(what):   # live count for the portal; not logged, 600 lines would flood the log
         if head:
             common.ACTIVITY[ag.name] = ['%s: %s' % (head[0], what), head[1]]
@@ -93,8 +99,7 @@ def build(ag, parent, rows):
         common.git('read-tree', tip, env=env)
         if common.git('ls-tree', '--name-only', tip, '%s/%s.cpp' % (seeds.NEAR_DIR, a)).strip():   # matched: the near miss goes (its README)
             common.git('update-index', '--force-remove', '%s/%s.cpp' % (seeds.NEAR_DIR, a), env=env)
-        fix = r['fix'] if 'fix' in r else fix_record.make(common.CPP_CLONE, r, r.get('helper') or r.get('key') or ag.name)
-        record = [('fixes/%s.json' % a, fix_record.text(fix))] if fix else []   # what closed it (the C++ repo's fixes/README.md)
+        record = [('fixes/%s.json' % a, fix_record.text(r['fix']))] if r['fix'] else []   # what closed it (the C++ repo's fixes/README.md)
         for p, text in (('matches.csv', csvt), ('README.md', readme), ('src/%s.cpp' % a, r['src']), *record):
             blob = common.git('hash-object', '-w', '--stdin', inp=text.encode('utf-8')).strip()
             common.git('update-index', '--add', '--cacheinfo', '100644,%s,%s' % (blob, p), env=env)
