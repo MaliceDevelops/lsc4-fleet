@@ -36,6 +36,12 @@
 <details><summary>M03 · 44 offline tests passed · Historical export compatibility issue</summary>
 <p>At <a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/91">PR #91</a> commit <code>2a7d201</code>, six exporter tests and 38 helper tests passed. The new reader requires attempt IDs and terminal outcomes. On a read-only snapshot of the local cappu call log it skipped 57,250 rows and retained only 1,388 queue events. Raw logs remain intact.</p>
 <p>Before adoption, preserve legacy calls in a separate unpaired group with unknown outcomes. Exclude them from termination rates. Test mixed old and new logs before comparing limits. No live improvement measured.</p></details>
+<details><summary>M07 · 9 of 12 synthetic targets solved without a model · Live impact unmeasured</summary>
+<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/94">PR #94</a> passed five focused tests. In a repeat of the synthetic evaluation, 13 probes produced nine accepted fixtures and four misses. Changing the pinned image prevented all probes.</p>
+<p>The test substitutes a scripted model and compiler, assumes ten seconds per reply and half a second per probe, and compares standard with combined beta. To isolate M07, compare combined beta with and without family probes on the same real targets up to 128 bytes, using the stock verifier.</p></details>
+<details><summary>M11 · No duplicate cache misses · Skip additional caching</summary>
+<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/90">PR #90</a> passed nine focused tests. The replay reproduced 490 alignment calls, 80 unique keys and 80 misses. The existing cache handled every repeat in this workload. No runtime change was made.</p>
+<p>First-pass alignment remains worth profiling. An 8 KiB repeated-opcode fixture took about 234 ms for alignment in a three-iteration rerun. This excludes model and compiler latency. Measure first-pass cost on real rows before changing the algorithm.</p></details>
 <div class="scroll" tabindex="0" role="region" aria-label="Experiment results">
 <table><thead><tr><th>Rank</th><th>Experiment</th><th>EXACT</th><th>Gained / lost</th><th>EXACT / h</th><th>Δ per hour</th><th>Change</th></tr></thead>
 <tbody id="standings"></tbody><tfoot id="total"></tfoot></table></div>
@@ -92,6 +98,31 @@
   "version": 3,
   "benchmarks": [],
   "offlineTests": [
+    {
+      "id": "M07",
+      "pr": 94,
+      "commit": "771cad7f872605602d940e962840e91e8de11c61",
+      "testsPassed": 5,
+      "kind": "synthetic targets with a mocked compiler and scripted model",
+      "eligibleForRanking": false,
+      "rows": 12,
+      "zeroModelFixtureWins": 9,
+      "probes": 13,
+      "failedProbes": 4
+    },
+    {
+      "id": "M11",
+      "pr": 90,
+      "commit": "2b2a20a47cf9648fa79c258731cc8ec6f9f401b4",
+      "testsPassed": 9,
+      "kind": "offline alignment cache benchmark",
+      "eligibleForRanking": false,
+      "calls": 490,
+      "uniqueKeys": 80,
+      "misses": 80,
+      "duplicateMisses": 0,
+      "decision": "Skip additional caching for this workload"
+    },
     {
       "id": "M01",
       "pr": 93,
