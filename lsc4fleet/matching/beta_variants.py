@@ -213,6 +213,7 @@ def _primitive_edits(src):
         return True
 
     start, prev_uninit, returned = j + 2, None, False
+    stmts = []   # (role, first token, ';' token, name, '=' offset) of each non-return statement, in order
     for end in [k for k in range(start, len(w) - 1) if w[k] == ';']:
         if start == end or returned:
             return []
@@ -238,22 +239,48 @@ def _primitive_edits(src):
                 if prev_uninit is not None:
                     swap('declaration-order', prev_uninit, start - 1, start, end)
                 prev_uninit = start
+                stmts.append(('uninit', start, end, name, eq))
             else:
                 if not expression(start + eq + 1, end):
                     return []
                 initialized.add(name)
                 prev_uninit = None
+                stmts.append(('init' if decl else 'assign', start, end, name, eq))
         start = end + 1
-    return edits if returned and start == len(w) - 1 else []
+    if not (returned and start == len(w) - 1):
+        return []
+    # Two operators on ADJACENT statements only, each changing one thing: where a local is declared, or whether
+    # its value is set at the declaration or by a later store. Nothing here reads a name it did not see initialized.
+    def idents(a, b):
+        return {x for x in w[a:b] if IDENT.fullmatch(x) and x not in RESERVED}
+    for p, q in zip(stmts, stmts[1:]):
+        if p[0] == 'init' and q[0] == 'assign':
+            # lifetime: `T t = e;` moves below the store `x = f;` when that store neither writes what e reads
+            # nor reads t. The declaration then starts later, with the same value.
+            t, x = p[3], q[3]
+            if x != t and x not in idents(p[1] + p[4] + 1, p[2]) and t not in idents(q[1] + q[4] + 1, q[2]):
+                swap('lifetime', p[1], p[2], q[1], q[2])
+        elif p[0] == 'uninit' and q[0] == 'assign' and p[3] == q[3] and q[4] + 1 < q[2] - q[1]:
+            # typed-init: `T t;` directly followed by `t = e;` becomes `T t = e;`, so the store happens at the
+            # declaration. Its expression can't name t (t was not yet initialised when the grammar read it).
+            lo, hi = toks[p[1]].start(), toks[q[2]].end()
+            if '/*' not in src[lo:hi] and '//' not in src[lo:hi]:
+                first, last = q[1] + q[4] + 1, q[2] - 1
+                text = '%s %s = %s;' % (' '.join(w[p[1]:p[2] - 1]), p[3], src[toks[first].start():toks[last].end()])
+                edits.append(('typed-init', lo, hi, text))
+    return edits
 
 
 def primitive_variants(src, *, kind, veto=None):
-    """At most ONE local (source, reason) for an observed 'unsigned-add-shift' or 'declaration-order' symptom.
+    """At most ONE local (source, reason) for an observed symptom: 'unsigned-add-shift' or 'declaration-order' (as
+    before), or the opt-in 'lifetime' (move an initialised local's declaration below an independent store) and
+    'typed-init' (set an uninitialised local's value at its declaration). Each changes one factor. Nothing calls
+    the two new kinds unless a caller names them.
 
     The caller picks the family from real evidence. No arbitrary C++ permutation or store reordering.
     Require the entire TU to fit the grammar, including the part after the candidate change.
     """
-    if kind not in ('unsigned-add-shift', 'declaration-order') or not _ok(src, veto):
+    if kind not in ('unsigned-add-shift', 'declaration-order', 'lifetime', 'typed-init') or not _ok(src, veto):
         return []
     for op, lo, hi, value in _primitive_edits(src):
         if op == kind:
