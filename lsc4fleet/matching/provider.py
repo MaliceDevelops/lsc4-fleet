@@ -9,7 +9,7 @@ from lsc4fleet.core import config
 def read_stream(lines):
     """The whole reply from a chat completion's server-sent events, in the shape a plain one has. Raises when it breaks
     off: half a file must never be compiled. A provider that ignores `stream` sends plain JSON, which is read as such."""
-    text, usage, finish, done, plain, events = [], {}, None, False, [], 0
+    text, usage, finish, done, plain, events, model = [], {}, None, False, [], 0, None
     for raw in lines:
         line = raw.decode('utf-8', 'replace').rstrip('\r\n')
         if not line.startswith('data:'):
@@ -23,6 +23,8 @@ def read_stream(lines):
         e = json.loads(data)
         if e.get('error'):
             raise RuntimeError('the reply broke off: %s' % str(e['error'])[:200])
+        if isinstance(e.get('model'), str):
+            model = e['model']
         for k, v in (e.get('usage') or {}).items():
             usage[k] = v if v is not None else usage.get(k)
         for c in e.get('choices') or []:
@@ -33,7 +35,10 @@ def read_stream(lines):
         return json.loads('\n'.join(plain))
     if not done or not finish:
         raise RuntimeError('the reply broke off after %d events' % events)
-    return {'choices': [{'message': {'content': ''.join(text)}, 'finish_reason': finish}], 'usage': usage}
+    out = {'choices': [{'message': {'content': ''.join(text)}, 'finish_reason': finish}], 'usage': usage}
+    if model is not None:
+        out['model'] = model
+    return out
 
 
 class Meter:

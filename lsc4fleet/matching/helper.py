@@ -354,13 +354,15 @@ def talk(w, wt, picked, guide, matched, won):
                 break
             common.helper_note(w, 'reply %d of %d on %s' % (turn, i['turns'], ' '.join(x.a for x in open_)))
             model_calls.CALLER.addr = open_[0].a   # (log_call: the Agents page's live view)
+            model_calls.CALLER.size = open_[0].size
+            model_calls.CALLER.variants = SOURCES - 1
             try:
                 reply = ask(w, msgs, usage)
             except Exception as e:
                 why = str(e) or type(e).__name__
                 break
             finally:
-                model_calls.CALLER.addr = None
+                model_calls.CALLER.addr = model_calls.CALLER.size = model_calls.CALLER.variants = None
             got, was = sections(reply, open_), {x.a: (x.s.best.rank, x.s.runs) for x in open_}
             notes = dict(zip([x.a for x in open_], ex.map(
                 lambda x: x.trial(wt, got[x.a]) if x.a in got else 'Your reply had no section for this function.', open_)))
