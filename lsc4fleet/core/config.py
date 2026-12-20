@@ -51,6 +51,7 @@ DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team
             'agents': [], 'report_to_map': False, 'held_popups': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'usage_cutoffs': {},   # remaining % at which subscription CLIs stop (cli_limits.WINDOWS)
             'browser': '',   # where start.cmd's window opens a page (browsers.NAMES); '': the default browser
+            'moonshot_trials': [],   # additional split trial for named Moonshot agents
             'moonshot_agents': [],   # opt in by agent name, only on the moonshot branch
             'update_channel': 'stable',   # Settings > Update follows: stable (the latest release) or beta (main) or moonshot
             'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
@@ -385,6 +386,8 @@ def workers(s=None):
                 d['url'] = None
             if a['name'] in (s.get('moonshot_agents') or []):
                 d['moonshot'] = True
+                if a['name'] in (s.get('moonshot_trials') or []):
+                    d['moonshot_trial'] = True
             out[w] = d
     return out
 

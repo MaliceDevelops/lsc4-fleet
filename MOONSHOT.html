@@ -27,6 +27,9 @@
 <label id="picker" hidden>Benchmark <select id="cohort"></select></label>
 <div class="metrics"><div><small>Measured</small><b id="measured">—</b>individual ideas</div><div><small>Control</small><b id="controlRate">—</b>EXACT / hour</div><div><small>Combined</small><b id="combinedRate">—</b>EXACT / hour</div><div><small>Total change</small><b id="lift">—</b><span id="delta">Combined vs control</span></div></div>
 <p id="sample" class="note" aria-live="polite">No paired benchmark yet. Earlier fleet logs provide context only.</p>
+<details open><summary>Second round &middot; Seven merged changes &middot; 170 integrated tests passed</summary>
+<p>For enrolled agents on <code>moonshot</code>, Search assigns functions of 2 KiB or larger by address. Group 0 keeps the branch defaults. Groups 1 through 4 each opt into one additional feature. The <code>trial_group</code> field records assignment even when a feature falls back. Compare actual activations and row difficulty before interpreting rates. These groups cover different functions and cannot establish paired gains.</p>
+<ul><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/97">M04 &middot; Regional assembly</a> &mdash; Group 1 on eligible cold starts</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/102">M05 &middot; Digest-bound edits</a> &mdash; Group 2 after a valid baseline, except on M13 cold starts</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/100">M06 &middot; Revisit scheduling</a> &mdash; Offline only. Replay delayed 1 of 8 wins and 66 improvements.</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/99">M08 &middot; Cross-visit memory</a> &mdash; Shared branch default. Six builds avoided in a 24-build simulation.</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/98">M10 &middot; Structural challengers</a> &mdash; Group 3 on eligible proposal turns</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/101">M12 &middot; Adaptive budgets</a> &mdash; Group 4 with up to eight extra builds. Replay funded only 2 of 40 requested builds at equal spend.</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/96">M13 &middot; Compact first drafts</a> &mdash; Shared on eligible cold starts outside regional assembly</li></ul></details>
 <details><summary>M01 · 36 metadata recoveries in 1,691 saved replies · Live impact unmeasured</summary>
 <p>At <a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/93">PR #93</a> commit <code>a075040</code>, replaying 211 local conversation files with recovery off and on yielded 36 recovered suffixes, one ambiguous rejection and 1,654 unchanged parser outputs. All 36 recoveries had compiler errors in the next original message. The expanded batch 13 sample had 23 recoveries across 224 large-row replies.</p>
 <p>Six focused tests passed, including repeated outside metadata. This replay compared parser outputs only. Recompile the recovered sources before crediting any valid builds or EXACT gains.</p></details>
@@ -115,7 +118,64 @@
 <p class="note"><strong>For agents</strong> · Read <code>script#moonshot-data</code> as JSON. Each task has a stable ID, numerical rank, scope, owner, dependencies, evidence, entry points, prompt and success measure. Select a task explicitly before implementing it.</p></section>
 <footer>LSC4 / MOONSHOT &nbsp; · &nbsp; Revision 4 &nbsp; · &nbsp; Static research snapshot &nbsp; · &nbsp; <a href="#results">Back to results ↑</a></footer></main>
 <script id="moonshot-data" type="application/json">{
-  "version": 4,
+  "version": 5,
+  "trial": {
+  "minBytes": 2048,
+  "groups": [
+    "defaults",
+    "M04",
+    "M05",
+    "M10",
+    "M12"
+  ],
+  "assignment": "(address // 4) % 5",
+  "integratedTestsPassed": 170,
+  "eligibleForRanking": false,
+  "merged": [
+    {
+      "id": "M04",
+      "pr": 97,
+      "name": "Regional assembly",
+      "notes": "Group 1 on eligible cold starts"
+    },
+    {
+      "id": "M05",
+      "pr": 102,
+      "name": "Digest-bound edits",
+      "notes": "Group 2 after a valid baseline, except on M13 cold starts"
+    },
+    {
+      "id": "M06",
+      "pr": 100,
+      "name": "Revisit scheduling",
+      "notes": "Offline only. Replay delayed 1 of 8 wins and 66 improvements."
+    },
+    {
+      "id": "M08",
+      "pr": 99,
+      "name": "Cross-visit memory",
+      "notes": "Shared branch default. Six builds avoided in a 24-build simulation."
+    },
+    {
+      "id": "M10",
+      "pr": 98,
+      "name": "Structural challengers",
+      "notes": "Group 3 on eligible proposal turns"
+    },
+    {
+      "id": "M12",
+      "pr": 101,
+      "name": "Adaptive budgets",
+      "notes": "Group 4 with up to eight extra builds. Replay funded only 2 of 40 requested builds at equal spend."
+    },
+    {
+      "id": "M13",
+      "pr": 96,
+      "name": "Compact first drafts",
+      "notes": "Shared on eligible cold starts outside regional assembly"
+    }
+  ]
+},
   "benchmarks": [],
   "offlineTests": [
     {

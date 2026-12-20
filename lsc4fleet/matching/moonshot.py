@@ -29,3 +29,20 @@ def row(info):
 
 def enabled(name):
     return os.environ.get(name, '1' if _active.get() else '0') == '1'
+
+
+def trial(info, addr, size):
+    """Stable address groups for explicitly enrolled agents. Group 0 uses branch defaults."""
+    if not (_active.get() and info.get('moonshot_trial') is True and int(size) >= 2048):
+        return info
+    group = (int(addr, 16) // 4) % 5
+    options = dict(info, trial_group=group)
+    if group == 1:
+        options['regional_assembly'] = True
+    elif group == 2:
+        options['edit_protocol'] = True
+    elif group == 3:
+        options['structural_challengers'] = True
+    elif group == 4 and info.get('adaptive_budget') is None:
+        options['adaptive_budget'] = 8
+    return options

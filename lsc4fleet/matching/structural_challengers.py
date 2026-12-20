@@ -40,7 +40,7 @@ def enabled(info=None, args=None):
         return bool(active)
     if args is not None and getattr(args, 'structural_challengers', None) is not None:
         return bool(args.structural_challengers)
-    return os.environ.get(ENV_VAR) == '1'
+    return os.environ.get(ENV_VAR, '1' if (info or {}).get('structural_challengers') is True else '0') == '1'
 
 
 def _call_token(mine_insn, game_insn, marked, why):

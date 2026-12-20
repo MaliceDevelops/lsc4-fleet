@@ -41,6 +41,24 @@ class MoonshotTests(unittest.TestCase):
             with patch.dict(os.environ, LSC4_COVERAGE_FEEDBACK='1'):
                 self.assertEqual(self.flags(), (False, True, False))
 
+    @patch.object(moonshot, 'on_branch', return_value=True)
+    def test_trial_groups(self, branch):
+        with patch.object(config, 'keys', return_value={}):
+            info = config.workers(dict(moonshot_agents=['a'], moonshot_trials=['a'],
+                                       agents=[dict(name='a', connect='direct')]))['a']
+        self.assertIs(moonshot.trial(info, '82000000', 2048), info)
+        with moonshot.row(info):
+            self.assertIs(moonshot.trial(info, '82000000', 2044), info)
+            rows = [moonshot.trial(info, '%08X' % a, 2048) for a in range(0x82000000, 0x82000014, 4)]
+            groups = {r['trial_group']: r for r in rows}
+            self.assertEqual(set(groups), set(range(5)))
+            self.assertTrue(groups[1]['regional_assembly'])
+            self.assertTrue(groups[2]['edit_protocol'])
+            self.assertTrue(groups[3]['structural_challengers'])
+            self.assertEqual(groups[4]['adaptive_budget'], 8)
+            self.assertIsNone(groups[0]['adaptive_budget'])
+            self.assertNotIn('trial_group', info)
+
     def test_settings_round_trip(self):
         with patch.object(config, 'write') as write:
             config.save({'moonshot_agents': ['a']})

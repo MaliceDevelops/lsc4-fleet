@@ -536,7 +536,7 @@ def preflight(args, row, best, files, most=cpu_preflight.MAX_BUILDS):
 
 def work_row(args, guide, matched, row):
     """One row from start to end: the same result as harness.work_row()."""
-    info = harness.BACKENDS.get(args.worker, {})
+    info = moonshot.trial(harness.BACKENDS.get(args.worker, {}), row[1], row[2])
     profile = config.harness_profile(info)
     beta = config.combined_beta(profile)
     cov = coverage_feedback.enabled(info, args)
@@ -581,7 +581,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     prior = getattr(args, 'prior', None) or {}
     cpu_started = carry.get('cpu_preflight_started', False)
     cpu_attempts, cpu_builds = carry.get('cpu_preflight_attempts', 0), carry.get('cpu_preflight_builds', 0)
-    model_calls.log_event(args, 'start', addr, n, best=best, out=best[4],   # (the portal's counts go on from carried)
+    assignment = {'trial_group': info['trial_group']} if 'trial_group' in info else {}
+    model_calls.log_event(args, 'start', addr, n, best=best, out=best[4], **assignment,   # (the portal's counts go on from carried)
                           **({'carried': [getattr(args, 'used', 0), carry.get('replies', 0)]} if carry else {}))
     if sibling_runs:
         model_calls.log_event(args, 'sibling_probe', addr, n, best=best, builds=sibling_runs)
@@ -927,6 +928,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
     r.update(cpu_counts)
     edit_counts = proto.counts() if proto else {}
     r.update(edit_counts)
+    r.update(assignment)
     harness.add_stacked(r, stacked)
     if skipped:
         r['skipped'] = skipped
@@ -936,7 +938,7 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False, challen
                 **beta_stats, **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
                                       'seed_probes', 'restarts',
                                       'local_runs', 'local', 'listings')}, **mem_counts, **cpu_counts, **adaptive,
-                **edit_counts)
+                **edit_counts, **assignment)
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)
