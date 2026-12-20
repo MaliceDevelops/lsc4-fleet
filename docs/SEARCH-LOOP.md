@@ -192,6 +192,7 @@ settings page. Events: `stall` (with `step` and `kind`) and `deep_effort`; a row
 | `runs` | by size | the compile budget per row, and as many replies. A row still ends early after a fifteenth of it (at least 6) in replies in a row without a new listing |
 | `early_stop` | empty | **Stop early after**: a row below 80% stops after this many compiles in a row without a better score, or after 100 compiles in all (this many, if more), and any row after 5 hours. A closer row keeps its whole budget: its next gain is often the match |
 | `local_tries` | 0 | the barrier compiles after a near miss; 0 turns them off |
+| `adaptive_budget` | off | set by hand. M12, rows of 2,048 bytes and up: in place of the stretch past the budget, grants of 8 compiles (12 after two gains) that progress has to earn, at most this many extra (`true`: 40, never more than half the budget), inside hard ceilings that count carried builds, seeds and CPU probes. `LSC4_ADAPTIVE_BUDGET=0` turns it off. [docs/M12-ADAPTIVE-BUDGETS.md](M12-ADAPTIVE-BUDGETS.md) |
 
 The PR states the budget that was used, counts every compile as a run, and names the rows a barrier settled.
 
