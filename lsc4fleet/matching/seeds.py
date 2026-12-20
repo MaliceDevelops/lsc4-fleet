@@ -132,24 +132,31 @@ def seed(args, addr, seen=None, *, sibling_row=None):
                 best = (compile_compare.rank(out), src, sym, flags, out)
             if exact:
                 return best
-    # Callers reserve one normal compile and supply the row's extent/pin only on an opted-in frontier row.
+    # Callers reserve normal compiles and supply the row's extent/pin only on an opted-in beta row.
     # Always try the ordinary prior, shared, and local seeds first; an exact prior never incurs another probe.
-    if (sibling_row and seen.get('sibling_budget', 1) > 0 and not seen.get('sibling_probes')
-            and beta_verifier.enabled()):
+    cap = min(3, seen.get('sibling_budget', 3))
+    if sibling_row and cap > 0 and not seen.get('sibling_probes') and beta_verifier.enabled():
         from lsc4fleet.matching import beta_sibling_seed
-        trial = beta_sibling_seed.candidate(args.wt, addr, *sibling_row)
-        if trial:
-            src, sym, flags, donor = trial
+        for src, sym, flags, donor in beta_sibling_seed.candidates(args.wt, addr, *sibling_row, limit=cap):
+            if seen.get('sibling_probes', 0) >= cap:
+                break
             key = (src.strip(), sym, flags)
-            if key not in files and not source_rules.banned(src) and source_rules.includes_ok(src):
-                seen['sibling_probes'], seen['sibling_donor'] = 1, donor
-                out = compile_compare.compile_text(args.wt, src, addr, sym, flags)
-                eq, total, exact = compile_compare.score(out)
-                if exact and (eq != total or 4 * total != sibling_row[0]):
-                    out = 'error: sibling comparison did not cover exactly the pinned function extent\n'
-                files[key] = out
-                if compile_compare.score(out)[1] and compile_compare.rank(out) > best[0]:
-                    best = (compile_compare.rank(out), src, sym, flags, out)
+            if (key in files or source_rules.banned(src) or not source_rules.includes_ok(src)
+                    or compile_compare.team_refused(args.wt, src, addr)):
+                continue
+            seen['sibling_probes'] = seen.get('sibling_probes', 0) + 1
+            seen.setdefault('sibling_donors', []).append(donor)
+            seen.setdefault('sibling_donor', donor)
+            out = compile_compare.compile_text(args.wt, src, addr, sym, flags)
+            eq, total, exact = compile_compare.score(out)
+            if exact and (eq != total or 4 * total != sibling_row[0]):
+                out = 'error: sibling comparison did not cover exactly the pinned function extent\n'
+            files[key] = out
+            if compile_compare.score(out)[1] and compile_compare.rank(out) > best[0]:
+                best = (compile_compare.rank(out), src, sym, flags, out)
+                seen['sibling_donor'] = donor
+            if compile_compare.score(out)[2]:
+                return best
     seen['attempts'] = attempts(*groups)
     return best
 
