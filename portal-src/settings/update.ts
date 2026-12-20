@@ -1,4 +1,4 @@
-// The Update card: the channel (Stable: the latest GitHub release; Beta: main), this copy's version against the newest
+// The Update card: the channel (Stable: the latest GitHub release; Beta: main, Moonshot: moonshot), this copy's version against the newest
 // on it, the changes in between, and Update now.
 // The server runs the update as a job (lsc4fleet/portal/updater.py) that ends by restarting the portal from the new
 // code; this page follows the job's log, then reloads once the new portal answers.
@@ -96,7 +96,7 @@ async function updateNow(): Promise<void> {
 
 /** A new channel: saved to settings.json at once (it changes only what this card shows), then checked again. */
 async function changeChannel(): Promise<void> {
-  const chosen: UpdateChannel = channel.value === 'beta' ? 'beta' : 'stable';
+  const chosen: UpdateChannel = channel.value as UpdateChannel;
   try {
     await callPortal('/api/settings', { update_channel: chosen });
   } catch (error) {

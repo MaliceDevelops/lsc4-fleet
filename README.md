@@ -157,10 +157,14 @@ the fleet once you say OK. Your part:
 ## Updating
 
 **Settings → Update** shows this copy's version, the newest on its channel and the changes in between (it asks
-GitHub when the page opens). **Stable (releases)**, the default, follows the latest GitHub release; **Beta (latest
-main)** follows main. **Update now** stops the workers as Stop fleet does, updates this folder from
-`github.com/MaliceDevelops/lsc4-fleet` (Stable: the release's zip, or in a git clone a checkout of its tag when that is
-a fast-forward; Beta: main's zip, or `git pull --ff-only` in a clone), runs pip only when `requirements.txt` changed,
+GitHub when the page opens). **Stable (releases)** follows the latest GitHub release by default. **Beta** follows `main`.
+**Moonshot** follows the experimental `moonshot` branch of the same repository. In a Git clone, check out the
+corresponding branch before using a branch channel. The updater keeps your selection and only fast-forwards that
+branch. A ZIP installation downloads the selected branch by commit ID. Stable uses the release ZIP or checks out
+the release tag in a clone when it is a fast-forward.
+
+**Update now** stops the workers, updates this folder from `github.com/MaliceDevelops/lsc4-fleet`,
+runs pip only when `requirements.txt` changed,
 and starts the app again, with the workers if they were running. `settings.json`,
 `keys.json`, `state/`, `.venv/` and files of yours that the repo doesn't have are never touched. Nothing updates by
 itself.

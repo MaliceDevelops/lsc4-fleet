@@ -419,8 +419,8 @@ export interface BrowserChoice {
   label: string;
 }
 
-/** Stable follows the latest GitHub release, Beta follows main. */
-export type UpdateChannel = 'stable' | 'beta';
+/** Stable follows the latest GitHub release, Beta follows main and Moonshot follows moonshot. */
+export type UpdateChannel = 'stable' | 'beta' | 'moonshot';
 
 /** /api/update (updater.check): this copy's version against the newest on its channel. */
 export interface UpdateView {
@@ -428,7 +428,7 @@ export interface UpdateView {
   current: string | null;   // the commit this copy runs; null: unknown (unpacked from a zip, never updated here)
   tag: string | null;       // the release tag this copy runs, if any
   git: boolean;             // a git clone: Update now updates with git
-  // the latest release (stable) or main's newest commit (beta); missing when there is none or GitHub couldn't be asked
+  // the latest release (stable) or the selected branch tip; missing when there is none or GitHub couldn't be asked
   newest?: { sha: string; date: string; tag?: string; title?: string; notes?: string };
   note?: string;            // stable with no release yet: what to do instead
   commits: string[];        // the titles of the commits from `current` to `newest`, newest first

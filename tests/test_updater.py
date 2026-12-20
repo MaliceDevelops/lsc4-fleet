@@ -167,6 +167,39 @@ class Update(unittest.TestCase):
 
 
 class Channel(unittest.TestCase):
+    def test_moonshot_tracks_only_its_own_branch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(updater.config, 'SETTINGS_FILE', tmp + '/settings.json'):
+            updater.settings_api.save_settings({'update_channel': 'moonshot'})
+            self.assertEqual(updater.channel(), 'moonshot')
+            sha = 'a' * 40
+            data = json.dumps({'sha': sha, 'commit': {'committer': {'date': 'today'}}})
+            with patch.object(updater, 'fetch', return_value=data) as fetch, patch.object(updater, 'current', return_value=sha):
+                self.assertEqual(updater.ask()['newest']['sha'], sha)
+                fetch.assert_called_once_with(updater.API + '/commits/moonshot')
+            url = 'https://github.com/' + updater.REPO
+            with patch.object(updater.config, 'git', side_effect=[url, 'main']):
+                with self.assertRaisesRegex(RuntimeError, 'checkout moonshot'):
+                    updater.git_ready('moonshot')
+            with patch.object(updater.config, 'git', side_effect=[url, 'moonshot', '']):
+                updater.git_ready('moonshot')
+
+    def test_moonshot_fetch_and_fast_forward(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree(tmp, MINE)
+            sha = 'a' * 40
+            from pathlib import Path
+            req = Path(tmp, 'requirements.txt').read_text()
+            replies = ['https://github.com/' + updater.REPO, 'moonshot', '', '', sha, req, '']
+            with patch.object(updater.config, 'HERE', tmp), patch.object(updater, 'is_git', return_value=True), \
+                 patch.object(updater, 'channel', return_value='moonshot'), patch.object(updater, 'current', return_value='b' * 40), \
+                 patch.object(updater.config, 'git', side_effect=replies) as git, patch.object(updater.config, 'write'), \
+                 patch.object(updater.settings_api, 'fleet_running', return_value=[]), patch.object(updater, 'restart'), \
+                 patch.object(updater.subprocess, 'run') as build:
+                build.return_value.returncode = 0
+                updater.update(lambda line: None)
+            self.assertEqual(git.call_args_list[3].args, ('fetch', '-q', 'origin', 'moonshot'))
+            self.assertEqual(git.call_args_list[-1].args, ('merge', '--ff-only', '-q', 'FETCH_HEAD'))
+
     def test_channel_saved_in_settings(self):
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(updater.config, 'SETTINGS_FILE', tmp + '/settings.json'):

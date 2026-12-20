@@ -283,8 +283,8 @@ def _save_settings(new):
     if 'usage_cutoffs' in new:
         s['usage_cutoffs'] = cli_limits.clean_cutoffs(new['usage_cutoffs'])
     if 'update_channel' in new:   # Settings > Update (updater.py) reads it when it checks
-        if new['update_channel'] not in ('stable', 'beta'):
-            raise ValueError('the update channel is stable or beta')
+        if new['update_channel'] not in ('stable', 'beta', 'moonshot'):
+            raise ValueError('the update channel is stable, beta or moonshot')
         s['update_channel'] = new['update_channel']
     if 'agents' in new:
         agents, seen = [], set()

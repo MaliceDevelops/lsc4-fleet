@@ -2,7 +2,7 @@
 // forms back into settings. Each form shows only the fields its connection and its job (claims, or helps another
 // agent) use; a change of those redraws the form (main.ts).
 
-import type { AgentSettings, Connect, Preset, Settings, SettingsView } from '../shared/api-types.js';
+import type { AgentSettings, Connect, Preset, Settings, SettingsView, UpdateChannel } from '../shared/api-types.js';
 import { baseName, defaultLabel, fieldDefaults, initialFields, matchesDefault } from './defaults.js';
 import { help } from '../shared/help.js';
 import { byId, query, queryAll } from '../shared/dom.js';
@@ -442,7 +442,7 @@ export function readForm(view: SettingsView): Settings {
   settings.held_popups = byId('held_popups', HTMLInputElement).checked;
   settings.browser = byId('browser', HTMLSelectElement).value;
   settings.stack_cpu = byId('stack_cpu', HTMLSelectElement).value;
-  settings.update_channel = byId('update-channel', HTMLSelectElement).value === 'beta' ? 'beta' : 'stable';
+  settings.update_channel = byId('update-channel', HTMLSelectElement).value as UpdateChannel;
   settings.agents = queryAll('.agent-form', HTMLElement).flatMap(form => {
     const saved = view.settings.agents[Number(form.dataset.i)];
     return saved ? [readAgent(form, saved)] : [];
