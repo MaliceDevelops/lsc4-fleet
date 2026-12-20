@@ -612,7 +612,7 @@ class RegionalSearchRoutingTests(unittest.TestCase):
             usage[1] += 40
             if calls['n'] == 1:
                 return '```cpp\n%s\n```\nsymbol: Sub_%s\nflags: /O2\n' % (skel, addr)
-            return '```region\n// body_%s\n```\n' % rids[0]
+            return '```region\n// body_%s\nSub_work();\n```\n' % rids[0]
 
         def fake_compile(wt, src, a, sym, flags):
             # Maliciously return EXACT even when unresolved markers are still present!
@@ -645,7 +645,8 @@ class RegionalSearchRoutingTests(unittest.TestCase):
         pkt, items = build_nested_loop_fixture(base)
         bmap = regional_assembly.extract_map(pkt)
         rids = [r.rid for r in bmap.regions]
-        r1_call_off = bmap.regions[0].calls[0][0]
+        # The bad R2 loses every call of both regions: a net loss, not a call the aligner paired elsewhere.
+        lost = tuple(off for reg in bmap.regions[:2] for off, _ in reg.calls)
         skel = '\n'.join(['// 0x82100000: skel', 'void Sub_82100000() {'] +
                          [regional_assembly.UNRESOLVED_FMT % rid for rid in rids] + ['}'])
 
@@ -664,15 +665,15 @@ class RegionalSearchRoutingTests(unittest.TestCase):
             if rid == rids[1]:
                 r2_attempts['n'] += 1
                 if r2_attempts['n'] == 1:
-                    return '```region\n// bad_%s_breaks_r1\n```\n' % rid
-            return '```region\n// good_%s\n```\n' % rid
+                    return '```region\n// bad_%s_breaks_r1\nSub_work();\n```\n' % rid
+            return '```region\n// good_%s\nSub_work();\n```\n' % rid
 
         def fake_compile(wt, src, a, sym, flags):
             done = {rid for rid in rids if ('// good_' + rid) in src or ('// bad_' + rid) in src}
             broken = '// bad_%s_breaks_r1' % rids[1] in src
             is_exact = (done == set(rids)) and not broken and not regional_assembly.contains_unresolved(src)
             return _stock_from_items(base, items, done, bmap, exact=is_exact,
-                                     drop_offsets=(r1_call_off,) if broken else ())
+                                     drop_offsets=lost if broken else ())
 
         r, _, exact_file, _, _ = self._run_search(pkt, items, addr, fake_ask, fake_compile)
         self.assertTrue(r['exact'])
@@ -704,7 +705,7 @@ class RegionalSearchRoutingTests(unittest.TestCase):
                 r1_tries['n'] += 1
                 if r1_tries['n'] == 1:
                     return '```region\n__asm { nop }\n```\n'
-            return '```region\n// clean_%s\n```\n' % rid
+            return '```region\n// clean_%s\nSub_work();\n```\n' % rid
 
         def fake_compile(wt, src, a, sym, flags):
             compiles.append(src)
@@ -754,8 +755,8 @@ class RegionalSearchRoutingTests(unittest.TestCase):
             usage[0] += 100
             usage[1] += 40
             if calls['n'] <= 2:
-                # Missing all but R1 -> invalid skeleton twice
-                return ('```cpp\nvoid Sub_82100000() { /* M04_UNRESOLVED_REGION: R1 */ }\n'
+                # Missing all but R1, and no definition of the named symbol to rebuild from -> invalid skeleton twice
+                return ('```cpp\nvoid other() { /* M04_UNRESOLVED_REGION: R1 */ }\n'
                         '```\nsymbol: Sub_82100000\nflags: /O2\n')
             # Standard Search takes over and succeeds
             return '```cpp\n// 0x82100000: standard\nvoid Sub_82100000() {}\n```\nsymbol: Sub_82100000\nflags: /O2\n'
@@ -785,7 +786,7 @@ class RegionalSearchRoutingTests(unittest.TestCase):
             if 'Step 1 (skeleton)' in p:
                 return '```cpp\n%s\n```\nsymbol: Sub_%s\nflags: /O2\n' % (skel, addr)
             if m := re.search(r'fill ONLY region (R\d+)', p):
-                return '```region\n// near_%s\n```\n' % m.group(1)
+                return '```region\n// near_%s\nSub_work();\n```\n' % m.group(1)
             # Standard Search receives the complete assembled draft and refines it to EXACT!
             self.assertIn('Regional assembly completed all', p)
             return ('```cpp\n// 0x82110000: refined_exact\nvoid Sub_82110000(int x) {}\n'
@@ -838,7 +839,7 @@ class RegionalSearchRoutingTests(unittest.TestCase):
                 if r2_tries['n'] == 1:
                     # Decompiler name refused by team_refused
                     return '```region\nint local_50 = 0;\n```\n'
-            return '```region\n// ok_%s\n```\n' % rid
+            return '```region\n// ok_%s\nSub_work();\n```\n' % rid
 
         def fake_compile(wt, src, a, sym, flags):
             self.assertNotIn('local_50', src)
@@ -924,7 +925,7 @@ class RegionalSearchRoutingTests(unittest.TestCase):
                 rid = m.group(1)
                 if rid == rids[1]:
                     return '```region\n// syntax_err\nundeclared_var = 1;\n```\n'
-                return '```region\n// ok_%s\n```\n' % rid
+                return '```region\n// ok_%s\nSub_work();\n```\n' % rid
             return ('```cpp\n// 0x82100000: fallback_exact\nvoid Sub_%s() {}\n'
                     '```\nsymbol: Sub_%s\nflags: /O2\n' % (addr, addr))
 
@@ -942,6 +943,171 @@ class RegionalSearchRoutingTests(unittest.TestCase):
         self.assertEqual(r['regional_fallback'], 'region-failed:' + rids[1])
         self.assertEqual(r['regional_regions_completed'], 1)
         self.assertEqual(sum(m['role'] == 'assistant' for m in log_data), r['replies'])
+
+
+class SourceHelperTests(unittest.TestCase):
+    """The source-level failures of the 2026-12-19 trial, each reduced to its shape."""
+    marker = staticmethod(lambda rid: regional_assembly.UNRESOLVED_FMT % rid)
+
+    def test_hollow_bodies(self):
+        for body in ('{\n}', '{\n  /* clamp heading; placeholder */\n}', '// later', '(void)f27; (void) f28;', 'L_82100010:\n;',
+                     '{ ; }'):
+            self.assertTrue(regional_assembly.is_hollow(body), body)
+            self.assertIn('holds no code', regional_assembly.parse_region_reply('```region\n%s\n```' % body)[3])
+        for body in ('return;', 'x = 1;', 'Sub_82100000();', 'if (a) { }', 'switch (a) { default: break; }', 'f("//");'):
+            self.assertFalse(regional_assembly.is_hollow(body), body)
+
+    def test_scaffold_supplies_only_what_missing_regions_will(self):
+        # 82542F80 and 823139F8: the return is in the last region (C4716)
+        src = 'int Sub_1(int a) {\n%s\n%s\n}\n' % (self.marker('R1'), self.marker('R2'))
+        self.assertTrue(regional_assembly.scaffold_partial(src, 'Sub_1').endswith('    return 0;\n}\n'))
+        # 8222F3C0: a label before an unresolved region (C2143); and a goto into one (C2094)
+        src = 'void Sub_1(int a) {\nif (a) goto L_2;\nif (!a) goto L_9;\nL_2:\n%s\n}\n' % self.marker('R2')
+        out = regional_assembly.scaffold_partial(src, 'Sub_1')
+        self.assertIn(self.marker('R2') + ' ;', out)
+        self.assertIn('L_9: ;', out)
+        self.assertNotIn('L_2: ;', out)
+        self.assertNotIn('return 0;', out)
+        self.assertTrue(regional_assembly.contains_unresolved(out))
+        # pointers return 0 too; an unknown type (maybe a struct) is left to cl
+        for ret, has in (('Foo*', True), ('unsigned __int64', True), ('Vec3', False), ('void', False)):
+            src = '%s Sub_1()\n{\n%s\n}\n' % (ret, self.marker('R1'))
+            self.assertEqual('return 0;' in regional_assembly.scaffold_partial(src, 'Sub_1'), has, ret)
+        # a finished file is never touched
+        done = 'int Sub_1() {\n}\n'
+        self.assertEqual(regional_assembly.scaffold_partial(done, 'Sub_1'), done)
+
+    def test_salvage_keeps_declarations_and_places_each_marker_once(self):
+        bmap = types.SimpleNamespace(regions=[types.SimpleNamespace(rid='R%d' % i) for i in (1, 2, 3)])
+        src = ('// 0x1: thing\nstruct S { int field_0; };\nextern float g_1;\nint Sub_1(S* s)\n{\n  goto L_A;\nL_A:\n  %s\n  { %s }\n}\n'
+               % (self.marker('R2'), self.marker('R2')))
+        self.assertEqual(regional_assembly.validate_skeleton(src, bmap)[0], 'invalid')
+        out = regional_assembly.salvage_skeleton(src, 'Sub_1', bmap)
+        self.assertEqual(regional_assembly.validate_skeleton(out, bmap)[0], 'ok')
+        self.assertIn('struct S { int field_0; };\nextern float g_1;', out)
+        self.assertIn('int Sub_1(S* s)\n{', out)
+        self.assertNotIn('L_A', out)
+        self.assertEqual(out.count(regional_assembly.DECL_MARKER), 1)
+        self.assertEqual(regional_assembly.salvage_skeleton(src, 'Sub_2', bmap), '')
+
+    def test_declarations_extend_structs_and_keep_types(self):
+        skel = ('// 0x1: thing\nstruct Ent {\n  char pad_0[0x28];\n  int field_28;\n};\nextern float g_1[];\nvoid Sub_2(int);\n%s\n'
+                'void Sub_1(Ent* e) {\n%s\n}\n' % (regional_assembly.DECL_MARKER, self.marker('R1')))
+        # 82542F80 R7: a later region needs one more field of a struct declared before
+        grown = 'struct Ent { char pad_0[0x28]; int field_28; char pad_2C[0x1B8]; float field_1E4; };'
+        out, notes = regional_assembly.merge_declarations(skel, grown + '\nextern int g_7;\nextern int g_7;', 'Sub_1')
+        self.assertEqual((out.count('struct Ent {'), out.count('extern int g_7;'), notes), (1, 1, []))
+        self.assertIn('field_1E4', out)
+        self.assertLess(out.index('g_7'), out.index('void Sub_1('))
+        # a definition that would break finished regions is refused, and said so
+        out, notes = regional_assembly.merge_declarations(skel, 'struct Ent { float field_4; };', 'Sub_1')
+        self.assertEqual(out, skel)
+        self.assertIn('drops field_28', notes[0])
+        # 829925B8 R4: redeclared with another type (C2371, C2732)
+        out, notes = regional_assembly.merge_declarations(skel, 'extern int* g_1;\nextern "C" int Sub_2(void*);', 'Sub_1')
+        self.assertEqual(out, skel)
+        self.assertEqual(len(notes), 2)
+        self.assertIn('extern float g_1[];', notes[0])
+
+    def test_cross_region_locals_are_declared_once_at_the_top(self):
+        skel = 'void Sub_1(int a, int r31) {\n    int r30;\n%s\n}\n' % self.marker('R1')
+        text = regional_assembly.parse_locals('```locals\nint r28;\nint r30;\nint r31;\nfloat f1, f2;\n```\n```region\nr28 = a;\n```')
+        out = regional_assembly.add_locals(skel, text, 'Sub_1')
+        self.assertEqual([out.count(x) for x in ('int r28;', 'int r30;', 'int r31', 'float f1, f2;')], [1, 1, 1, 1])
+        self.assertLess(out.index('int r28;'), out.index(self.marker('R1')))
+        self.assertEqual(regional_assembly.parse_locals('```locals\n%s\n```' % self.marker('R1')), '')
+
+    def test_retry_corrections_win_over_the_failed_attempt(self):
+        failed = 'extern int* g_1;\nvoid Sub_2(int);\nvoid Sub_3(int);\nextern int g_bad[;'
+        out = regional_assembly.carry_over(failed, 'extern float g_1[];', 'Sub_2(g_1[0]);')
+        self.assertEqual(out, 'void Sub_2(int);\nextern float g_1[];')
+        self.assertEqual(regional_assembly.carry_over('', '', 'x = 1;'), '')
+
+    def test_errors_quote_the_assembled_line(self):
+        out = '1.cpp(2) : error C2039: x\n        1.cpp(1) : see declaration\n1.cpp(2) : error C2065: y\n1.cpp(99) : error C1: z\n'
+        said = regional_assembly._error_lines(out, 'struct S;\n  e->field_1E4 = 0;\n')
+        self.assertEqual(said, '\nThose lines of the assembled file:\n(2) e->field_1E4 = 0;')
+
+
+class RegionCompletenessTests(unittest.TestCase):
+    """Whole-loop behavior for what the trial showed: hollow and thin regions, and a retry that counts on its declarations."""
+    setUp, _run_search = RegionalSearchRoutingTests.setUp, RegionalSearchRoutingTests._run_search
+
+    def _setup(self, reply_for, compile_hook=None):
+        base = 0x82110000
+        addr = '%08X' % base
+        pkt, items = build_jump_table_fixture(base, n_arms=6)
+        bmap = regional_assembly.extract_map(pkt)
+        rids = [r.rid for r in bmap.regions]
+        skel = '\n'.join(['// 0x82110000: skel', 'void Sub_82110000(int x) {'] +
+                         [regional_assembly.UNRESOLVED_FMT % rid for rid in rids] + ['}'])
+        tries, prompts = {}, []
+
+        def ask(worker, msgs, usage, **kw):
+            p = msgs[-1]['content']
+            prompts.append(p)
+            if 'Step 1 (skeleton)' in p:
+                return '```cpp\n%s\n```\nsymbol: Sub_%s\nflags: /O2\n' % (skel, addr)
+            if not (m := re.search(r'fill ONLY region (R\d+)', p)):
+                return ''
+            rid = m.group(1)
+            tries[rid] = tries.get(rid, 0) + 1
+            return reply_for(rids, rid, tries[rid]) or '```region\n// ok_%s\nSub_work();\n```\n' % rid
+
+        def compiled(wt, src, a, sym, flags):
+            if compile_hook and (bad := compile_hook(src)):
+                out = compile_compare.Run(bad)
+                out.verdict = (0, 0, False)
+                return out
+            done = {rid for rid in rids if '// ok_%s\n' % rid in src}
+            return _stock_from_items(base, items, done, bmap, exact=done == set(rids))
+
+        r, events, *_ = self._run_search(pkt, items, addr, ask, compiled)
+        return r, events, tries, prompts, rids
+
+    def test_hollow_region_is_refused_before_compiling(self):
+        r, events, tries, prompts, rids = self._setup(
+            lambda rids, rid, n: '```region\n{\n}\n```\n' if rid == rids[1] and n == 1 else '')
+        self.assertTrue(r['exact'])
+        self.assertEqual((r['regional_hollow_replies'], r['regional_thin_regions'], tries[rids[1]]), (1, 0, 2))
+        self.assertEqual(r['runs'], len(rids) + 1)
+        self.assertTrue(any('holds no code' in p for p in prompts))
+
+    def test_always_hollow_region_never_counts_as_completed(self):
+        r, *_, rids = self._setup(lambda rids, rid, n: '```region\n{ }\n```\n' if rid == rids[1] else '')
+        self.assertFalse(r['exact'])
+        self.assertEqual(r['regional_fallback'], 'region-failed:' + rids[1])
+        self.assertEqual(r['regional_regions_completed'], 1)
+
+    def test_thin_region_gets_one_retry_then_goes_on(self):
+        thin = lambda rids, rid, n: '```region\n// stub\nSub_work();\n```\n' if rid == rids[1] else ''
+        r, _, tries, prompts, rids = self._setup(thin)
+        self.assertEqual((tries[rids[1]], r['regional_thin_regions'], r['regional_fallback']), (2, 1, ''))
+        self.assertEqual(r['regional_regions_completed'], len(rids))
+        self.assertEqual(r['regional_complete_compilations'], 1)
+        self.assertTrue(any('added only 0 instructions' in p for p in prompts))
+        # a retry that is worse still leaves the thin build
+        r, *_ = self._setup(lambda rids, rid, n: ('' if rid != rids[1] else thin(rids, rid, n) if n == 1 else '```region\n```\n'))
+        self.assertEqual((r['regional_thin_regions'], r['regional_fallback']), (1, ''))
+
+    def test_failed_attempts_declarations_reach_the_retry(self):
+        # 82542F80 R7: the retry used a prototype its rolled-back first attempt had declared
+        def reply(rids, rid, n):
+            if rid != rids[-1]:
+                return ''
+            decl = '```declarations\nvoid Sub_82371000(int);\n```\n' if n == 1 else ''
+            return decl + '```region\n// ok_%s\nSub_82371000(%s);\n```\n' % (rid, 'bad' if n == 1 else '1')
+
+        def hook(src):
+            if 'Sub_82371000(bad)' in src:
+                return "82110000.cpp(%d) : error C2065: 'bad' : undeclared identifier\n" % (
+                    1 + src[:src.index('Sub_82371000(bad)')].count('\n'))
+            if 'Sub_82371000(1)' in src and 'void Sub_82371000(int);' not in src:
+                return "82110000.cpp(3) : error C3861: 'Sub_82371000': identifier not found\n"
+        r, _, tries, prompts, rids = self._setup(reply, hook)
+        self.assertTrue(r['exact'])
+        self.assertEqual(tries[rids[-1]], 2)
+        self.assertTrue(any('Sub_82371000(bad);' in p and 'Those lines' in p for p in prompts))
 
 
 class PairedOfflineBenchmarkTests(unittest.TestCase):
@@ -1003,7 +1169,7 @@ class PairedOfflineBenchmarkTests(unittest.TestCase):
                         if m := re.search(r'fill ONLY region (R\d+)', p):
                             usage[0] += 320
                             usage[1] += 140
-                            return '```region\n// sec_%s\n```\n' % m.group(1)
+                            return '```region\n// sec_%s\nSub_work();\n```\n' % m.group(1)
                         # Single-file cold model under M02 alone: can add ~1 region per full-file reprint
                         # (higher output tokens per reply, and stalls on complex 5+ region functions before full).
                         usage[0] += 500
