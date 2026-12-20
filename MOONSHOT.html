@@ -27,6 +27,9 @@
 <label id="picker" hidden>Benchmark <select id="cohort"></select></label>
 <div class="metrics"><div><small>Measured</small><b id="measured">—</b>individual ideas</div><div><small>Control</small><b id="controlRate">—</b>EXACT / hour</div><div><small>Combined</small><b id="combinedRate">—</b>EXACT / hour</div><div><small>Total change</small><b id="lift">—</b><span id="delta">Combined vs control</span></div></div>
 <p id="sample" class="note" aria-live="polite">No paired benchmark yet. Earlier fleet logs provide context only.</p>
+<details><summary>M02 · 12 offline tests passed · Live impact unmeasured</summary>
+<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/92">PR #92</a> adds opt-in feedback on missing behavior. At commit <code>7aa132e</code>, both loops reached 80% anchor coverage in 3.0 simulated seconds versus 7.5 on six synthetic large rows per loop. Search reached the simulated verdict on 6/6 versus 0/6. The single-file loop reached 6/6 in both arms. Short fixtures stayed at 6/6 in both loops.</p>
+<p>The stub explicitly advances on the new wording and can stall on register advice. These tests verify the feedback path. They cannot estimate actual Flash performance. Keep M02 unranked until a paired live run with stock verification.</p></details>
 <div class="scroll" tabindex="0" role="region" aria-label="Experiment results">
 <table><thead><tr><th>Rank</th><th>Experiment</th><th>EXACT</th><th>Gained / lost</th><th>EXACT / h</th><th>Δ per hour</th><th>Change</th></tr></thead>
 <tbody id="standings"></tbody><tfoot id="total"></tfoot></table></div>
@@ -82,6 +85,19 @@
 <script id="moonshot-data" type="application/json">{
   "version": 3,
   "benchmarks": [],
+  "offlineTests": [
+    {
+      "id": "M02",
+      "pr": 92,
+      "commit": "7aa132e107dae833df677a80d96dad489977d0da",
+      "testsPassed": 12,
+      "kind": "scripted model and compiler simulation",
+      "eligibleForRanking": false,
+      "largeRowsPerLoop": 6,
+      "controlSecondsTo80": 7.5,
+      "treatmentSecondsTo80": 3.0
+    }
+  ],
   "date": "2026-12-19",
   "status": "preliminary",
   "target": "DeepSeek V4.1 Flash 1017 (configured)",
