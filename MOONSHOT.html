@@ -27,6 +27,9 @@
 <label id="picker" hidden>Benchmark <select id="cohort"></select></label>
 <div class="metrics"><div><small>Measured</small><b id="measured">—</b>individual ideas</div><div><small>Control</small><b id="controlRate">—</b>EXACT / hour</div><div><small>Combined</small><b id="combinedRate">—</b>EXACT / hour</div><div><small>Total change</small><b id="lift">—</b><span id="delta">Combined vs control</span></div></div>
 <p id="sample" class="note" aria-live="polite">No paired benchmark yet. Earlier fleet logs provide context only.</p>
+<details><summary>M01 · 36 metadata recoveries in 1,691 saved replies · Live impact unmeasured</summary>
+<p>At <a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/93">PR #93</a> commit <code>a075040</code>, replaying 211 local conversation files with recovery off and on yielded 36 recovered suffixes, one ambiguous rejection and 1,654 unchanged parser outputs. All 36 recoveries had compiler errors in the next original message. The expanded batch 13 sample had 23 recoveries across 224 large-row replies.</p>
+<p>Six focused tests passed, including repeated outside metadata. This replay compared parser outputs only. Recompile the recovered sources before crediting any valid builds or EXACT gains.</p></details>
 <details><summary>M02 · 12 offline tests passed · Live impact unmeasured</summary>
 <p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/92">PR #92</a> adds opt-in feedback on missing behavior. At commit <code>7aa132e</code>, both loops reached 80% anchor coverage in 3.0 simulated seconds versus 7.5 on six synthetic large rows per loop. Search reached the simulated verdict on 6/6 versus 0/6. The single-file loop reached 6/6 in both arms. Short fixtures stayed at 6/6 in both loops.</p>
 <p>The stub explicitly advances on the new wording and can stall on register advice. These tests verify the feedback path. They cannot estimate actual Flash performance. Keep M02 unranked until a paired live run with stock verification.</p></details>
@@ -89,6 +92,18 @@
   "version": 3,
   "benchmarks": [],
   "offlineTests": [
+    {
+      "id": "M01",
+      "pr": 93,
+      "commit": "a075040e2e5c24baaf909df2727deb3c88adf6bf",
+      "testsPassed": 6,
+      "kind": "saved reply parser replay",
+      "eligibleForRanking": false,
+      "replies": 1691,
+      "recovered": 36,
+      "unchanged": 1654,
+      "ambiguous": 1
+    },
     {
       "id": "M03",
       "pr": 91,
