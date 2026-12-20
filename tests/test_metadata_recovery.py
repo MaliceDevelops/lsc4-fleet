@@ -33,6 +33,8 @@ FIXTURES = [
     ('labels in the code stay', '```cpp\n' + LABEL + 'symbol: Sub_1\n```', LABEL, 'Sub_1', '/O2', 'recovered'),
     ('symbol outside disagrees', 'symbol: Sub_2\n```cpp\n' + BODY + 'symbol: Sub_1\n```', None, None, '/O2', 'ambiguous'),
     ('flags outside disagree', 'flags: /O2\n```cpp\n' + BODY + 'symbol: Sub_1\nflags: /O1\n```', None, None, '/O2', 'ambiguous'),
+    ('conflicting outside flags', 'flags: /O1\nflags: /O2\n```cpp\n' + BODY + 'symbol: Sub_1\n```', None, None, '/O2', 'ambiguous'),
+    ('repeated outside symbol', 'symbol: Sub_1\nsymbol: Sub_1\n```cpp\n' + BODY + 'symbol: Sub_1\n```', None, None, '/O2', 'ambiguous'),
     ('two symbol lines', '```cpp\n' + BODY + 'symbol: Sub_1\nsymbol: Sub_1\n```', None, None, '/O2', 'ambiguous'),
     ('two flags lines', '```cpp\n' + BODY + 'symbol: Sub_1\nflags: /O1\nflags: /O2\n```', None, None, '/O2', 'ambiguous'),
     ('no code left', '```cpp\nsymbol: Sub_1\n```', None, None, '/O2', 'ambiguous'),
@@ -75,7 +77,7 @@ class Tests(unittest.TestCase):
     def test_counts(self):
         counts = replay(True)
         self.assertEqual(counts['recovered valid builds'], 11)
-        self.assertEqual(counts['ambiguous rejects'], 5)
+        self.assertEqual(counts['ambiguous rejects'], 7)
         self.assertEqual(counts['unchanged valid replies'], 4)
 
     def test_zero_changes_to_valid_source(self):

@@ -214,6 +214,8 @@ def recover_reply(text):
         return None, None, '/O2', 'ambiguous'
     outside = text[:blocks[-1].start()] + text[blocks[-1].end():]
     out_syms, out_flags = SYMBOL_OUT.findall(outside), FLAGS_OUT.findall(outside)
+    if len(out_flags) > 1 or len(out_syms) > 1:
+        return None, None, '/O2', 'ambiguous'
     if any(s != isym for s in out_syms) or (iflags and any(f != iflags for f in out_flags)):
         return None, None, '/O2', 'ambiguous'
     return code, isym, iflags or (out_flags[0] if out_flags else '/O2'), 'recovered'
