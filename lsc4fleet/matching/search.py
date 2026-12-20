@@ -22,7 +22,7 @@ from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness, moonshot
 from lsc4fleet.matching import (beta_variants, beta_verifier, coverage_feedback, cpu_preflight, harness_feedback,
-                                one_shot_initial, stall_ladder, tricks)
+                                one_shot_initial, regional_assembly, stall_ladder, tricks)
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -576,11 +576,14 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     s.runs += sibling_runs
     if carry:
         s.rose = -carry.get('flat', 0)
+    regional_stats = {}
     one_shot_active, one_shot_target, one_shot_prompt_chars = False, None, 0
     one_shot_retries, one_shot_retry_prompt_chars, first_compile = 0, None, None
     pending_retry = False
     if not exact:
-        one_shot_cold = (one_shot_initial.enabled(info, args)
+        regional = (not skipped and regional_assembly.enabled(info, args)
+                    and not (carry or prior or used or replies or sibling_runs or cpu_started))
+        one_shot_cold = (not regional and one_shot_initial.enabled(info, args)
                          and one_shot_initial.eligible(size, best=best[1], carry=carry, prior=prior, used=used,
                                                        replies=replies, seeds=sibling_runs,
                                                        cpu_started=cpu_started, note=note))
@@ -595,6 +598,12 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
             talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', ''))
         if s.best:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet, coverage=cov)
+        if regional:
+            best, exact, replies, regional_stats = regional_assembly.run(
+                args, row, info, packet, guide, s, talk, best, files, usage,
+                limit=limit, most=most, replies=replies, used=used, t0=t0,
+                frontier=frontier, cov=cov, note=note, out_dir=d,
+                seen_attempts=seen.get('attempts', ''))
     while not exact and not skipped and replies < most and quiet < stale and blank < 3:
         if early := hopeless(s, info.get('early_stop'), time.time() - t0, used):
             break
@@ -780,6 +789,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(talk.log, f, indent=1)
     eq, tot, exact = compile_compare.score(best[4])
+    if exact and regional_assembly.contains_unresolved(best[1]):
+        exact = False
     r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used + cpu_builds, sym=best[2], flags=best[3],
              src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
              harness_profile=profile, related_fixes=hints.picked, rust_chars=rust_chars,
@@ -794,6 +805,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     if cov:
         r.update(coverage_feedback=True, cov_80_runs=s.cov_80[0] if s.cov_80 else None,
                  cov_80_secs=s.cov_80[1] if s.cov_80 else None)
+    if regional_stats:
+        r.update(regional_stats)
     if one_shot_active:
         r.update(one_shot_initial=True, one_shot_prompt_chars=one_shot_prompt_chars,
                  one_shot_retry_prompt_chars=one_shot_retry_prompt_chars, one_shot_retries=one_shot_retries,
