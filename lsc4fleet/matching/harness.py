@@ -25,7 +25,8 @@ matches.csv line inserted in address order, and the row committed alone with the
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
-from lsc4fleet.matching import beta_verifier, claude_sessions, cli_limits, compile_compare, cpu_preflight
+from lsc4fleet.matching import (beta_verifier, claude_sessions, cli_limits, compile_compare, coverage_feedback,
+                                cpu_preflight)
 from lsc4fleet.matching import harness_feedback, model_calls
 from lsc4fleet.matching import row_commit, rust_context, seeds, siblings, stack_search, tricks
 from lsc4fleet.core import source_rules
@@ -98,13 +99,133 @@ The repo's guide, HOW-TO-MATCH.md:
 SYMBOL = r'[A-Za-z_?][\w:~?@$]*'
 
 
-def parse_reply(text):
-    """(source, symbol, flags) from a model reply; source or symbol None when missing."""
+# M01: some replies put their `symbol:` and `flags:` lines inside the final C++ fence, after the source. Those lines are not
+# C++, so the reply never compiles (20 of 118 saved replies in the sample). Opt-in with LSC4_RECOVER_METADATA=1: a trailing
+# symbol line, with an optional flags line, in plain code at the end of the final fence is removed and read as the reply's
+# metadata. A conflict with metadata outside the fence, a repeated line, or no code left is an ambiguous reject. With the
+# setting off, or with no such suffix, a reply is read exactly as before.
+FENCE = re.compile(r'```(?:cpp|c\+\+|c)?[ \t]*\n(.*?)```', re.S)
+SYMBOL_OUT = re.compile(r'symbol:\s*`?(%s)`?' % SYMBOL)
+FLAGS_OUT = re.compile(r'flags:\s*`?(%s)`?' % tools_hold.FLAGS.pattern)
+SYMBOL_LINE = re.compile(r'symbol:[ \t]*`?(%s)`?' % SYMBOL)
+FLAGS_LINE = re.compile(r'flags:[ \t]*`?(%s)`?' % tools_hold.FLAGS.pattern)
+_TOKEN = re.compile(r"[^\W\d]\w*|\.?\d(?:[eEpP][+-]|'?[\w.])*")   # a name or a number: 1'000 is not a char literal
+_RAW_PREFIX = re.compile(r'(?<!\w)(?:u8|[uUL])?R$')
+_DELIM = re.compile(r'[^ ()\\\t\r\n]{0,16}')
+
+
+def recovery_on():
+    return os.environ.get('LSC4_RECOVER_METADATA') == '1'
+
+
+def _code_starts(src):
+    """Offsets of the lines of src that begin in plain code: outside comments, strings, char literals and raw strings,
+    and not continued from a line that ends in a backslash."""
+    starts, state, closer = set(), 'code', ''
+    i, n, line_start, spliced = 0, len(src), True, False
+    while i < n:
+        c = src[i]
+        if line_start:
+            line_start = False
+            if state == 'code' and not spliced:
+                starts.add(i)
+        if c == '\n':
+            j = i - 1
+            if j >= 0 and src[j] == '\r':
+                j -= 1
+            spliced = j >= 0 and src[j] == '\\'
+            if not spliced and state in ('line', 'str', 'chr'):   # these end at the line's end
+                state = 'code'
+            line_start = True
+            i += 1
+        elif state == 'code':
+            if src.startswith('//', i):
+                state, i = 'line', i + 2
+            elif src.startswith('/*', i):
+                state, i = 'block', i + 2
+            elif c == '"' and _RAW_PREFIX.search(src[max(0, i - 4):i]) and (k := src.find('(', i + 1, i + 18)) >= 0 \
+                    and _DELIM.fullmatch(src[i + 1:k]):
+                state, closer, i = 'raw', ')' + src[i + 1:k] + '"', k + 1   # R"delim( ... )delim"
+            elif c in '"\'':
+                state, i = ('str' if c == '"' else 'chr'), i + 1
+            else:
+                m = _TOKEN.match(src, i)
+                i = m.end() if m else i + 1
+        elif state == 'line':
+            i += 1
+        elif state == 'block':
+            state, i = ('code', i + 2) if src.startswith('*/', i) else ('block', i + 1)
+        elif state == 'raw':
+            state, i = ('code', i + len(closer)) if src.startswith(closer, i) else ('raw', i + 1)
+        else:   # a string or char literal
+            if c == '\\':
+                i += 1 if i + 1 < n and src[i + 1] in '\r\n' else 2   # a backslash at a line's end splices, as the newline handler sees
+            else:
+                if c == ('"' if state == 'str' else "'"):
+                    state = 'code'
+                i += 1
+    return starts
+
+
+def _trailing(body):
+    """(status, code, symbol, flags) for the metadata lines ending a fence's body. status is 'none' when there is no
+    trailing symbol line, 'ambiguous' when a line repeats or no code is left, else 'recovered'."""
+    lines = body.splitlines(keepends=True)
+    offs = [0]
+    for line in lines:
+        offs.append(offs[-1] + len(line))
+    starts = _code_starts(body)
+    syms, flags, region, k = [], [], None, len(lines)
+    while k:
+        text = lines[k - 1].strip()
+        if not text:
+            k -= 1
+            continue
+        s, f = SYMBOL_LINE.fullmatch(text), FLAGS_LINE.fullmatch(text)
+        if not (s or f) or offs[k - 1] not in starts:
+            break
+        if s:
+            syms.append(s.group(1))
+        else:
+            flags.append(f.group(1))
+        region = offs[k - 1]
+        k -= 1
+    if not syms:
+        return 'none', None, None, None
+    code = body[:region]
+    if len(syms) > 1 or len(flags) > 1 or not code.strip():
+        return 'ambiguous', None, None, None
+    return 'recovered', code, syms[0], (flags[0] if flags else None)
+
+
+def recover_reply(text):
+    """(source, symbol, flags, status) from a model reply. status: 'plain' (read as before), 'recovered' (metadata lines
+    were taken out of the final fence) or 'ambiguous' (rejected: source and symbol are None)."""
     text = re.sub(r'```(?:variant|json)[ \t]*\n.*?```', '', text, flags=re.S)   # search.py's edits of the block
-    blocks = re.findall(r'```(?:cpp|c\+\+|c)?[ \t]*\n(.*?)```', text, re.S)
-    sym = re.search(r'symbol:\s*`?(%s)`?' % SYMBOL, text)
-    fl = re.search(r'flags:\s*`?(%s)`?' % tools_hold.FLAGS.pattern, text)
-    return (blocks[-1] if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2')
+    blocks = list(FENCE.finditer(text))
+    sym = SYMBOL_OUT.search(text)
+    fl = FLAGS_OUT.search(text)
+    plain = (blocks[-1].group(1) if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2'), 'plain'
+    if not blocks or not recovery_on():
+        return plain
+    status, code, isym, iflags = _trailing(blocks[-1].group(1))
+    if status == 'none':
+        return plain
+    if status == 'ambiguous':
+        return None, None, '/O2', 'ambiguous'
+    outside = text[:blocks[-1].start()] + text[blocks[-1].end():]
+    out_syms, out_flags = SYMBOL_OUT.findall(outside), FLAGS_OUT.findall(outside)
+    if len(out_flags) > 1 or len(out_syms) > 1:
+        return None, None, '/O2', 'ambiguous'
+    if any(s != isym for s in out_syms) or (iflags and any(f != iflags for f in out_flags)):
+        return None, None, '/O2', 'ambiguous'
+    return code, isym, iflags or (out_flags[0] if out_flags else '/O2'), 'recovered'
+
+
+def parse_reply(text):
+    """(source, symbol, flags) from a model reply; source or symbol None when missing or rejected as ambiguous."""
+    src, sym, flags, _ = recover_reply(text)
+    return src, sym, flags
 
 
 class _CapturePin(list):
@@ -179,13 +300,15 @@ def work(args, guide, matched, row):
 
 
 def work_row(args, guide, matched, row):
-    profile = config.harness_profile(BACKENDS.get(args.worker, {}))
+    info = BACKENDS.get(args.worker, {})
+    profile = config.harness_profile(info)
     beta = config.combined_beta(profile)
-    with beta_verifier.row_scope(beta):
-        return _work_row(args, guide, matched, row, profile, beta)
+    cov = coverage_feedback.enabled(info, args)
+    with beta_verifier.row_scope(beta), coverage_feedback.row_scope(cov):
+        return _work_row(args, guide, matched, row, profile, beta, cov)
 
 
-def _work_row(args, guide, matched, row, profile, beta):
+def _work_row(args, guide, matched, row, profile, beta, cov=False):
     n, addr, size, hint = row
     d = '%s/%s/harness' % (STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
@@ -199,7 +322,7 @@ def _work_row(args, guide, matched, row, profile, beta):
     usage, t0, limit = [0, 0], time.time(), cap(size)
     frontier = profile in config.FRONTIER_PROFILES
     hints = tricks.Hints(frontier)
-    seen = dict(frontier=frontier)
+    seen = dict(frontier=frontier, coverage=cov, t0=t0)
     row_pin = getattr(args, 'row_pin', None)
     seed_args = {}
     if beta and args.seed and args.rounds > 0 and args.passes > 0 and row_pin:
@@ -240,7 +363,7 @@ def _work_row(args, guide, matched, row, profile, beta):
         if reset:
             prompt += '\nReconstruct from the game listing first. Your earlier best is retained for comparison.'
         else:
-            prompt += seeds.seed_note(best, packet_text, frontier)
+            prompt += seeds.seed_note(best, packet_text, frontier, coverage=cov)
         msgs = [{'role': 'system', 'content': RULES + guide}, {'role': 'user', 'content': prompt}]
         runs, empty, hist, extra, rnd = 0, 0, [], 0, 0
         seen.update(hist=hist, pass_no=pass_no+1, previous=None if reset else best[1], pivots=0,
@@ -271,7 +394,7 @@ def _work_row(args, guide, matched, row, profile, beta):
                 if seen.get('last_output') != best[4] and best[1]:
                     eq, tot, _ = compile_compare.score(best[4])
                     if not any(best[1].strip() in m['content'] for m in msgs):
-                        msgs[-1]['content'] += seeds.seed_note(best, packet_text, frontier)
+                        msgs[-1]['content'] += seeds.seed_note(best, packet_text, frontier, coverage=cov)
                     msgs[-1]['content'] += '\nReturn to the %d/%d best (%s) for this edit.' % (eq, tot, best[3])
                 msgs[-1]['content'] += '\n' + pivot
             best, exact, used, blank = one_round(args, d, addr, msgs, usage, best, rnd, left, seen)
@@ -284,7 +407,7 @@ def _work_row(args, guide, matched, row, profile, beta):
                 flat_stopped = True
                 break
             if reset and rnd == 1:
-                msgs[-1]['content'] += seeds.seed_note(best, packet_text, frontier)
+                msgs[-1]['content'] += seeds.seed_note(best, packet_text, frontier, coverage=cov)
         total += runs
         replies += rnd
         pass_replies.append(rnd)
@@ -308,6 +431,10 @@ def _work_row(args, guide, matched, row, profile, beta):
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
     beta_counts = {'sibling_probes': sibling_probes} if beta else {}
     r.update(beta_counts)
+    if cov:
+        cov80 = seen.get('cov_80')
+        r.update(coverage_feedback=True, cov_80_runs=cov80[0] if cov80 else None,
+                 cov_80_secs=cov80[1] if cov80 else None)
     add_stacked(r, stacked)
     names = 'cpu_preflight_started', 'cpu_preflight_attempts', 'cpu_preflight_builds'
     cpu_counts = dict(zip(names, cpu)) if cpu[0] else {}
@@ -433,9 +560,13 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
                     break
                 result = compile_compare.compile_text(args.wt, src, addr, sym, option)   # (alone in a fresh folder, as <ADDR>.cpp)
                 used += 1
+                seen['builds'] = seen.get('builds', 0) + 1
                 files[key] = result
                 harness_feedback.remember(seen, [l for l in result.splitlines() if compile_compare.ROW.match(l)], previous, src, option,
                             'p%dr%d' % (seen.get('pass_no', 1), rnd))
+                if seen.get('coverage') and 'cov_80' not in seen and compile_compare.score(result)[1]:
+                    if compile_compare.coverage(result).get('covers_80_anchors'):
+                        seen['cov_80'] = (seen['builds'], round(time.time() - seen.get('t0', time.time()), 4))
                 if compile_compare.score(result)[1] and compile_compare.rank(result) > best[0]:
                     best = (compile_compare.rank(result), src, sym, option, result)
                     with open('%s/%s.cpp' % (d, addr), 'w', encoding='utf-8') as f:
@@ -451,7 +582,9 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
         exact = compile_compare.score(out)[2]
         key = harness_feedback.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
         times = seen.get('lst', {}).get(key, 0)
-        note = compile_compare.feedback(out, seen.get('packet', ''), repeated=times >= 3, frontier=seen.get('frontier', False))
+        cov = seen['coverage'] if 'coverage' in seen else coverage_feedback.enabled(BACKENDS.get(args.worker, {}), args)
+        note = compile_compare.feedback(out, seen.get('packet', ''), repeated=times >= 3,
+                                        frontier=seen.get('frontier', False), coverage=cov)
         if beta_verifier.enabled() and seen.get('frontier'):
             note += compile_compare.beta_flag_note(files, src, sym, flags, frontier=True, repeated=times >= 3)
         if not used:
@@ -502,10 +635,13 @@ def main():
     ap.add_argument('--seed', action=argparse.BooleanOptionalAction, default=True, help='recompile previous attempts (default on)')
     ap.add_argument('--harness-profile', choices=config.HARNESS_PROFILES,
                     help='override this worker for this run; frontier ids are Extended context (alpha), more input tokens')
+    ap.add_argument('--coverage-feedback', action='store_true', help='enable opt-in stock-listing coverage feedback')
     ap.add_argument('--passes', type=int, default=1)  # fresh conversations, retaining the best across passes
     args = ap.parse_args()
     if args.harness_profile:
         BACKENDS[args.worker]['harness_profile'] = args.harness_profile
+    if args.coverage_feedback:
+        BACKENDS[args.worker]['coverage_feedback'] = True
     model_calls.MAX_TOKENS = args.max_tokens
     row_commit.image_ok()
     args.wt = args.wt.replace('\\', '/')

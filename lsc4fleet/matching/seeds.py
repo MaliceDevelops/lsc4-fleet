@@ -161,7 +161,7 @@ def seed(args, addr, seen=None, *, sibling_row=None):
     return best
 
 
-def seed_note(best, packet_text='', frontier=False):
+def seed_note(best, packet_text='', frontier=False, coverage=None):
     if best[1] is None:
         return ''
     m = compile_compare.SUMMARY.search(best[4])
@@ -170,4 +170,4 @@ def seed_note(best, packet_text='', frontier=False):
     return ('\n\nEarlier best: %s. %s\n'
             '```cpp\n%s\n```\nsymbol: %s\nflags: %s\nIts compare output:\n%s'
             % (m.group(0) if m else '', strategy, best[1], best[2], best[3],
-               compile_compare.feedback(best[4], packet_text, frontier=frontier)))
+               compile_compare.feedback(best[4], packet_text, frontier=frontier, coverage=coverage)))

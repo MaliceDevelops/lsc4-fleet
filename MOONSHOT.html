@@ -8,8 +8,49 @@
 <header><div><div class="tag">LSC4 Fleet &nbsp; / &nbsp; Research notebook &nbsp; 01</div>
 <h1>MOONSHOT</h1><p>How can Flash match more functions per hour, from tiny getters to 2 KiB and beyond?</p>
 <svg viewBox="0 0 320 230" aria-hidden="true"><g fill="none" stroke="#55847b"><circle cx="171" cy="115" r="106"/><circle cx="171" cy="115" r="86"/><path d="M0 115H320M171 0V230"/><ellipse cx="171" cy="115" rx="163" ry="41" transform="rotate(-28 171 115)" stroke="#b7f5cd"/></g><circle cx="171" cy="115" r="65" fill="#b7f5cd"/><circle cx="194" cy="102" r="58" fill="#102f33"/><circle cx="274" cy="27" r="6" fill="#ffb76e"/></svg></div></header>
-<nav><div><a href="#evidence">01 Evidence</a><a href="#cohort1">01B Contributor</a><a href="#queue">02 Ranked work</a><a href="#playbooks">03 Frontier playbooks</a><a href="#trial">04 Trial design</a><a href="#sources">05 Data notes</a></div></nav>
-<main><section id="evidence"><div class="tag">01 / Preliminary · 19 December 2026</div><h2>Get a complete first draft before tuning registers.</h2>
+<nav><div><a href="#results">Results</a><a href="#evidence">01 Evidence</a><a href="#cohort1">01B Contributor</a><a href="#queue">02 Ranked work</a><a href="#playbooks">03 Frontier playbooks</a><a href="#trial">04 Trial design</a><a href="#sources">05 Data notes</a></div></nav>
+<main><section id="results">
+<style>
+#results .scroll{overflow:auto;background:white;border:1px solid var(--line);border-radius:10px}
+#results table{border-collapse:collapse;width:100%;text-align:right;font-variant-numeric:tabular-nums;font-size:14px;white-space:nowrap}
+#results th,#results td{padding:10px 14px;border-bottom:1px solid var(--line)}
+#results th:nth-child(2){text-align:left;white-space:normal;min-width:225px}
+#results thead,#results tfoot{background:var(--ink);color:white}
+#results tfoot{font-weight:650}
+#results .gain{color:#086758;background:#e2efe6}
+#results .loss{color:#923d21;background:#fff1ec}
+#results select{font:inherit;padding:5px;max-width:100%}
+</style>
+<div class="tag">Scoreboard / Verified matches per fleet hour</div>
+<h2>Which experiments improved throughput?</h2>
+<p>Ranked by change in unique EXACT matches per hour against the same control. The <a href="#queue">implementation priorities</a> stay fixed as results arrive.</p>
+<label id="picker" hidden>Benchmark <select id="cohort"></select></label>
+<div class="metrics"><div><small>Measured</small><b id="measured">—</b>individual ideas</div><div><small>Control</small><b id="controlRate">—</b>EXACT / hour</div><div><small>Combined</small><b id="combinedRate">—</b>EXACT / hour</div><div><small>Total change</small><b id="lift">—</b><span id="delta">Combined vs control</span></div></div>
+<p id="sample" class="note" aria-live="polite">No paired benchmark yet. Earlier fleet logs provide context only.</p>
+<details><summary>M01 · 36 metadata recoveries in 1,691 saved replies · Live impact unmeasured</summary>
+<p>At <a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/93">PR #93</a> commit <code>a075040</code>, replaying 211 local conversation files with recovery off and on yielded 36 recovered suffixes, one ambiguous rejection and 1,654 unchanged parser outputs. All 36 recoveries had compiler errors in the next original message. The expanded batch 13 sample had 23 recoveries across 224 large-row replies.</p>
+<p>Six focused tests passed, including repeated outside metadata. This replay compared parser outputs only. Recompile the recovered sources before crediting any valid builds or EXACT gains.</p></details>
+<details><summary>M02 · 12 offline tests passed · Live impact unmeasured</summary>
+<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/92">PR #92</a> adds opt-in feedback on missing behavior. At commit <code>7aa132e</code>, both loops reached 80% anchor coverage in 3.0 simulated seconds versus 7.5 on six synthetic large rows per loop. Search reached the simulated verdict on 6/6 versus 0/6. The single-file loop reached 6/6 in both arms. Short fixtures stayed at 6/6 in both loops.</p>
+<p>The stub explicitly advances on the new wording and can stall on register advice. These tests verify the feedback path. They cannot estimate actual Flash performance. Keep M02 unranked until a paired live run with stock verification.</p></details>
+<details><summary>M03 · 44 offline tests passed · Historical export compatibility issue</summary>
+<p>At <a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/91">PR #91</a> commit <code>2a7d201</code>, six exporter tests and 38 helper tests passed. The new reader requires attempt IDs and terminal outcomes. On a read-only snapshot of the local cappu call log it skipped 57,250 rows and retained only 1,388 queue events. Raw logs remain intact.</p>
+<p>Before adoption, preserve legacy calls in a separate unpaired group with unknown outcomes. Exclude them from termination rates. Test mixed old and new logs before comparing limits. No live improvement measured.</p></details>
+<details><summary>M07 · 9 of 12 synthetic targets solved without a model · Live impact unmeasured</summary>
+<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/94">PR #94</a> passed five focused tests. In a repeat of the synthetic evaluation, 13 probes produced nine accepted fixtures and four misses. Changing the pinned image prevented all probes.</p>
+<p>The test substitutes a scripted model and compiler, assumes ten seconds per reply and half a second per probe, and compares standard with combined beta. To isolate M07, compare combined beta with and without family probes on the same real targets up to 128 bytes, using the stock verifier.</p></details>
+<details><summary>M11 · No duplicate cache misses · Skip additional caching</summary>
+<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/90">PR #90</a> passed nine focused tests. The replay reproduced 490 alignment calls, 80 unique keys and 80 misses. The existing cache handled every repeat in this workload. No runtime change was made.</p>
+<p>First-pass alignment remains worth profiling. An 8 KiB repeated-opcode fixture took about 234 ms for alignment in a three-iteration rerun. This excludes model and compiler latency. Measure first-pass cost on real rows before changing the algorithm.</p></details>
+<div class="scroll" tabindex="0" role="region" aria-label="Experiment results">
+<table><thead><tr><th>Rank</th><th>Experiment</th><th>EXACT</th><th>Gained / lost</th><th>EXACT / h</th><th>Δ per hour</th><th>Change</th></tr></thead>
+<tbody id="standings"></tbody><tfoot id="total"></tfoot></table></div>
+<p class="muted">Gained and lost count addresses matched in only one arm. The total uses a separate run with the listed ideas enabled together. Adding individual gains would double-count overlapping wins. A dash means unmeasured or undefined. A zero control rate allows only an absolute change.</p>
+<details><summary>How to add a benchmark</summary>
+<p>Append one object to <code>moonshot-data.benchmarks</code> per frozen cohort, newest last. Record a unique <code>label</code>, an <code>evidence</code> reference to the run report and <code>targets</code> as an array of eight-digit hex addresses. Supply <code>control</code> and an <code>ideas</code> object keyed by MXX. Each arm contains positive wall-clock <code>seconds</code> and an <code>exact</code> array of verified addresses. For a combined test add <code>combined</code> with the same fields and an <code>enabled</code> list of at least two IDs.</p>
+<p>Follow the <a href="#trial">paired trial design</a>. Include all failures and retries in elapsed time. Keep model, seeds, budget, concurrency and target set fixed. Split size bands and loop modes into separate cohorts. Omit missing arms. Never substitute a test pass, alignment score or estimated gain for a benchmark.</p></details>
+</section>
+<section id="evidence"><div class="tag">01 / Preliminary · 19 December 2026</div><h2>Get a complete first draft before tuning registers.</h2>
 <p>Start with <a href="#M01">reply parsing</a>, <a href="#M02">coverage feedback</a> and <a href="#M03">token telemetry</a>. Reserve one Sol task for section-by-section generation if weak coverage persists. The goal is a 10–100× increase in unique verified matches per hour. The sample cannot predict that gain.</p>
 <div class="metrics"><div><small>Large targets</small><b>15</b>2,352–3,632 bytes</div><div><small>Model replies</small><b>222</b>9 rows finished</div><div><small>EXACT so far</small><b>0</b>6 still open at capture</div><div><small>Median best</small><b>11.4%</b>14 saved conversations</div></div>
 <div class="grid"><div class="panel"><small>Large rows / cold starts</small><h3>Most drafts were short</h3><p>In 12 of 14 saved conversations, even the longest candidate visible in comparison feedback emitted fewer than half the target instructions. At <code>82294E90</code> one draft declared its inputs and returned zero. At <code>82242910</code> a 579-word draft for a 595-word target reached 64.3% rank.</p><p class="muted">Length is a clue. Optimizations and wrong control flow can both distort it. Rank combines alignment and positional equality.</p></div>
@@ -52,9 +93,69 @@
 <p>The earlier small sample uses the first 29,464 event lines, positive-total done events and distinct address/listing pairs for tagged compiles. Largest score denominator was 78 words. All scored finishes used combined beta. Frontier examples use the saved conversations, exact records and sources under <code>state/{opus,agycli}/harness/</code>.</p>
 <p>For each contributor ZIP, record an anonymous cohort ID, date range, model provenance, version, size coverage and missing fields. Deduplicate overlapping exports before pooling. Revision 1 remains the local baseline. Revision 2 adds contributor 01 separately. No raw logs or source files are embedded.</p>
 <p class="note"><strong>For agents</strong> · Read <code>script#moonshot-data</code> as JSON. Each task has a stable ID, numerical rank, scope, owner, dependencies, evidence, entry points, prompt and success measure. Select a task explicitly before implementing it.</p></section>
-<footer>LSC4 / MOONSHOT &nbsp; · &nbsp; Revision 2 &nbsp; · &nbsp; Static research snapshot &nbsp; · &nbsp; <a href="#evidence">Back to findings ↑</a></footer></main>
+<footer>LSC4 / MOONSHOT &nbsp; · &nbsp; Revision 3 &nbsp; · &nbsp; Static research snapshot &nbsp; · &nbsp; <a href="#results">Back to results ↑</a></footer></main>
 <script id="moonshot-data" type="application/json">{
-  "version": 2,
+  "version": 3,
+  "benchmarks": [],
+  "offlineTests": [
+    {
+      "id": "M07",
+      "pr": 94,
+      "commit": "771cad7f872605602d940e962840e91e8de11c61",
+      "testsPassed": 5,
+      "kind": "synthetic targets with a mocked compiler and scripted model",
+      "eligibleForRanking": false,
+      "rows": 12,
+      "zeroModelFixtureWins": 9,
+      "probes": 13,
+      "failedProbes": 4
+    },
+    {
+      "id": "M11",
+      "pr": 90,
+      "commit": "2b2a20a47cf9648fa79c258731cc8ec6f9f401b4",
+      "testsPassed": 9,
+      "kind": "offline alignment cache benchmark",
+      "eligibleForRanking": false,
+      "calls": 490,
+      "uniqueKeys": 80,
+      "misses": 80,
+      "duplicateMisses": 0,
+      "decision": "Skip additional caching for this workload"
+    },
+    {
+      "id": "M01",
+      "pr": 93,
+      "commit": "a075040e2e5c24baaf909df2727deb3c88adf6bf",
+      "testsPassed": 6,
+      "kind": "saved reply parser replay",
+      "eligibleForRanking": false,
+      "replies": 1691,
+      "recovered": 36,
+      "unchanged": 1654,
+      "ambiguous": 1
+    },
+    {
+      "id": "M03",
+      "pr": 91,
+      "commit": "2a7d2015436dc9cac07d8fb57e1f168cd3b5661d",
+      "testsPassed": 44,
+      "kind": "exporter and helper tests",
+      "eligibleForRanking": false,
+      "legacyRead": {"skipped": 57250, "queueOnly": 1388}
+    },
+    {
+      "id": "M02",
+      "pr": 92,
+      "commit": "7aa132e107dae833df677a80d96dad489977d0da",
+      "testsPassed": 12,
+      "kind": "scripted model and compiler simulation",
+      "eligibleForRanking": false,
+      "largeRowsPerLoop": 6,
+      "controlSecondsTo80": 7.5,
+      "treatmentSecondsTo80": 3.0
+    }
+  ],
   "date": "2026-12-19",
   "status": "preliminary",
   "target": "DeepSeek V4.1 Flash 1017 (configured)",
@@ -342,7 +443,78 @@
   ]
 }</script>
 <script>
-const tasks=JSON.parse(document.getElementById('moonshot-data').textContent).tasks;
+const {tasks,benchmarks}=JSON.parse(document.getElementById('moonshot-data').textContent);
+function scoreboard(tasks,trial){
+ const ids=new Set(tasks.map(t=>t.id));
+ const check=ok=>{if(!ok)throw Error('Invalid benchmark. Check cohort, IDs, elapsed seconds and addresses.')};
+ function addresses(list){
+  check(Array.isArray(list)&&list.every(x=>typeof x==='string'&&/^[a-f0-9]{8}$/i.test(x)));
+  return new Set(list.map(x=>x.toUpperCase()));
+ }
+ if(!trial)return {rows:tasks.map(task=>({task}))};
+ const targets=addresses(trial.targets);
+ check(targets.size&&trial.label&&trial.evidence&&trial.ideas&&!Array.isArray(trial.ideas)&&
+       Object.keys(trial.ideas).every(id=>ids.has(id)));
+ function arm(data){
+  check(data&&Number.isFinite(data.seconds)&&data.seconds>0);
+  const exact=addresses(data.exact);
+  check([...exact].every(x=>targets.has(x)));
+  return {exact,rate:exact.size*3600/data.seconds};
+ }
+ const control=arm(trial.control);
+ function compare(data){
+  const {exact,rate}=arm(data);
+  const shared=[...exact].filter(x=>control.exact.has(x)).length;
+  return {count:exact.size,gained:exact.size-shared,lost:control.exact.size-shared,
+          rate,diff:rate-control.rate,pct:control.rate?100*(rate-control.rate)/control.rate:null};
+ }
+ const rows=tasks.map(task=>({task,result:Object.hasOwn(trial.ideas,task.id)?compare(trial.ideas[task.id]):null}));
+ rows.sort((a,b)=>(b.result?.rate??-1)-(a.result?.rate??-1));
+ rows.forEach((r,i)=>{if(r.result)r.place=i&&r.result.rate===rows[i-1].result.rate?rows[i-1].place:i+1});
+ let combined;
+ if(trial.combined){
+  const enabled=trial.combined.enabled;
+  check(Array.isArray(enabled)&&new Set(enabled).size>=2&&enabled.every(id=>ids.has(id)));
+  combined=compare(trial.combined);
+ }
+ return {rows,combined,control,size:targets.size};
+}
+const el=id=>document.getElementById(id);
+const fmt=(value,suffix='')=>value==null?'—':(value>0?'+':'')+value.toFixed(2)+suffix;
+function renderResults(trial){
+ let board;
+ try{board=scoreboard(tasks,trial)}
+ catch(error){el('sample').textContent=error.message;board=scoreboard(tasks);trial=null}
+ const {rows,combined,control,size}=board;
+ el('measured').textContent=rows.filter(r=>r.result).length+' / '+rows.length;
+ el('controlRate').textContent=control?.rate.toFixed(2)??'—';
+ el('combinedRate').textContent=combined?.rate.toFixed(2)??'—';
+ el('lift').textContent=fmt(combined?.pct,'%');
+ el('delta').textContent=combined?fmt(combined.diff)+' EXACT / hour':'Awaiting combined run';
+ if(trial)el('sample').textContent=trial.label+' · '+size+' targets · '+control.exact.size+' control wins · '+trial.evidence;
+ el('standings').replaceChildren();el('total').replaceChildren();
+ function row(parent,title,r,rank,id){
+  const tr=document.createElement('tr');
+  const cells=[rank??'—',title,r?.count??'—',r?r.gained+' / '+r.lost:'—',
+   r?.rate.toFixed(2)??'—',fmt(r?.diff),r?fmt(r.pct,'%'):'Unmeasured'];
+  cells.forEach((value,i)=>{
+   const cell=document.createElement(i===1?'th':'td');
+   if(i===1&&id){
+    const link=document.createElement('a');link.href='#'+id;link.textContent=value;cell.append(link);
+   }else cell.textContent=value;
+   if(i===5&&r?.diff)cell.className=r.diff>0?'gain':'loss';
+   tr.append(cell);
+  });
+  el(parent).append(tr);
+ }
+ for(const {task,result,place} of rows)row('standings',task.id+' · '+task.title,result,place,task.id);
+ row('total',combined?'Combined · '+trial.combined.enabled.join(' + '):'Combined total',combined);
+}
+benchmarks.forEach((trial,i)=>el('cohort').add(new Option(trial.label,i)));
+el('picker').hidden=benchmarks.length<2;
+el('cohort').selectedIndex=benchmarks.length-1;
+el('cohort').onchange=()=>renderResults(benchmarks[el('cohort').selectedIndex]);
+renderResults(benchmarks.at(-1));
 const bar=document.getElementById('filters');
 bar.hidden=false;
 function show(scope){
@@ -353,7 +525,7 @@ for(const scope of ['All','2 KiB+','Small','Fleet']){
  const b=document.createElement('button');b.textContent=scope;b.onclick=()=>show(scope);bar.append(b);
 }
 show('All');
-for(const link of document.querySelectorAll('a[href^="#M"]'))link.addEventListener('click',()=>show('All'));
+document.addEventListener('click',event=>{if(event.target.closest('a[href^="#M"]'))show('All')});
 for(const t of tasks){
  const box=document.getElementById(t.id).querySelector('details');
  const b=document.createElement('button');b.textContent='Copy prompt';
