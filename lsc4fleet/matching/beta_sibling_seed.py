@@ -860,7 +860,9 @@ def family_candidates(wt, addr, size, pin, limit=MAX_CANDIDATES, *, exclude=(), 
         ranked.sort(key=lambda item: item[0])
         sym = 'Sub_' + addr
         fallback = []
-        for _, d, flags, donor_sig, binding in ranked:
+        # A common getter may have thousands of donors. Each blob costs a git subprocess,
+        # even when all rewrites deduplicate or only a canonical fallback is available.
+        for _, d, flags, donor_sig, binding in ranked[:4 * cap]:
             if len(out) >= cap:
                 break
             if not decoded(image[d - BASE:d - BASE + size], d):

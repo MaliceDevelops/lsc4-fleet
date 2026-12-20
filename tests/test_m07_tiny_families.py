@@ -156,6 +156,18 @@ class TinyFamilyUnitTests(unittest.TestCase):
             return b.candidates(tmp, '%08X' % target_addr, size, pin, limit=limit,
                                 exclude=exclude, allow_published_target=allow_published)
 
+    def test_common_family_bounds_blob_reads_even_with_duplicate_sources(self):
+        donors = [BASE + 0x300 + i * 16 for i in range(20)]
+        target = BASE + 0x600
+        entries = [(a, 8) for a in donors + [target]]
+        code = {a: _words(_d(32, 3, 3, 8), BLR) for a, _ in entries}
+        index = [(a, sz, 'pdata', 'checked') for a, sz in entries]
+        matches = [(a, 'Sub_%08X' % a, '/O2') for a in donors]
+        sources = {'%08X' % a: 'int Sub_%08X(char* p) { return *(int*)(p + 8); }' % a for a in donors}
+        with patch.object(b, 'family_rewrite', return_value=None) as rewrite:
+            self.assertTrue(self._run_lookup(entries, code, index, matches, sources, target, 8))
+            self.assertEqual(rewrite.call_count, 12)
+
     def test_binds_offsets_widths_signedness_immediates_and_callees(self):
         d1, d2, d3, d4 = (BASE + x for x in (0x300, 0x340, 0x380, 0x3C0))
         t1, t2, t3, t4 = (BASE + x for x in (0x500, 0x540, 0x580, 0x5C0))
