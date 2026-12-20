@@ -22,7 +22,7 @@ from lsc4fleet.core import config, runner, source_rules
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness, moonshot
 from lsc4fleet.matching import (beta_variants, beta_verifier, coverage_feedback, cpu_preflight, harness_feedback,
-                                stall_ladder, tricks)
+                                one_shot_initial, stall_ladder, tricks)
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -576,8 +576,23 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     s.runs += sibling_runs
     if carry:
         s.rose = -carry.get('flat', 0)
+    one_shot_active, one_shot_target, one_shot_prompt_chars = False, None, 0
+    one_shot_retries, one_shot_retry_prompt_chars, first_compile = 0, None, None
+    pending_retry = False
     if not exact:
-        talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', ''))
+        one_shot_cold = (one_shot_initial.enabled(info, args)
+                         and one_shot_initial.eligible(size, best=best[1], carry=carry, prior=prior, used=used,
+                                                       replies=replies, seeds=sibling_runs,
+                                                       cpu_started=cpu_started, note=note))
+        if one_shot_cold:
+            one_shot_target = one_shot_initial.target_from_packet(packet, addr, size)
+            built = one_shot_initial.first_prompt(one_shot_target, hint) if one_shot_target else None
+            if built is not None:
+                one_shot_active = True
+                one_shot_prompt_chars = len(built.system) + len(built.user)
+                talk = Talk(built.system, built.user)
+        if talk is None:
+            talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', ''))
         if s.best:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet, coverage=cov)
     while not exact and not skipped and replies < most and quiet < stale and blank < 3:
@@ -585,15 +600,26 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
             break
         if s.runs >= limit and not (s.runs < limit + STRETCH and s.runs - s.rose < RISING and s.rose):
             break
+        retry_this = False
+        if one_shot_active and pending_retry:
+            built = one_shot_initial.retry_prompt(one_shot_target, best if best[1] else None, hint)
+            previous_log = talk.log if talk else []
+            talk = Talk(built.system, built.user)
+            talk.log = previous_log + [talk.system]
+            one_shot_retries += 1
+            one_shot_retry_prompt_chars = len(built.system) + len(built.user)
+            pending_retry, retry_this = False, True
         left = max(limit, min(s.rose + RISING, limit + STRETCH)) - s.runs
-        few = 1 if blank or not s.best else min(per, left)   # the first real comparison comes before any variant
+        # the first real comparison comes before any variant; a one-shot retry is single-file too
+        few = 1 if blank or not s.best or retry_this else min(per, left)
         before, effort = usage[0], {}
         if info.get('effort'):   # think hardest about a near miss, at most every fourth reply; least after a reply without a file
             close = s.best and compile_compare.score(s.best.out)[1] and gap(s.best.out) <= 3
             effort = dict(effort='low' if blank else ladder.effort() if ladder else
                           'max' if close and replies - hardest >= 4 else info['effort'])
             hardest = replies if effort['effort'] == 'max' else hardest
-        messages = talk.messages(hints.before_reply(addr, best) + '\n\n%d compiles left. %s' % (left, (
+        messages = talk.messages(('' if retry_this else hints.before_reply(addr, best))
+                                 + '\n\n%d compiles left. %s' % (left, (
             'Send one complete file, no variants.' if few == 1 else
             'Send a complete file; up to %d variants are welcome.' % (few - 1))))
         prior_variants = getattr(model_calls.CALLER, 'variants', None)
@@ -630,6 +656,8 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
                     break
                 t, same = s.add(src, sym, option, why, compile_compare.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
                 new += 1
+                if one_shot_active and first_compile is None and compile_compare.score(t.out)[1]:
+                    first_compile = (s.runs, round(time.time() - t0, 4))
                 if cov and s.cov_80 is None and compile_compare.score(t.out)[1]:
                     if compile_compare.coverage(t.out).get('covers_80_anchors'):
                         s.cov_80 = (s.runs, round(time.time() - t0, 4))
@@ -668,6 +696,13 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
                               else 'banned' if harness.parse_reply(reply)[0] and sym else 'format',
                     addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
                     pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search')
+        if one_shot_active and not tried and not exact and not all(harness.parse_reply(reply)[:2]):
+            talk.log.append({'role': 'assistant', 'content': reply})
+            pending_retry = True
+            continue
+        if retry_this:
+            # The single-file restriction lasted one turn. Restore the variant protocol for later comparisons.
+            talk.system = {'role': 'system', 'content': one_shot_initial.COMPACT_SYSTEM}
         step, extra = 0, []
         if ladder and not exact:
             step, since = ladder.next(s, replies)
@@ -759,6 +794,11 @@ def _work_row(args, guide, matched, row, info, profile, beta, cov=False):
     if cov:
         r.update(coverage_feedback=True, cov_80_runs=s.cov_80[0] if s.cov_80 else None,
                  cov_80_secs=s.cov_80[1] if s.cov_80 else None)
+    if one_shot_active:
+        r.update(one_shot_initial=True, one_shot_prompt_chars=one_shot_prompt_chars,
+                 one_shot_retry_prompt_chars=one_shot_retry_prompt_chars, one_shot_retries=one_shot_retries,
+                 one_shot_first_compile_runs=first_compile[0] if first_compile else None,
+                 one_shot_first_compile_secs=first_compile[1] if first_compile else None)
     cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
                        cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})
     r.update(cpu_counts)
