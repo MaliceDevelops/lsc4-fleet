@@ -58,7 +58,7 @@ process. [CLI operation and troubleshooting](docs/CLI.md) covers Antigravity tra
 output limits, cancellation and call timing.
 
 A recognized account or quota refusal pauses that CLI across restarts. For a known reset or Retry-After interval,
-the fleet waits until one minute after it. Otherwise resolve the sign-in or limit in the CLI, then press **Test** in
+the fleet waits until one minute after it, or after the earliest when the refusal names several. Otherwise resolve the sign-in or limit in the CLI, then press **Test** in
 Settings. A successful test clears the pause. A test cannot skip a known waiting period.
 
 The **Agents** page's **Subscription usage** card shows what is left on Claude CLI, Codex CLI, Antigravity CLI
@@ -66,7 +66,9 @@ The **Agents** page's **Subscription usage** card shows what is left on Claude C
 one) and weekly limits, plus OpenCode's monthly limit. Before each model call the fleet checks the relevant quota and
 stops that CLI without counting a failed call when usage is exhausted or at a cutoff saved beside its meters. Cutoffs
 are remaining percentages from 0 to 99 (`usage_cutoffs` in `settings.json`): for example 10 stops while 10% or less is
-left, and 0 stops only when the window is exhausted. Stopped work waits until the window resets.
+left, and 0 stops only when the window is exhausted. Stopped work waits until the window resets. Claude's meters
+come from the fleet's own Claude CLI replies and, if you set one up, Claude Code's status line: see
+[Claude usage readings](docs/CLI.md#claude-usage-readings).
 
 For sustained unattended runs, use a provider-approved API key or cloud integration. Check the terms for your plan.
 These safeguards cannot guarantee account access. See [OpenAI authentication guidance](https://learn.chatgpt.com/docs/auth),
@@ -133,7 +135,10 @@ the fleet once you say OK. Your part:
    pages with Node.js when they changed (`npm ci` installs only what `portal-src/package-lock.json` pins), starts the
    portal and stays open as the fleet program's window: the LSC4 FLEET banner, links to this PC's pages (settings is
    http://127.0.0.1:8787/settings.html) with this start's pass after `#`, then a live feed of what the program does.
-   No browser opens by itself: press a page's number, or Ctrl+click its link. The portal makes a new pass each start
+   No browser opens by itself: press a page's number, or Ctrl+click its link. A number opens the page in the browser
+   **Open pages in** on the Settings page names (Firefox, Chrome, Edge, Brave, Opera, Vivaldi, Chromium or Safari,
+   those installed on your PC), else in your default one; Ctrl+click always uses the default browser.
+   The portal makes a new pass each start
    and answers only calls that carry it, so other programs and other users of this PC can't drive it. If something else
    holds the port and can't prove it's this app's page, start.cmd stops and shows no links.
    **To stop the program** (every agent, then the pages): Ctrl+C in that window, close it, press **KILL FLEET PROGRAM**
@@ -148,6 +153,19 @@ the fleet once you say OK. Your part:
 5. Press **Test**, then **Dry-run claim** to see which rows it would get.
 6. Press **Start fleet**. The portal, http://127.0.0.1:8787, shows it working; its **Workers** tab shows every row of the
    current batches live, and how each provider is answering.
+
+## Updating
+
+**Settings → Update** shows this copy's version, the newest on its channel and the changes in between (it asks
+GitHub when the page opens). **Stable (releases)**, the default, follows the latest GitHub release; **Beta (latest
+main)** follows main. **Update now** stops the workers as Stop fleet does, updates this folder from
+`github.com/MaliceDevelops/lsc4-fleet` (Stable: the release's zip, or in a git clone a checkout of its tag when that is
+a fast-forward; Beta: main's zip, or `git pull --ff-only` in a clone), runs pip only when `requirements.txt` changed,
+and starts the app again, with the workers if they were running. `settings.json`,
+`keys.json`, `state/`, `.venv/` and files of yours that the repo doesn't have are never touched. Nothing updates by
+itself.
+With **Show my board on the LSC4 map** on, the map's Fleet tab shows this PC's version and the newest on its channel
+(checked at most every 10 minutes), and **Update your PC** there runs the same Update now.
 
 ## Optional
 

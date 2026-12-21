@@ -3,7 +3,7 @@ up with the game's (aligned), and the feedback the model gets next."""
 import ast, difflib, os, re, shutil, subprocess, tempfile, types
 from functools import lru_cache
 from lsc4fleet.core import config, pinning, runner, source_rules
-from lsc4fleet.matching import harness_feedback, model_calls
+from lsc4fleet.matching import beta_verifier, harness_feedback, model_calls, structural_feedback
 from lsc4fleet.batches import tools_hold
 
 
@@ -146,11 +146,14 @@ def compile_text(wt, src, addr, sym, flags):
     return compile_bytes(wt, addr + '.cpp', src.encode('utf-8'), sym, flags)   # match.py takes the address from the file's name
 
 
-def compile_bytes(wt, name, raw, sym, flags):
+def compile_bytes(wt, name, raw, sym, flags, *, require_sandbox=False):
     """raw compiled by match.py as the file name, alone in a fresh folder that's deleted afterwards, beside only the repo
     files it includes, as checked (repo_reach): cl looks in the file's own folder first, and the XDK's headers ask for some
     it doesn't ship (xbcrash.h for <xboxdbg.h>, d3dx9.h for "ObjBase.h"), so with src/ in reach an unchecked file of the
     repo's could put any file into the errors. INCLUDE is the XDK's headers only, and cl runs in that folder."""
+    settings = config.load() if require_sandbox else None
+    if require_sandbox and not runner.boxed(settings):
+        return 'error: CPU preflight requires configured Docker: not compiled\n'
     files = {}
     if (text := source_rules.plain(raw)) is None:
         return 'error: %s is not plain UTF-8 text (a NUL byte, or UTF-16): not compiled\n' % name
@@ -170,12 +173,15 @@ def compile_bytes(wt, name, raw, sym, flags):
                 os.makedirs(os.path.dirname(os.path.join(d, n)), exist_ok=True)
                 open(os.path.join(d, n), 'wb').write(b)
         open(os.path.join(d, name), 'wb').write(raw)
-        r = runner.match(wt, [os.path.join(d, name), sym, *flags.split()], runner.COMPILE_SECS, cwd=d)
+        run_kwargs = {'s': settings} if require_sandbox else {}
+        r = runner.match(wt, [os.path.join(d, name), sym, *flags.split()], runner.COMPILE_SECS, cwd=d, **run_kwargs)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     out = Run(unroot(unroot(unroot(r.stdout + r.stderr, d, ''), pinning.pins()['cl'], 'XDK/'), runner.xdk(), 'XDK/'))   # (feedback
     # blanks any other path)
     out.verdict = verdict(os.path.splitext(name)[0], r.returncode, r.stdout)
+    if beta_verifier.enabled() and out.verdict[1]:
+        out.beta_source_id = beta_verifier.source_id(name, raw, files)
     return out
 
 
@@ -228,13 +234,34 @@ def global_keys(insns):
     return keys, hold
 
 
+TABLE = re.compile(r'lwz r(1[6-9]|2[0-3]), (-?(?:0x)?[0-9a-f]+)\(r(\d+)\)$')   # an image address, read as an instruction
+EMPTY = '.long 0x00000000'   # ours there: the linker fills it in
+
+
+def table_rows(mine, theirs, base):
+    """Where the game's words are a switch's jump table: {index} in theirs. A table holds addresses inside this function,
+    which its listing shows as `lwz r16, 0x257c(r21)`, where ours has an empty word. Empty when ours has no such word:
+    then the game's are instructions."""
+    found = set()
+    if base is not None and EMPTY in mine:
+        for j, text in enumerate(theirs):
+            if m := TABLE.match(text.partition('   <- ')[0]):   # (without match.py's reason)
+                to = 0x80000000 | int(m[1]) << 21 | int(m[3]) << 16 | int(m[2], 0) & 0xffff
+                if base <= to < base + 4 * len(theirs) and to % 4 == 0:
+                    found.add(j)
+    return found
+
+
 @lru_cache(maxsize=32)
 def aligned(out):
     """(instructions that line up, the longer side's count, difference lines) from match.py's listing, lined up by
     instruction rather than by position: one extra instruction near the top is one line, not every word after it.
     Local branch destinations are checked after alignment. A pair match.py marks equal counts
-    as equal wherever it lines up."""
-    mine, theirs, same, marked = [], [], set(), set()
+    as equal wherever it lines up, and so does a jump table's entry, unless match.py marks that very pair. match.py's
+    reason for marking a pair (a call's target, the value a load reads: #1629) is kept out of the game's word, so it
+    can't move the alignment, and is said on that pair's line: its words can be equal but for the part the linker fills
+    in."""
+    mine, theirs, same, marked, notes = [], [], set(), set(), {}
     base = None
     for l in out.splitlines():
         if ROW.match(l):
@@ -242,8 +269,9 @@ def aligned(out):
                 base = int(l[3:11], 16)
             if l.startswith('**'):
                 marked.add(len(mine))
-            a, _, b = l[13:].partition(' | ')
-            a, b = a.strip(), b.strip()
+            a, b, why = harness_feedback.split_row(l)
+            if why and a and b:
+                notes[len(mine)] = why
             if a:
                 mine.append(a)
             if b:
@@ -253,11 +281,24 @@ def aligned(out):
     if not theirs:
         return 0, 0, []
     mk, ph = global_keys(mine)
-    sm = difflib.SequenceMatcher(None, mk, global_keys(theirs)[0], autojunk=False)
+    tk, tables = global_keys(theirs)[0], table_rows(mine, theirs, base)
+    if tables:
+        mk = [EMPTY if t == EMPTY else k for t, k in zip(mine, mk)]
+        tk = [EMPTY if j in tables else k for j, k in enumerate(tk)]
+    sm = difflib.SequenceMatcher(None, mk, tk, autojunk=False)
     lines, eq = [], 0
     edits = sm.get_opcodes()
     mapping = {i+k: j+k for op, i, end, j, stop in edits
                for k in range(min(end-i, stop-j))}
+
+    def pair(i, j):
+        line = '+0x%X: yours `%s` | the game\'s `%s`' % (4 * i, mine[i], theirs[j])
+        why = notes.get(i) if i == j and i in marked else ''   # a reason is about the pair at one position
+        if why:
+            value = harness_feedback.loaded(why)
+            line += (": yours loads %s, the game's %s" % value) if value else ' (match.py: %s)' % why
+        return line
+
     for op, i1, i2, j1, j2 in edits:
         if op == 'equal':   # same key: a real difference only in a part ours doesn't leave to the linker
             for k in range(i2 - i1):
@@ -267,20 +308,23 @@ def aligned(out):
                         if a.startswith('b') and (i != j or i in marked) else '')
                 if jump:
                     lines.append(jump)
-                elif branch_key(a) == branch_key(b) or ph[i] or a in same:
+                elif i == j and i in marked and i in notes:   # before the placeholder: the linker's part is what differs
+                    lines.append(pair(i, j))
+                elif (branch_key(a) == branch_key(b) or ph[i] or a in same
+                      or a == EMPTY and j in tables and not (i == j and i in marked)):
                     eq += 1
                 else:
-                    lines.append('+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), a, b))
+                    lines.append(pair(i, j))
             continue
         n = min(i2 - i1, j2 - j1)
-        lines += ['+0x%X: yours `%s` | the game\'s `%s`' % (4 * (i1 + k), mine[i1 + k], theirs[j1 + k]) for k in range(n)]
+        lines += [pair(i1 + k, j1 + k) for k in range(n)]
         lines += ['+0x%X: extra in yours: `%s`' % (4 * i, mine[i]) for i in range(i1 + n, i2)]
         lines += ['+0x%X: missing from yours (the game has): `%s`' % (4 * j, theirs[j]) for j in range(j1 + n, j2)]
     if not lines and marked and SUMMARY.search(out) and not score(out)[2]:
         # A masked key or unknown disassembly must never make a failure look perfect.
         for i in sorted(marked):
             if i < min(len(mine), len(theirs)):
-                lines.append("+0x%X: yours `%s` | the game's `%s`" % (4*i, mine[i], theirs[i]))
+                lines.append(pair(i, i))
         eq = max(0, eq-len(lines))
     return eq, max(len(mine), len(theirs)), lines
 
@@ -300,7 +344,8 @@ VMX = {}   # a decoder's blob id -> its decode(word), or None when it can't be r
 
 def vmx(word):
     """The VMX128 instruction a word holds (lvx128 v0, r0, r11), read by the Rust repo's vmx128dis.py as the row's batch pinned
-    it (gx.py reads the game's words with the same file), or None. capstone, and so match.py, prints these words as .long."""
+    it (gx.py reads the game's words with the same file), or None. match.py printed them as .long before C++ #1673,
+    and a few as other instructions (MISREAD)."""
     pin = getattr(model_calls.CALLER, 'pin', None)
     if not pin:
         return None
@@ -317,10 +362,39 @@ def vmx(word):
         return None
 
 
+# Capstone 5 reads some VMX128 words as POWER8/9 instructions the console doesn't have, and match.py before C++ #1673
+# prints them as such (lvx128 v32 as vcmpequd v0, v0, v0): each mnemonic's fixed bits and the shift of each register
+# it prints, in order, give the word back. Found by reading every op 4/5/6 word form with capstone and vmx128dis.py;
+# tests/test_harness.py checks each one against capstone.
+MISREAD = {'maddhd': (0x10000030, 4), 'maddhdu': (0x10000031, 4), 'maddld': (0x10000033, 4),
+           'vaddeuqm': (0x1000003C, 4), 'vaddecuq': (0x1000003D, 4), 'vsubeuqm': (0x1000003E, 4),
+           'vsubecuq': (0x1000003F, 4), 'vpermr': (0x1000003B, 4),
+           'vabsdub': (0x10000403, 3), 'vabsduh': (0x10000443, 3), 'vcmpequd': (0x100000C7, 3),
+           'vcmpgtsd': (0x100003C7, 3), 'vcmpgtud': (0x100002C7, 3), 'vcmpneb': (0x10000007, 3),
+           'vcmpneb.': (0x10000407, 3), 'vcmpneh': (0x10000047, 3), 'vcmpneh.': (0x10000447, 3),
+           'vcmpnew': (0x10000087, 3), 'vcmpnezb.': (0x10000507, 3), 'vcmpnezh.': (0x10000547, 3),
+           'vcmpnezw': (0x10000187, 3), 'vpopcntb': (0x10000703, 2), 'vpopcnth': (0x10000743, 2)}
+SHIFTS = {2: (21, 11), 3: (21, 16, 11), 4: (21, 16, 11, 6)}   # how many registers -> their fields
+MISREAD_TEXT = re.compile(r'(?<![\w.])(%s) ([rv]\d+(?:, [rv]\d+)*)(?![\w,])'
+                          % '|'.join(map(re.escape, sorted(MISREAD, key=len, reverse=True))))
+
+
+def misread(m):
+    """The word behind a MISREAD_TEXT match, or None."""
+    fixed, n = MISREAD[m[1]]
+    regs = [int(r[1:]) for r in m[2].split(', ')]
+    if len(regs) != n or max(regs) > 31:
+        return None
+    return fixed | sum(r << s for r, s in zip(regs, SHIFTS[n]))
+
+
 def decoded(out):
     """out with each .long word that is a VMX128 instruction written as one. In batches 15-38, 135 rows saw such words in
-    their feedback, theirs and the game's: 33% matched, against 77% of the rest; the model could not read them."""
+    their feedback, theirs and the game's: 33% matched, against 77% of the rest; the model could not read them.
+    In listing rows, a MISREAD instruction that is one too."""
     text = re.sub(r'\.long 0x([0-9a-f]{8})\b', lambda m: vmx(int(m[1], 16)) or m[0], out)
+    one = lambda m: (w := misread(m)) is not None and vmx(w) or m[0]
+    text = ''.join(MISREAD_TEXT.sub(one, line) if ROW.match(line) else line for line in text.splitlines(keepends=True))
     if text == out:
         return out
     r = Run(text)
@@ -328,9 +402,59 @@ def decoded(out):
     return r
 
 
+def beta_shadow(out):
+    """Opt-in JSON-ready observations for one complete stock listing. Never a verdict or ranking input."""
+    if beta_verifier.enabled() and (s := beta_verifier.listing(out, score(out))):
+        return beta_verifier.shadow(s)
+    return None
+
+
+def beta_flag_note(files, src, sym, flags, *, frontier=False, repeated=False):
+    """One already-built, same-source comparison, isolated to a *single row's pinned* file cache.
+
+    Do not spend a compile. The manifest can override requested flags: require the
+    *actual* recipe in both last lines, a shared retail listing and staged inputs.
+    No cross-platform compiler behavior or 'best' flag is inferred.
+    """
+    if not frontier or repeated or not beta_verifier.enabled() or not tools_hold.FLAGS.fullmatch(flags or ''):
+        return ''
+    suffix = ' /GR' if flags.endswith(' /GR') else ''
+    options = ['/O1' + suffix, '/O2' + suffix]
+    raw = [files.get((src.strip(), sym, opt)) for opt in options]
+    if (not all(raw) or score(raw[options.index(flags)])[2] or not getattr(raw[0], 'beta_source_id', None)
+            or raw[0].beta_source_id != getattr(raw[1], 'beta_source_id', None)):
+        return ''
+    runs = [beta_verifier.listing(out, score(out)) for out in raw]
+    if not all(runs) or any(s.flags != opt for s, opt in zip(runs, options)):
+        return ''
+    a, b = runs
+    if (a.address, a.symbol, a.base, a.game) != (b.address, b.symbol, b.base, b.game):
+        return ''
+    if a.mine == b.mine:
+        return ('\nSame-source flag check: %s and %s printed identical candidate instructions (%d words); '
+                'no observed shape change, not a referent check.' % (a.flags, b.flags, len(a.mine)))
+    shape = ['%s: %d words, %d decoded bl/bla, %d/%d positional' %
+             (s.flags, len(s.mine), len(structural_feedback.direct_links(s.mine)),
+              s.equal, max(len(s.mine), len(s.game))) for s in runs]
+    return '\nSame-source flag check: ' + '; '.join(shape) + '. Hold flags fixed to isolate the next source edit.'
+
+
+@lru_cache(maxsize=4)
+def _diagnostic_edits(mine, game, locked):
+    # This extra alignment exists only in beta feedback. The normal cache,
+    # scores and acceptance never consume these keys or these edits. A run
+    # of equal stock positions stays put: a repeated bl key shouldn't move
+    # an already accepted prefix to a *different* retail call.
+    mk, gk = global_keys(mine)[0], global_keys(game)[0]
+    tail = difflib.SequenceMatcher(None, mk[locked:], gk[locked:], autojunk=False).get_opcodes()
+    return ([('equal', 0, locked, 0, locked)] if locked else []) + [
+        (tag, i+locked, end+locked, j+locked, stop+locked) for tag, i, end, j, stop in tail]
+
+
 def feedback(out, packet_text='', repeated=False, frontier=False):
     """What the model is told of a compile (the only way a compile's output reaches it), with every path on this PC and
     anything shaped like a key blanked: cl quotes file names, and a model can make it print more."""
+    stock = out
     out = decoded(out)
     summ = [l for l in out.splitlines() if SUMMARY.search(l)]
     if not score(out)[1] or not summ:  # compile error: cl's own messages
@@ -368,6 +492,17 @@ def feedback(out, packet_text='', repeated=False, frontier=False):
             shown = shown[:limit]
         if frontier and not exact and marks and not repeated:
             extra.append(harness_feedback.neighborhoods(rows, marks))
-        text = '%s\nLined up: %d of %d instructions match. Differences:\n%s%s' % (
-            summ[-1], a, at, '\n'.join(regs + shown + extra), more)
+            if beta_verifier.enabled() and (s := beta_verifier.listing(stock, score(stock))):
+                visible = s if out is stock else beta_verifier.listing(out, score(out))
+                if visible:
+                    # Lead with the verifier's first marked row before a long/truncated diff.
+                    edits = _diagnostic_edits(visible.mine, visible.game, s.marks[0])
+                    regs = structural_feedback.frontier(s, visible, edits, len(diff), packet_text) + regs
+        values = [] if exact else [v for v in (harness_feedback.loaded_values(rows), harness_feedback.marked_targets(rows))
+                                   if v]   # first, by place: a long or shifted diff can't hide them
+        # The aligned count ("Lined up") is what the harness ranks by: lead with it so the model's
+        # headline metric matches the ranking metric. match.py's own summary line (with mine/theirs,
+        # same-order %, NOT EXACT reason and other context) stays on its own second line.
+        text = 'Lined up: %d of %d lined up (by position: %d/%d equal).\n%s\nDifferences:\n%s%s' % (
+            a, at, int(summary[1]), int(summary[2]), summ[-1], '\n'.join(values + regs + shown + extra), more)
     return config.scrub(config.paths(text))

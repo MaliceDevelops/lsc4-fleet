@@ -18,7 +18,7 @@ from lsc4fleet.portal import batch_views, page_state, portal_build, pr_alerts
 from lsc4fleet.map import board_payload, map_pairing, report
 from lsc4fleet.portal import agy_auth, sessions, settings_api
 from lsc4fleet.batches import tools_hold
-from lsc4fleet.portal import standing, usage_limits, worker_view
+from lsc4fleet.portal import standing, updater, usage_limits, worker_view
 
 
 PAGES = config.HERE + '/portal'   # what it serves; its code stays out of that folder, so no page can fetch it
@@ -95,6 +95,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_json(worker_view.view({a: settings_api.RUNNING[2].get(a, 0) for a in settings_api.fleet_running()}))
         if path == '/api/settings':
             return self.send_json(settings_api.settings_view())
+        if path == '/api/update':   # Settings > Update: this copy's version against the newest (asks GitHub); the
+            # map's board takes ?cached=1: an answer from the last 10 minutes
+            return self.send_json(updater.cached() if self.path.endswith('?cached=1') else updater.check())
         if path == '/api/acl':   # the settings page's folder check, read on its own: it takes seconds the first time
             return self.send_json(settings_api.acl_view(config.load()))
         if path.startswith('/js/') and portal_build.stale():   # never old code: the page's note says how to build it
@@ -136,9 +139,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json(settings_api.settings_view())
             if path == '/api/key':
                 if body.get('drop'):
-                    config.drop_key(body['agent'], body['drop'])
+                    settings_api.drop_key(body['agent'], body['drop'])
                 elif str(body.get('value', '')).strip():
-                    config.add_key(body['agent'], str(body['value']))
+                    settings_api.save_key(body['agent'], str(body['value']))
                 return self.send_json(settings_api.settings_view())
             if path == '/api/job':
                 kind, agent = body.get('kind'), body.get('agent', '')
@@ -152,6 +155,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 settings_api.programs_held('not run')
                 settings_api.run_job('%s:%s' % (kind, agent) if agent else kind, fn)
                 return self.send_json(settings_api.settings_view())
+            if path == '/api/update':   # Update now: a job; it ends this portal, which starts again from the new code
+                settings_api.run_job('update', updater.update)
+                return self.send_json({'output': 'updating'})
             if path == '/api/quit':   # never held, as stopping isn't
                 threading.Thread(target=settings_api.quit_all).start()
                 return self.send_json({'output': 'stopping every agent, then this page: start.cmd starts the fleet program again'})
@@ -251,6 +257,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+class Server(http.server.ThreadingHTTPServer):
+    """No address reuse: on Windows SO_REUSEADDR lets a second portal bind the same port, and both then poll GitHub
+    (12-19: two portals ran for hours and used most of the account's hourly GraphQL budget)."""
+    allow_reuse_address = os.name != 'nt'
+
+
 def watch_idle():
     """Claims left 48 hours go back as the portal starts, Start pressed or not; a release that didn't get through is tried
     again every 10 minutes."""
@@ -276,12 +288,14 @@ def main():
     TOKEN[0] = config.portal_pass(args.port)   # kept over restarts; never printed: fleet.py --open reads it from there
     if args.test_alert is not None:
         threading.Timer(args.test_alert, pr_alerts.alert, ('merged', 'cpp', 'Test alert, not a real merge', 0)).start()
+    # bound before any loop starts: a second portal on a taken port stops here instead of polling GitHub unseen
+    srv = Server(('127.0.0.1', args.port), Handler)
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, sessions.agents), ('fleet', 3, batch_views.fleet_timeline),
-                           ('batches', 60, batch_views.batch_history), ('prs', 60, pr_alerts.prs), ('usage', 60, usage_limits.usage),
+                           ('batches', 60, batch_views.batch_history), ('prs', 300, pr_alerts.prs), ('usage', 60, usage_limits.usage),
                            ('mycpp', 300, standing.my_cpp_code), ('near', 600, batch_views.near_misses),
+                           ('holders', 300, standing._holders_tick),   # its own thread so sizes doesn't block on the walk
                            ('sizes', 300, standing.sizes), ('report', 3, report.tick)):
         page_state.every(name, secs, fn)
-    srv = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     threading.Thread(target=watch_idle, daemon=True).start()   # once the port is this portal's
     print('Agent portal on http://127.0.0.1:%d  (Ctrl+C stops it)' % args.port, flush=True)
     srv.serve_forever()

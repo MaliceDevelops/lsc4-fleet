@@ -546,9 +546,30 @@ def selftest():
             assert standing.holders() is None and standing.holders() is None and page_state.LATEST['err']['holders'] == 'RuntimeError: no snapshot'
             page_state.run, standing.HELD['t'] = (lambda *a, **k: '{}'), 0
             assert standing.holders() == {} and 'holders' not in page_state.LATEST['err']
+            # _holders_tick is the collector-side entry: no internal TTL (page_state.every handles the 300 s cadence),
+            # raises on error so every reports it under LATEST['err']['holders'], and keeps HELD in sync so a later
+            # synchronous holders() returns the same answer without re-running the walk.
+            page_state.run = lambda cmd, timeout=60, env=None: ran.append((cmd, env and env['PATH'])) or '{"82AB0000": "pr"}'
+            tools_hold.tools_held = lambda: ['rust']
+            assert standing._holders_tick() is None   # same tools-hold guard as holders(): no walk while Rust tools wait
+            tools_hold.tools_held, before = (lambda: []), len(ran)
+            assert standing._holders_tick() == {'82AB0000': 'pr'} and standing.HELD['v'] == {'82AB0000': 'pr'}
+            assert ran[before][0][-2].endswith('/holders.py') and ran[before][0][-1] == 'SNAP'   # the walk ran this time
+            page_state.run = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('relay down'))
+            try:
+                standing._holders_tick()
+                assert False, 'expected RuntimeError to propagate out for page_state.every to catch'
+            except RuntimeError as e:
+                assert str(e) == 'relay down'   # every writes this into LATEST['err']['holders']
+            # sizes() now reads holders from LATEST instead of calling the walk inline, so no held = held = None path
+            with page_state.LOCK:
+                page_state.LATEST.pop('holders', None)
+                assert page_state.LATEST.get('holders') is None   # by_size(..., held=None, ...) is the cold-start path
         finally:
             tools_hold.tools_held, page_state.run, tools_hold.rust_stage = kw[0], kr, ks
             standing.HELD.update(t=0, v=None)
+            with page_state.LOCK:
+                page_state.LATEST.pop('holders', None)
         for bad in ({'agents': [{'name': 'a b', 'connect': 'direct'}]}, {'agents': [{'name': 'x', 'connect': 'telnet'}]},
                     {'agents': [{'name': 'x', 'connect': 'direct'}, {'name': 'x', 'connect': 'direct'}]}):
             try:

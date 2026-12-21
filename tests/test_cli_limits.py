@@ -72,6 +72,12 @@ class Limits(unittest.TestCase):
             for err in ['usage limit reached', 'not logged in', 'RESOURCE_EXHAUSTED', 'token expired', 'authentication_error', 'account disabled']:
                 self.assertEqual(cli_limits.pause_for(err)['until'], 0)
             self.assertIsNone(cli_limits.pause_for('ordinary network timeout'))
+            # a 5-hour and a weekly reset in one refusal: the earliest, not the latest; past ones are ignored
+            err = ('{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1800000010}}\n'
+                   '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1800090000}}\n'
+                   '{"resetsAt":1799999000} usage limit reached')
+            self.assertEqual(cli_limits.pause_for(err), {'reason': 'usage limit', 'until': 1800000070,
+                                                        'resets': [1800000070, 1800090060]})
 
     def test_usage_refusal_blocks_models_and_usage_probes(self):
         with patch.object(cli_agents, 'read_quota', side_effect=RuntimeError('401 Not authenticated')) as read:

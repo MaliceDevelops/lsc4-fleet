@@ -37,9 +37,85 @@ def branch_difference(a, b, i, j, base, mapping, length):
     return 'local branch at +0x%X | +0x%X goes to %+#x | %+#x' % (4*i, 4*j, x, y)
 
 
+NOTE = '   <- '   # after a row's game word: why match.py marked the pair (a call's target, a loaded value), not an operand
+VALUE = re.compile(r'loads (.{1,200}) where the original loads (.{1,200}?)(?: \(known: #\d{1,6}\))?')
+NUMBER = re.compile(r'-?\d+(?:\.\d*)?(?:e[-+]?\d+)?')
+
+
+def split_row(line):
+    """(yours, the game's, match.py's reason or '') of one listing row. The reason is never part of the game's word."""
+    a, _, b = line[13:].partition(' | ')
+    b, _, why = b.partition(NOTE)
+    return a.strip(), b.strip(), why.strip()
+
+
+def loaded(why):
+    """(yours, the game's) when match.py marked a load for the value it reads (#1629: a float or double constant, a string,
+    data the file defines), else None. match.py says "loads <yours> where the original loads <the game's>"."""
+    m = VALUE.fullmatch(why or '')
+    return (m[1], m[2]) if m else None
+
+
+def _single(v):
+    """The shortest text a float reads back from when v is exactly one, else None."""
+    try:
+        if struct.unpack('>f', struct.pack('>f', v))[0] != v:
+            return None
+    except (OverflowError, struct.error):
+        return None
+    return next((t for t in ('%.*g' % (n, v) for n in range(1, 10)) if struct.unpack('>f', struct.pack('>f', float(t)))[0] == v),
+                None)
+
+
+def _value(off, op, ours, game):
+    """One loaded value, and how to write the game's when it is a constant."""
+    clip = lambda t: t if len(t) <= 48 else t[:45] + '...'
+    if game[:1] in '\'"':   # match.py reads only as many of the game's bytes as yours has
+        return "+0x%X yours %s, the game's starts %s" % (off, clip(ours), clip(game))
+    text = "+0x%X yours %s, the game's %s" % (off, clip(ours), clip(game))
+    if not NUMBER.fullmatch(game) or op not in ('lfs', 'lfsu', 'lfd', 'lfdu'):
+        return text
+    literal = lambda t: t + '.0' if re.fullmatch(r'-?\d+', t) else t
+    if op.startswith('lfd'):
+        single = _single(float(game))
+        if single is not None and float(single) != float(game):   # 0.4000000059604645 is 0.4f, widened
+            return text + ': a float widened, (double)%sf' % literal(single)
+        return text + ': write %s' % literal(game)
+    return text + ': write %sf' % literal(game)
+
+
+def loaded_values(rows, most=4):
+    """One line for the loads match.py marked for the value they read (#1629). Their instruction is the game's, so the
+    constant, string or table is what to change. Of the C++ repo's near misses on 12-18, most such loads were a float one
+    step off (0.01f where the game has 0.010000001f), a double that is a float widened, or a placeholder string."""
+    found = []
+    for i, line in enumerate(rows):
+        a, b, why = split_row(line)
+        if line.startswith('**') and (v := loaded(why)):
+            found.append(_value(4*i, b.partition(' ')[0], *v))
+    if not found:
+        return ''
+    more = ' (and %d more)' % (len(found) - most) if len(found) > most else ''
+    return ("Loaded values (match.py reads what these loads get; the instructions are the game's): %s%s. Give each load the "
+            "game's value and change nothing else." % ('; '.join(found[:most]), more))
+
+
+def marked_targets(rows, most=4):
+    """One line for the other pairs match.py marked with a reason: a call, branch or jump-table entry that goes elsewhere
+    than the original's (#1709 added jump tables). aligned() says a reason only on a pair at the same place in both
+    listings, so after one extra or missing instruction these went unsaid: on 12-19, 218 of the 287 jump-table reasons
+    in the C++ repo's near misses."""
+    found = ['+0x%X %s' % (4*i, why) for i, line in enumerate(rows)
+             for _, _, why in [split_row(line)] if line.startswith('**') and why and not loaded(why)]
+    if not found:
+        return ''
+    more = ' (and %d more)' % (len(found) - most) if len(found) > most else ''
+    return ("Targets (match.py checks where each call, branch and jump-table entry goes; the instructions are the "
+            "game's): %s%s." % (' | '.join(found[:most]), more))
+
+
 def positional(rows):
-    return [(4*i, *(v.strip() for v in line[13:].partition(' | ')[::2]))
-            for i, line in enumerate(rows) if line.startswith('**')]
+    return [(4*i, *split_row(line)[:2]) for i, line in enumerate(rows) if line.startswith('**')]
 
 
 def regs(text):
@@ -74,6 +150,8 @@ def symptom(rows, marks, literal_pcs=(), has_callee=False):
         return '', ''
     off, a, b = marks[0]
     i = off // 4
+    if i < len(rows) and loaded(split_row(rows[i])[2]):
+        return '', ''   # the same load with another value: loaded_values() says which; a load-order guess would mislead
     x, y = REG.findall(a), REG.findall(b)
     op = a.partition(' ')[0]
     same_shape = (REG.sub('_', a) == REG.sub('_', b) or (op == 'lis' and b.startswith('lis ')))
@@ -86,7 +164,7 @@ def symptom(rows, marks, literal_pcs=(), has_callee=False):
                      any(regs(u)[0] == s and regs(v)[0] == r and REG.sub('_', u) == REG.sub('_', v)
                          for _, u, v in marks[1:]))
         tag = 'reversed inputs' if reverse else 'exchanged temporaries' if exchanged else 'register choice'
-        mine, game = zip(*(tuple(x.strip() for x in l[13:].partition(' | ')[::2]) for l in rows))
+        mine, game = zip(*(split_row(l)[:2] for l in rows))
         refs = ['yours ' + context(mine, i, r, reverse), 'game ' + context(game, i, s, reverse)]
         if reverse:
             refs.append('other input ' + context(mine, i, s, True))
@@ -187,12 +265,20 @@ def odd_word(listing):
 
 def inside(listing):
     """Why the game's code at this row is the inside of another function, or '': gx.py's lines (a packet holds them). Such a
-    row is a tail or a block that the function around it jumps to (a __finally's exit, a funclet): its first words read a
-    register only that function sets (r14-r31) or pop a stack frame they never pushed. A whole function only saves those.
-    No compile of one function can match it: match.py compares the function it finds, from its first word. A row the
-    function index has no size for gets 64 bytes of words, and 70 of the 99 such rows of batches 1-38 were these: none
-    matched. Their team matches name the containing function: Sub_8295C228+0x74."""
-    written, framed = set(range(14)), False
+    row is a tail or a block that the function around it jumps to (a __finally's exit, a funclet, a switch case body): its
+    first words read a register only that function sets (r14-r31, or r11 / r12 that only the parent threads through to the
+    inside piece) or pop a stack frame they never pushed. A whole function only saves those. No compile of one function can
+    match it: match.py compares the function it finds, from its first word. A row the function index has no size for gets
+    64 bytes of words, and 70 of the 99 such rows of batches 1-38 were these: none matched. Their team matches name the
+    containing function: Sub_8295C228+0x74. SEH funclets cl places after the function get its frame pointer in r12 and
+    rebuild r31 from it (`addi r31, r12, -FRAME`); switch case bodies cl places after the jump table get the parent's `this`
+    threaded through r11 (parent's first instruction `mr r11, r3`, case body's first instruction `mr r3, r11`). Starting
+    without r11 and r12 set catches both: across the image's 38,731 rows only 34 read r11 or r12 before writing it, of
+    which 15 are already matched as Sub_<parent>+0xOFF, 16 are in sdk_supplied.csv, and 3 are unmatched (the funclet
+    82A0AD54 and the two case bodies 8260CF24/8260CF34 that this flag would route). No team match in batches 1-38 reads
+    r11 or r12 first, so every hit is a funclet, a case body, or an SDK copy. r0 must stay in the initial set: as a base
+    operand in forms like `lwz rX, offs(r0)` it is the literal 0, and dropping it would flag ~3,400 rows wrongly."""
+    written, framed = set(range(14)) - {11, 12}, False
     for m in WORD.finditer(listing):
         op, _, rest = m.group(3).partition(' ')
         parts = [x.strip() for x in rest.split(',')] if rest.strip() else []
@@ -366,8 +452,8 @@ def excerpt(src, addr, anchors):
     return '\n'.join(('// ...\n' if i and i-1 not in take else '') + lines[i] for i in sorted(take))
 
 
-def examples(wt, matched, addr, calls, words, image, frontier=False):
-    """Prefer a real callee, then a nearby sibling sharing a call or opcode sequence."""
+def examples(wt, matched, addr, calls, words, image, frontier=False, sibling=None):
+    """Reserve one example for a long shared sequence, then show callees and nearby matches."""
     def read(key):
         try:
             return (Path(wt) / 'src' / (key + '.cpp')).read_text(encoding='utf8', errors='replace')
@@ -377,10 +463,15 @@ def examples(wt, matched, addr, calls, words, image, frontier=False):
     anchors = ['Sub_' + k for k in targets]
     anchors += ['field_' + m.upper() for line in words for m in re.findall(r'0x([\da-f]+)\(r', line)]
     choices = {}
+    if sibling:
+        key, reason = sibling
+        if key != addr and key in matched and (src := read(key)):
+            choices[key] = reason, src
+    callee_limit = len(choices) + (4 if frontier else 1)
     for key in targets:
-        if key in matched and (src := read(key)):
+        if key not in choices and key in matched and (src := read(key)):
             choices[key] = 'direct callee', src
-            if len(choices) >= (4 if frontier else 1):
+            if len(choices) >= callee_limit:
                 break
     near = []
     ops = [int(line.split()[1], 16) >> 26 for line in words]
@@ -407,6 +498,8 @@ def examples(wt, matched, addr, calls, words, image, frontier=False):
             break
     limit = 6 if frontier else 2
     for key, src, shared, sim in sorted(near, key=lambda r: (r[2], r[3]), reverse=True):
+        if len(choices) >= limit:
+            break
         if shared or sim >= .45:
             choices[key] = ('shared call' if shared else 'similar instructions'), src
         if not frontier or len(choices) >= limit:

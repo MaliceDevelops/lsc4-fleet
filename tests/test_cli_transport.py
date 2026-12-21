@@ -69,6 +69,8 @@ time.sleep(10)
             self.assertEqual(version, '1.5.31')
             self.assertTrue({'acp', '--effort', 'stream-json'} <= caps)
             self.assertEqual(run.call_count, 3)
+            for call in run.call_args_list:
+                self.assertEqual(call.kwargs['env']['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true')
 
     def test_opencode_v2_uses_standalone_and_ordered_permissions(self):
         caps = {'--standalone', '--format', '--model'}
@@ -289,6 +291,7 @@ for method in ('initialize','session/new','session/set_config_option','session/s
         profiles = []
 
         def check(env):
+            self.assertEqual(env['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true')
             profile = Path(env['HOME'], '.gemini')
             self.assertTrue((profile / self.session.name).samefile(self.session))
             profiles.append(profile)

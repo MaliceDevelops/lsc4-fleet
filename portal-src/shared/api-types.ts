@@ -268,6 +268,9 @@ export interface AgentSettings {
   model?: string;
   helps?: string;
   loop?: string;
+  cpu_preflight?: boolean;
+  stack_search?: string;   // 'off' | 'quick' | 'standard' | 'thorough' (stack_search.LEVELS)
+  cli_session?: boolean;
   harness_profile?: string;
   effort?: string;
   share_near?: boolean;
@@ -309,7 +312,11 @@ export interface Settings {
   max_prs: number | string;
   report_to_map: boolean;
   held_popups: boolean;
+  record_fixes?: boolean;   // each match leaves a record of what closed it (default on)
+  stack_cpu?: string;   // the share of this PC's cores a deep search uses: 'auto' | '25' | '50' | '75'
+  browser?: string;   // where start.cmd's window opens a page (browsers.NAMES); '': the default browser
   usage_cutoffs?: UsageCutoffs;
+  update_channel?: UpdateChannel;   // what Settings > Update follows (default stable)
   agents: AgentSettings[];
 }
 
@@ -402,7 +409,33 @@ export interface SettingsView {
   running: string[];      // the agents whose fleet runs
   wait: Record<string, MapAsk>;
   tools: Partial<Record<'cpp' | 'rust', ToolsChange>>;
+  stack_cores?: Record<string, number>;   // this PC's cores ('have') and how many each stack_cpu choice uses
+  browsers?: BrowserChoice[];   // the popular browsers found on this PC (browsers.found)
   map: MapState;
+}
+
+/** A browser "Open pages in" offers: its settings name and what the list shows. */
+export interface BrowserChoice {
+  name: string;
+  label: string;
+}
+
+/** Stable follows the latest GitHub release, Beta follows main. */
+export type UpdateChannel = 'stable' | 'beta';
+
+/** /api/update (updater.check): this copy's version against the newest on its channel. */
+export interface UpdateView {
+  channel: UpdateChannel;
+  current: string | null;   // the commit this copy runs; null: unknown (unpacked from a zip, never updated here)
+  tag: string | null;       // the release tag this copy runs, if any
+  git: boolean;             // a git clone: Update now updates with git
+  // the latest release (stable) or main's newest commit (beta); missing when there is none or GitHub couldn't be asked
+  newest?: { sha: string; date: string; tag?: string; title?: string; notes?: string };
+  note?: string;            // stable with no release yet: what to do instead
+  commits: string[];        // the titles of the commits from `current` to `newest`, newest first
+  more: number;             // commits past those listed
+  error?: string;           // why GitHub couldn't be asked (offline, its hourly limit)
+  last: { sha?: string; at?: number; log?: string[] };   // what the last Update now did
 }
 
 /** What /api/fleet and /api/settings' fleet buttons answer: the view, and what the command printed. */

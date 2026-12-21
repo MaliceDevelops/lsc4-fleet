@@ -2,10 +2,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fleetRows, fleetEvents } from '../portal/js/agents/fleet-view.js';
-import { partsOf } from '../portal/js/agents/matched-so-far.js';
+import { donePercent, partsOf } from '../portal/js/agents/matched-so-far.js';
 import { demoRequest } from '../portal/js/shared/demo.js';
 import { defaultLabel, fieldDefaults, matchesDefault } from '../portal/js/settings/defaults.js';
-import { ALPHA_WARNING, chooseProfile, CONNECT_NAMES, newAgent } from '../portal/js/settings/agent-forms.js';
+import { ALPHA_WARNING, BETA_WARNING, chooseProfile, CONNECT_NAMES, harnessProfileHtml, newAgent } from '../portal/js/settings/agent-forms.js';
 import { completed, MATCHED_TITLE, routeLabel, routeOrder, routingHtml, suggestedSizes } from '../portal/js/shared/routing.js';
 import { columns, rowHtml, sortRows } from '../portal/js/agents/worker-display.js';
 import { inTab, page, rowId } from '../portal/js/agents/state.js';
@@ -125,11 +125,24 @@ test('a range is complete only when all code has matched, including SDK exclusio
   assert.equal(completed({ total: 0, matched: 0, sdk: 0 }), false);
 });
 
+test('the per-band percent counts SDK/linker as done, so "0 left" and the percent never disagree', () => {
+  // The band the user hit: 7256 matched + 267 SDK = 7523 total, "0 left". Must read 100%, not 96.5%.
+  assert.equal(donePercent({ matched: 7256, sdk: 267, total: 7523 }), '100.0%');
+  assert.equal(donePercent({ matched: 8, sdk: 2, total: 10 }), '100.0%');
+  // Partial progress keeps the SDK share in the numerator: 5 matched + 2 SDK out of 10 = 70%.
+  assert.equal(donePercent({ matched: 5, sdk: 2, total: 10 }), '70.0%');
+  assert.equal(donePercent({ matched: 0, sdk: 0, total: 10 }), '0.0%');
+  assert.equal(donePercent({ matched: 0, sdk: 0, total: 0 }), '\u2014');
+});
+
 test('the model, connection and provider preset supply the displayed defaults', () => {
   const claude = { connect: 'claude-cli', api_model: 'claude-opus-5-5' };
   const opus = newAgent('claude-cli', claude, new Set());
   const fable = { ...opus, api_model: 'claude-fable-5-2', rolling: true };
   assert.equal(fieldDefaults(opus, claude).harness_profile, 'standard');
+  assert.equal(fieldDefaults(opus, claude).cpu_preflight, true);
+  assert.equal(fieldDefaults(opus, claude).cli_session, false);
+  assert.equal(fieldDefaults(opus, claude).stack_search, 'standard');
   assert.equal(fieldDefaults(fable, claude).harness_profile, 'standard');
   assert.equal(fable.harness_profile, undefined);
   assert.equal(fieldDefaults(fable, claude).pr_rows, 20);
@@ -142,6 +155,16 @@ test('the model, connection and provider preset supply the displayed defaults', 
   assert.equal(defaults.batch, api.batch);
   assert.equal(defaultLabel(api, 'max_tokens', defaults.max_tokens), '48,000');
   assert.equal(defaultLabel(api, 'adaptive', defaults.adaptive), 'On');
+});
+
+test('the Harness profile dropdown shows beta only selected when saved for that agent', () => {
+  const ordinary = harnessProfileHtml({});
+  const beta = harnessProfileHtml({ harness_profile: 'combined-beta' });
+  assert.match(ordinary, /<select[^>]*data-k="harness_profile"/);
+  assert.match(ordinary, /<option value="standard" selected>Standard<\/option>/);
+  assert.match(ordinary, /<option value="combined-beta" >Combined matching \(beta\)<\/option>/);
+  assert.match(beta, /<option value="combined-beta" selected>Combined matching \(beta\)<\/option>/);
+  assert.doesNotMatch(beta, /<option value="standard" selected>/);
 });
 
 test('an alpha profile is chosen only after a yes, and a no leaves the page unchanged', () => {
@@ -159,6 +182,9 @@ test('an alpha profile is chosen only after a yes, and a no leaves the page unch
   }
   assert.deepEqual(choose('frontier', 'frontier-rust', false), { asked: [], stopped: false, value: 'frontier-rust' });
   assert.deepEqual(choose('frontier', 'standard', false), { asked: [], stopped: false, value: 'standard' });
+  assert.deepEqual(choose('standard', 'combined-beta', true), { asked: [BETA_WARNING], stopped: false, value: 'combined-beta' });
+  assert.deepEqual(choose('frontier', 'combined-beta', false), { asked: [BETA_WARNING], stopped: true, value: 'frontier' });
+  assert.deepEqual(choose('combined-beta', 'standard', false), { asked: [], stopped: false, value: 'standard' });
   for (const part of ['increase your usage', 'not been intensively tested', '#contributors Discord channel']) {
     assert.ok(ALPHA_WARNING.includes(part), part);
   }

@@ -77,7 +77,9 @@ def fold(events, calls):
         elif what == 'done':
             r.update(ended=True, compiles=e.get('runs') or r['compiles'], replies=e.get('replies') or r['replies'],
                      restarts=e.get('restarts', r['restarts']), listings=e.get('listings'), local=e.get('local_runs'))
-        elif what != 'start':   # a reply: compile, repeat, empty, format, banned
+        elif what in ('cpu_preflight_result', 'sibling_probe'):   # Fleet's own compiles, with no reply
+            r['compiles'] += e.get('builds') or 0
+        elif what in ('compile', 'repeat', 'empty', 'format', 'banned'):   # a reply (fleet.REPLY); stall and others are no reply
             r['replies'] += 1
             r['compiles'] += e.get('builds', what == 'compile')
             r['empty'] += what == 'empty'

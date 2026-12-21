@@ -1,7 +1,7 @@
 """Starting, stopping and watching the fleet's processes: one per agent, the LiteLLM proxies and the portal
 (fleet.py --up, --stop, --quit, --restart, --status, --portal), and start.cmd's window (--portal --open)."""
 import collections, contextlib, glob, json, os, re, socket, subprocess, sys, time
-from lsc4fleet.core import config
+from lsc4fleet.core import browsers, config
 from lsc4fleet.matching import harness, helper
 from lsc4fleet.core import pinning, runner
 from lsc4fleet.matching import litellm_proxies
@@ -257,11 +257,18 @@ def quit_app(wait=True):
     print('stopped every agent and the dashboard: start.cmd starts the fleet program again')
 
 
+def updating():
+    """Settings > Update now restarted the page in the last minute (portal/updater.py): its window waits for it."""
+    try:
+        return time.time() - os.path.getmtime(common.STATE_DIR + '/update.json') < 60
+    except OSError:
+        return False
+
+
 def watch(links=()):
     """start.cmd's window is the fleet program's: it shows what each fleet and the page log, a number key opens that row
     of links in the browser, and Ctrl+C or closing it stops the whole program (quit_app), as the Settings page's KILL FLEET
     PROGRAM button and stop.bat do."""
-    import webbrowser
     seen = {f: os.path.getsize(f) for f in glob.glob(common.STATE_DIR + '/*.log')}   # only what happens from now on
     dim, off, cols = '\x1b[2m', '\x1b[0m', 120
     with contextlib.suppress(OSError):
@@ -294,14 +301,14 @@ def watch(links=()):
     try:
         while (k := key()) != '\x03':
             if k.isdigit() and 0 < int(k) <= len(links):
-                webbrowser.open(links[int(k) - 1])
+                browsers.open_page(links[int(k) - 1])   # settings' "Open pages in", else the default
             for name, line in feed(seen):
                 print(dim + name[:8].rjust(8) + ' │ ' + off + line[:max(cols - 12, 20)], flush=True)
             if port_up(PORTAL[1]):
                 down = 0
             elif not down:
                 down = time.time()
-            elif down > 0 and time.time() - down > 5:   # a fleet brings the page back up when it fell over
+            elif down > 0 and time.time() - down > 5 and not updating():   # (a fleet brings the page back up)
                 if not running():
                     return print("\nThe fleet program stopped (the Settings page's KILL FLEET PROGRAM, or stop.bat): start.cmd starts it again.")
                 down = -1   # (asked once, till the page is back)

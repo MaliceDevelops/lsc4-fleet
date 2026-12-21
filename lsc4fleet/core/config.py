@@ -47,8 +47,12 @@ DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team
             'xdk': '', 'image': os.environ.get('GTA4_IMAGE', '').replace('\\', '/'), 'portal_port': 8787, 'max_prs': 3,
             'files': '',   # the one downloads folder Find files looks in for the XDK and the game image (game_files)
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
+            'stack_cpu': 'auto',   # the share of this PC's cores a deep search uses (stack_search.CPU)
+            'record_fixes': True,   # each match leaves a record of what closed it (fix_record)
             'agents': [], 'report_to_map': False, 'held_popups': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'usage_cutoffs': {},   # remaining % at which subscription CLIs stop (cli_limits.WINDOWS)
+            'browser': '',   # where start.cmd's window opens a page (browsers.NAMES); '': the default browser
+            'update_channel': 'stable',   # Settings > Update follows: stable (the latest release) or beta (main)
             'map_url': 'https://pvcpc-org.github.io/lsc4-lb-5280d8db0d/'}   # the map whose Fleet tab shows that board (start.cmd opens it)
 # (on for a new install, see load(); an older settings.json without it keeps it off)
 # The project's repos before they moved to LSC4Team. GitHub forwards most calls, but not its search, so with the old name
@@ -304,14 +308,21 @@ def can_push(repo):
     return PUSH[repo]
 
 
-FRONTIER_PROFILES = ('frontier', 'frontier-rust')
+COMBINED_BETA_PROFILE = 'combined-beta'
+FRONTIER_PROFILES = ('frontier', 'frontier-rust', COMBINED_BETA_PROFILE)
 RUST_PROFILES = ('standard-rust', 'frontier-rust')
-HARNESS_PROFILES = ('auto', 'standard', 'frontier', *RUST_PROFILES)
+HARNESS_PROFILES = ('auto', 'standard', 'frontier', *RUST_PROFILES, COMBINED_BETA_PROFILE)
+
+
+def combined_beta(profile):
+    """The explicit beta profile needs no flag; the old flag remains a Frontier-only override."""
+    return profile == COMBINED_BETA_PROFILE or (
+        profile in FRONTIER_PROFILES and os.environ.get('LSC4_COMBINED_BETA') == '1')
 
 
 def harness_profile(agent):
     """The profile the agent chose. With none, or the older `auto`, Standard for every model: the alpha profiles
-    (the `frontier` ids) cost more, so only an explicit choice selects one."""
+    (the Frontier and combined beta ids) cost more, so only an explicit choice selects one."""
     choice = agent.get('harness_profile')
     return choice if choice in HARNESS_PROFILES and choice != 'auto' else 'standard'
 
@@ -346,6 +357,9 @@ def workers(s=None):
                      key=ks.get(kn, '') if kn else '', max_tokens=int(a.get('max_tokens', 24000)), helps=a.get('helps', ''), loop=a.get('loop', ''),
                      harness_profile=harness_profile(a), litellm_model=a.get('litellm_model', ''),
                      runs=int(a.get('runs') or 0), early_stop=int(a.get('early_stop') or 0), local_tries=int(a.get('local_tries', 0)),
+                     cpu_preflight=a.get('cpu_preflight', True) is True,
+                     stack_search=a.get('stack_search', ''),   # stack_search.level: '' its default
+                     cli_session=a.get('cli_session') is True,   # claude_sessions.py
                      rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # rolling_claims.advance
                      ramp=int(a['ramp']) if str(a.get('ramp', '')).strip() else RAMP,   # fleet.ramp_slots: minutes; 0 off
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
@@ -541,7 +555,8 @@ def check(on=None):
 def test_compile(s, ready):
     """(ok, detail) for the checklist's test compile, or None when the clones, compiler or image aren't there yet."""
     if 'cpp' in tools_hold.tools_held():   # it runs the C++ repo's tools/match.py: never a copy that waits for your OK
-        return False, "the C++ repo's tools/, HOW-TO-MATCH.md or matches.csv flags changed since you OK'd them: OK them at the top of this page first"
+        return False, ("the C++ repo's tools/, HOW-TO-MATCH.md, REGALLOC-STUDY.md or matches.csv flags changed since you OK'd them: "
+                       "OK them at the top of this page first")
     if why := tools_hold.flags_held(CPP_CLONE):
         return False, why
     return smoke(s) if ready else None

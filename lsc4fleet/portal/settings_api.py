@@ -2,8 +2,8 @@
 hide, program and map OKs, the long jobs (set up, check, test an agent, dry run), and starting or stopping
 the fleet."""
 import hashlib, json, os, re, subprocess, threading, time
-from lsc4fleet.core import acls, config, function_sizes, pinning, runner
-from lsc4fleet.matching import cli_limits, litellm_proxies
+from lsc4fleet.core import acls, browsers, config, function_sizes, pinning, runner
+from lsc4fleet.matching import cli_limits, litellm_proxies, stack_search
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.portal import page_state, sessions
 from lsc4fleet.map import board_payload, map_commands, map_keylock, map_pairing
@@ -85,6 +85,7 @@ def settings_view():
     with page_state.LOCK:
         sizes = page_state.LATEST.get('sizes', [])
     return {'bands': function_sizes.BANDS, 'sizes': sizes, 'settings': s, 'presets': config.PRESETS,
+            'stack_cores': {'have': os.cpu_count() or 4, **{c: stack_search.cores(c) for c in stack_search.CPU}},
             'me': me, 'push': push, 'jobs': JOBS, 'running': fleet_running(),
             # the map's asks: OK them here (an agent's that is gone, nothing)
             'wait': {k: map_commands.shown(x) for k, x in map_commands.waits().items() if k in names or k[4:] in names and k.startswith('cli_')
@@ -92,6 +93,7 @@ def settings_view():
                      or k.startswith(('add_', 'pair_')) or k.startswith('addkey_') and x.get('agent') in names
                      or k[5:] in kn and k.startswith('drop_') or k in ('cpp_repo', 'rust_repo', 'portal_port', 'path_xdk', 'path_image')},
             'tools': tools,   # the team's tools/ changed since you OK'd it: the fleet waits for your OK here
+            'browsers': browsers.found(),   # what "Open pages in" offers: the popular ones installed here
             # (the folder check, acl_view, is /api/acl: it takes seconds the first time, and nothing else waits for it)
             'map': map_pairing.map_state()}   # this PC's sign-in to the map (never its token), and its lock's fingerprint
 
@@ -114,7 +116,7 @@ def map_wait(name, ok, seen=None):
     elif x and ok and name in ('path_xdk', 'path_image'):
         save_settings({name[5:]: x['value']})
     elif x and ok and name.startswith('drop_'):   # a key removed, as the map asked
-        config.drop_key(x['agent'], x['key'])
+        drop_key(x['agent'], x['key'])
     elif x and ok and name.startswith('add_'):   # an AI app on this PC, added as the map asked
         save_settings({'agents': map_commands.add_agent(s['agents'], config.PRESETS, x['preset'])[0]})
     elif x and ok and name.startswith('addkey_'):   # a key typed on the map, locked to this PC: opened and saved only now
@@ -124,7 +126,7 @@ def map_wait(name, ok, seen=None):
         o = map_keylock.unseal(x['kid'], x['ct'])
         if not isinstance(o, dict) or o.get('agent') != a['name'] or o.get('to') != x['to'] or not isinstance(o.get('key'), str):
             raise ValueError('that key did not open: press No, and type it again')
-        config.add_key(a['name'], o['key'])
+        save_key(a['name'], o['key'])
     elif x and ok and name.startswith('model_'):   # an agent with keys: its new model, as the map asked
         a = next((a for a in s['agents'] if a['name'] == name[6:]), None)
         if not a:
@@ -200,9 +202,23 @@ def save_cutoffs(cutoffs):
     return cli_limits.cutoffs({'usage_cutoffs': cleaned})
 
 
+def save_key(agent, value):
+    """Add a key and record it on the agent in one locked step. config.add_key reads and writes both
+    keys.json and settings.json; without this lock, two concurrent /api/key calls (double-click, two tabs,
+    retry-in-flight) can lose a key value or desync the two files."""
+    with SETTINGS_LOCK:
+        return config.add_key(agent, value)
+
+
+def drop_key(agent, name):
+    """Remove a key and update the agent in one locked step. Same race as save_key without the lock."""
+    with SETTINGS_LOCK:
+        config.drop_key(agent, name)
+
+
 AGENT_FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
                 'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'harness_profile', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
-                'ramp', 'rolling', 'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',
+                'ramp', 'rolling', 'cpu_preflight', 'stack_search', 'cli_session', 'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',
                 'usd_per_hour', *HELP)
 
 
@@ -211,7 +227,7 @@ def _updated_agent(agent, patch):
     allowed = (set(AGENT_FIELDS) - {'max_bytes'}) | {'size_bands', 'routes'}
     if not isinstance(patch, dict) or set(patch) - allowed:
         raise ValueError('Use editable agent fields only for %s. Names and keys are separate.' % agent['name'])
-    for key in ('enabled', 'rolling', 'adaptive', 'share_near', 'stream'):
+    for key in ('enabled', 'rolling', 'adaptive', 'share_near', 'stream', 'cpu_preflight', 'cli_session'):
         if key in patch and not isinstance(patch[key], bool):
             raise ValueError('%s: %s must be true or false.' % (agent['name'], key))
     for key in ('api_model', 'model', 'litellm_model', 'base_url', 'preset', 'connect', 'helps'):
@@ -255,8 +271,25 @@ def _save_settings(new):
         s['report_to_map'] = new['report_to_map'] is True
     if 'held_popups' in new:   # pr_alerts reads it each minute: no restart
         s['held_popups'] = new['held_popups'] is True
+    if 'record_fixes' in new:   # fix_record reads it at each match: no restart
+        if not isinstance(new['record_fixes'], bool):
+            raise ValueError('Record what closed each match: must be true or false')
+        s['record_fixes'] = new['record_fixes']
+    if 'browser' in new:   # start.cmd's window reads it at each page-number key: no restart
+        name = str(new['browser'] or '').strip().lower()
+        if name and name not in browsers.NAMES:
+            raise ValueError('Open pages in: choose a browser from the list, or the default browser.')
+        s['browser'] = name
+    if 'stack_cpu' in new:   # stack_search reads it before each search: no restart
+        if new['stack_cpu'] not in stack_search.CPU:
+            raise ValueError('CPU for deep search: choose auto, 25, 50 or 75')
+        s['stack_cpu'] = new['stack_cpu']
     if 'usage_cutoffs' in new:
         s['usage_cutoffs'] = cli_limits.clean_cutoffs(new['usage_cutoffs'])
+    if 'update_channel' in new:   # Settings > Update (updater.py) reads it when it checks
+        if new['update_channel'] not in ('stable', 'beta'):
+            raise ValueError('the update channel is stable or beta')
+        s['update_channel'] = new['update_channel']
     if 'agents' in new:
         agents, seen = [], set()
         for a in new['agents']:
@@ -276,6 +309,13 @@ def _save_settings(new):
                 del b['harness_profile']
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
+            for key in ('cpu_preflight', 'cli_session'):
+                if key in b and not isinstance(b[key], bool):
+                    raise ValueError('agent %s: %s must be true or false' % (name, key))
+            if b.get('stack_search', stack_search.DEFAULT) not in stack_search.LEVELS:
+                raise ValueError('agent %s: stack_search must be one of %s' % (name, ', '.join(stack_search.LEVELS)))
+            if 'stack_search' in old.get(name, {}):
+                b.setdefault('stack_search', old[name]['stack_search'])   # keep a choice when a client omits it
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
                 b.pop('adaptive', None)   # `jobs` rows at once
             if b.get('rolling') is not True:

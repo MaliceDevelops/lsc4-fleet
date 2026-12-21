@@ -5,8 +5,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lsc4fleet.batches import claiming, rolling_claims
+from lsc4fleet.matching import stack_search
 from lsc4fleet.core import common, config, function_sizes as sizes
 from lsc4fleet.fleet import routing
+from lsc4fleet.map import board_payload, map_commands, map_keylock
 from lsc4fleet.matching import cli_agents, harness
 from lsc4fleet.portal import settings_api, demo
 
@@ -91,7 +93,7 @@ class TestRouting(unittest.TestCase):
         settings_api.save_settings(dict(agent_updates=dict(first=dict(harness_profile='auto'),
                                                           owner=dict(api_model='astral', model='fable'))))
         self.assertEqual(profiles(), ['standard', 'standard', 'frontier'])
-        for profile in ('standard-rust', 'frontier-rust'):
+        for profile in ('standard-rust', 'frontier-rust', 'combined-beta'):
             settings_api.save_settings(dict(agent_updates=dict(first=dict(harness_profile=profile))))
             self.assertEqual(profiles(), ['standard', profile, 'frontier'])
             settings_api.save_settings(dict(agents=config.load()['agents']))
@@ -99,6 +101,37 @@ class TestRouting(unittest.TestCase):
         settings_api.save_settings(dict(agent_updates=dict(first=dict(harness_profile='auto'))))
         self.assertEqual(profiles()[1], 'standard')
         self.assertEqual(config.load()['agents'][0]['loop'], 'search')
+        settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight=True))))
+        with patch.object(config, 'keys', return_value={}):
+            self.assertEqual([w['cpu_preflight'] for w in config.workers().values()], [True, True, True])   # on by default
+        settings_api.save_settings(dict(agents=config.load()['agents']))
+        self.assertTrue(next(a for a in config.load()['agents'] if a['name'] == 'first')['cpu_preflight'])
+        settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight=False))))
+        self.assertFalse(next(a for a in config.load()['agents'] if a['name'] == 'first')['cpu_preflight'])
+        with patch.object(config, 'keys', return_value={}):
+            self.assertFalse(any(w['cli_session'] for w in config.workers().values()))   # off by default
+            settings_api.save_settings(dict(agent_updates=dict(first=dict(cli_session=True))))
+            self.assertEqual([w['cli_session'] for w in config.workers().values()].count(True), 1)
+        first = lambda: next(a for a in config.load()['agents'] if a['name'] == 'first')
+        self.assertEqual(stack_search.level(first()), 'standard')   # the deep search is on until someone turns it off
+        settings_api.save_settings(dict(agent_updates=dict(first=dict(stack_search='off'))))
+        settings_api.save_settings(dict(agents=[{k: v for k, v in a.items() if k != 'stack_search'} for a in config.load()['agents']]))
+        self.assertEqual(stack_search.level(first()), 'off')   # an older client omits the choice: it stays
+        with self.assertRaisesRegex(ValueError, 'stack_search must be one of'):
+            settings_api.save_settings(dict(agent_updates=dict(first=dict(stack_search='max'))))
+        self.assertEqual(config.load()['stack_cpu'], 'auto')
+        settings_api.save_settings(dict(stack_cpu='50'))
+        self.assertEqual(config.load()['stack_cpu'], '50')
+        with self.assertRaisesRegex(ValueError, 'CPU for deep search'):
+            settings_api.save_settings(dict(stack_cpu='100'))
+        self.assertIs(config.load()['record_fixes'], True)
+        settings_api.save_settings(dict(record_fixes=False))
+        settings_api.save_settings(dict(stack_cpu='auto'))   # an older page doesn't send it: the choice stays
+        self.assertIs(config.load()['record_fixes'], False)
+        with self.assertRaisesRegex(ValueError, 'must be true or false'):
+            settings_api.save_settings(dict(record_fixes='false'))
+        with self.assertRaisesRegex(ValueError, 'cpu_preflight must be true or false'):
+            settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight='true'))))
         for agent in (dict(api_model='claude-fable-5-2'), dict(api_model='claude-fable-5-2', harness_profile='auto'),
                       dict(connect='litellm', litellm_model='openai/gpt-6.3-astra')):
             self.assertEqual(config.harness_profile(agent), 'standard')
@@ -365,6 +398,24 @@ def main():
         self.assertEqual(config.load()['agents'][0]['routes'], {'33-64': self.route})
         settings_api.save_settings(dict(agent_updates=dict(owner=dict(size_bands=['1-32']))))
         self.assertNotIn('routes', config.load()['agents'][0])
+
+    def test_the_maps_key_asks_are_saved_under_the_settings_lock(self):
+        self.replace(config, 'KEYS_FILE', str(self.root / 'keys.json'))
+        self.replace(map_commands, 'WAIT', str(self.root / 'map_wait.json'))
+        owner, locked = self.agents[0], []
+        to = board_payload.dest(owner)
+        self.replace(map_keylock, 'unseal', lambda kid, ct: dict(agent='owner', to=to, key='from-the-map'))
+        for name in ('add_key', 'drop_key'):
+            self.replace(config, name, lambda *a, real=getattr(config, name): (
+                locked.append(settings_api.SETTINGS_LOCK.locked()), real(*a))[1])
+        asks = dict(addkey_a=dict(agent='owner', model=board_payload.model(owner), to=to, kid='k', ct=['c']),
+                    drop_owner_1=dict(agent='owner', key='owner_1'))
+        map_commands.waits(asks)
+        settings_api.map_wait('addkey_a', True, map_commands.shown(asks['addkey_a']))
+        self.assertEqual((config.load()['agents'][0]['keys'], config.keys()), (['owner_1'], {'owner_1': 'from-the-map'}))
+        settings_api.map_wait('drop_owner_1', True, map_commands.shown(asks['drop_owner_1']))
+        self.assertEqual((config.load()['agents'][0]['keys'], config.keys()), ([], {}))
+        self.assertEqual(locked, [True, True])
 
     def test_named_edits_support_two_models_on_one_login(self):
         settings_api.save_settings(dict(agent_updates={

@@ -5,7 +5,7 @@ parallel (--jobs), and each conversation stays a few short turns, so it costs a 
 
   python -I scripts/harness.py --rows <tsv> --worker <worker from settings> --wt <worktree>
                        [--issue 105] [--rounds 8] [--jobs 3] [--commit] [--no-seed] [--passes N] [--max-tokens N]
-                       [--harness-profile auto|standard|frontier|standard-rust|frontier-rust]
+                       [--harness-profile auto|standard|frontier|standard-rust|frontier-rust|combined-beta]
   python -I tests/harness_checks.py   its checks
   python -I tests/test_harness.py   (offline, stub worker configuration)
 
@@ -25,8 +25,9 @@ matches.csv line inserted in address order, and the row committed alone with the
 """
 import argparse, concurrent.futures as cf, json, os, re, subprocess, time
 from lsc4fleet.core import config, runner
-from lsc4fleet.matching import cli_limits, compile_compare, harness_feedback, model_calls
-from lsc4fleet.matching import row_commit, rust_context, seeds, tricks
+from lsc4fleet.matching import beta_verifier, claude_sessions, cli_limits, compile_compare, cpu_preflight
+from lsc4fleet.matching import harness_feedback, model_calls
+from lsc4fleet.matching import row_commit, rust_context, seeds, siblings, stack_search, tricks
 from lsc4fleet.core import source_rules
 from lsc4fleet.batches import tools_hold
 
@@ -63,8 +64,9 @@ flags: /O2        (or /O1)
 Rules:
 - Start the file with one comment line: // 0x<ADDRESS>: <what the function does, in plain words>
 - Declare everything it uses (structs, externs, called functions) in the file. Calls and global addresses are
-  relocated, so their names don't matter, only the instruction shapes. Name unknown things neutrally (Sub_<address>,
-  g_<address>, field_<offset>). Game strings are `extern const char name[];`.
+  relocated. Check them against the target listing even when using a matched example. Name unknown callees
+  Sub_<address> with the target's eight hex digits. Use g_<address> and field_<offset> for unknown data.
+  Game strings are `extern const char name[];`.
 - Pure C++ only: never write __asm, __declspec(naked), __emit(...), __gregister_get/__gregister_set,
   #pragma optimize, __pragma or ## (token pasting). Other named XDK intrinsics from <ppcintrinsics.h> (__mftb, __fsel, __lwsync and the like) are fine.
 - Write every character plainly: no \\u or \\U escapes, trigraphs (??=) or %:. Each # line starts with # and its directive
@@ -105,21 +107,30 @@ def parse_reply(text):
     return (blocks[-1] if blocks else None), (sym.group(1) if sym else None), (fl.group(1) if fl else '/O2')
 
 
+class _CapturePin(list):
+    """Starts empty (pin as normal); populated only after the base listing passes validation."""
+
+
 def packet(wt, n, addr, size, hint, matched, row_pin=None, frontier=False):
-    pin_args=['--row-pin',*row_pin] if row_pin else []
-    gx = subprocess.run([PY, '-I', HERE + '/scripts/gx.py', addr, '--no-ghidra',*pin_args], capture_output=True,
-                        text=True, creationflags=config.NOWIN).stdout
+    pin = row_pin or tools_hold.pin_rows()
+    command = [PY, '-I', HERE + '/scripts/gx.py', addr, '--no-ghidra', '--size', str(size), '--row-pin', *pin]
+    gx = subprocess.run(command, capture_output=True, text=True, creationflags=config.NOWIN)
     a0, end = int(addr, 16), int(addr, 16) + size
-    words = [l for l in gx.splitlines() if re.match(r'[0-9A-F]{8} ', l) and a0 <= int(l[:8], 16) < end]
-    if not words:   # without the game's code the model can only guess
-        raise RuntimeError('gx.py printed no listing for %s: check the game image and state/rust' % addr)
+    words = [line for line in gx.stdout.splitlines() if re.match(r'[0-9A-F]{8}  [0-9a-f]{8} ', line)]
+    if (gx.returncode or not words or size != len(words) * 4
+            or any(int(line[:8], 16) != pc for line, pc in zip(words, range(a0, end, 4)))):
+        raise RuntimeError('Incomplete or inconsistent listing for %s (%d words, expected %d bytes). '
+                           'Check the game image and batch index.' % (addr, len(words), size))
+    if isinstance(row_pin, _CapturePin):
+        row_pin[:] = pin
     try:
         image = open(runner.image(), 'rb')
     except (KeyError, OSError):
         image = None
     try:
         calls, notes = harness_feedback.image_notes(words, image)
-        sib = harness_feedback.examples(wt, matched, addr, calls, words, image, frontier)
+        sibling = siblings.find(image, pin, matched, addr, words)
+        sib = harness_feedback.examples(wt, matched, addr, calls, words, image, frontier, sibling)
     finally:
         if image:
             image.close()
@@ -133,8 +144,18 @@ def packet(wt, n, addr, size, hint, matched, row_pin=None, frontier=False):
 def profile_packet(wt, row, matched, row_pin, profile):
     """Common prompt for both loops and grouped helpers. Optional text never affects the listing checks."""
     n, addr, size, hint = row
-    text = packet(wt, n, addr, size, hint, matched, row_pin, profile in config.FRONTIER_PROFILES)
+    frontier = profile in config.FRONTIER_PROFILES
+    beta = config.combined_beta(profile)
+    if beta and not row_pin:
+        row_pin = _CapturePin()  # standalone/grouped helpers: reuse packet()'s validated pin, never re-fetch it
+    text = packet(wt, n, addr, size, hint, matched, row_pin, frontier)
     skipped = harness_feedback.cannot_match(text)
+    if beta and not skipped:
+        from lsc4fleet.matching import beta_context, beta_switch
+        # Both helpers receive only the original checked packet. The optional sections never affect a skip decision.
+        extra = (beta_context.format_context(wt, addr, size, matched, row_pin, text),
+                 beta_switch.format_switch_notes(text))
+        text += ''.join('\n\n' + part for part in extra if part)
     rust = rust_context.note(addr) if profile in config.RUST_PROFILES and not skipped else ''
     return text + rust, skipped, len(rust)
 
@@ -143,10 +164,16 @@ def work(args, guide, matched, row):
     model_calls.CALLER.addr = row[1]
     model_calls.CALLER.pin = (getattr(args, 'row_pin', None) or [None])[0]   # the batch's decoder, for vmx()
     try:
-        if BACKENDS.get(args.worker, {}).get('loop') == 'search':   # the agent's `loop` setting: several sources per reply
-            from lsc4fleet.matching import search
-            return search.work_row(args, guide, matched, row)
-        return work_row(args, guide, matched, row)
+        with claude_sessions.row():
+            if BACKENDS.get(args.worker, {}).get('loop') == 'search':   # the agent's `loop` setting: several sources per reply
+                from lsc4fleet.matching import search
+                r = search.work_row(args, guide, matched, row)
+            else:
+                r = work_row(args, guide, matched, row)
+        if r['exact']:   # (after the session: this asks no model)
+            from lsc4fleet.matching import fix_record   # (it imports this module)
+            r['fix'] = fix_record.make(args.wt, r, args.worker)
+        return r
     except cli_limits.Paused:
         raise   # usage hold: the fleet requeues the row, it is not an abandoned row
     except Exception:
@@ -157,6 +184,13 @@ def work(args, guide, matched, row):
 
 
 def work_row(args, guide, matched, row):
+    profile = config.harness_profile(BACKENDS.get(args.worker, {}))
+    beta = config.combined_beta(profile)
+    with beta_verifier.row_scope(beta):
+        return _work_row(args, guide, matched, row, profile, beta)
+
+
+def _work_row(args, guide, matched, row, profile, beta):
     n, addr, size, hint = row
     d = '%s/%s/harness' % (STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
@@ -168,11 +202,16 @@ def work_row(args, guide, matched, row):
                 and not compile_compare.team_refused(args.wt, r['src'], addr)):
             return r
     usage, t0, limit = [0, 0], time.time(), cap(size)
-    profile = config.harness_profile(BACKENDS.get(args.worker, {}))
     frontier = profile in config.FRONTIER_PROFILES
     hints = tricks.Hints(frontier)
     seen = dict(frontier=frontier)
-    best = seeds.seed(args, addr, seen) if args.seed else (-1.0, None, None, None, '')
+    row_pin = getattr(args, 'row_pin', None)
+    seed_args = {}
+    if beta and args.seed and args.rounds > 0 and args.passes > 0 and row_pin:
+        seen['sibling_budget'] = min(args.rounds, limit)
+        seed_args = {'sibling_row': (size, row_pin)}  # no network or new pin lookup solely for an optional seed
+    best = seeds.seed(args, addr, seen, **seed_args) if args.seed else (-1.0, None, None, None, '')
+    sibling_probes = seen.get('sibling_probes', 0)
     start = best[0]
     probes = len(seen.get('src', {}))
     trial = getattr(args, 'seed_ab', False) or os.path.isfile(os.path.join(STATE_DIR, 'seed-ab.enabled'))
@@ -188,7 +227,11 @@ def work_row(args, guide, matched, row):
     compact = compact_trial and harness_feedback.compact_arm(addr, band)
     replies, pass_replies, skipped, rust_chars = 0, [], '', 0
     if not compile_compare.score(best[4])[2]:
-        first, skipped, rust_chars = profile_packet(args.wt, row, matched, getattr(args, 'row_pin', None), profile)
+        first, skipped, rust_chars = profile_packet(args.wt, row, matched, row_pin, profile)
+    reword = BACKENDS.get(args.worker, {}).get('cpu_preflight') is True and not skipped and not note
+    cpu = [False, 0, 0]   # whether any rewording was tried, tries, builds
+    if reword:
+        best = reworded(args, row, best, seen, cpu, cpu_preflight.MAX_BUILDS)
     for pass_no in range(args.passes):
         if compile_compare.score(best[4])[2] or skipped:
             break
@@ -207,21 +250,25 @@ def work_row(args, guide, matched, row):
         runs, empty, hist, extra, rnd = 0, 0, [], 0, 0
         seen.update(hist=hist, pass_no=pass_no+1, previous=None if reset else best[1], pivots=0,
                     packet=packet_text, compact=bool(compact and pass_no), reset=reset)
+        # A new sibling probe is a real build. In the first pass it spends a nominal round AND a compile,
+        # even under a one-round benchmark; don't create an extra model attempt at the tighter limit.
+        debit = sibling_probes if pass_no == 0 else 0
+        pass_rounds, pass_limit = args.rounds - debit, limit - debit
         while True:
             rnd += 1
-            if rnd > args.rounds or runs >= limit:
-                if not more(hist, extra):
+            if rnd > pass_rounds or runs >= pass_limit:
+                if debit or not more(hist, extra):
                     rnd -= 1
                     break
                 extra += 1
-            left = max(limit-runs, 1)
-            remaining = max(args.rounds-rnd+1, 0)
+            left = max(pass_limit-runs, 1)
+            remaining = max(pass_rounds-rnd+1, 0)
             pivot = reserve(best, hist, seen, remaining, left)
             if pivot and seen['pivots'] == 1 and left == 2:
                 left = 1  # keep a compile for the second alternative
             msgs[-1]['content'] += hints.before_reply(addr, best)
             msgs[-1]['content'] += ('\nBase rounds left %d, base compiles left %d (including this attempt).'
-                                    % (remaining, max(limit-runs, 0)))
+                                    % (remaining, max(pass_limit-runs, 0)))
             if extra:
                 msgs[-1]['content'] += ' Extension %d/%d.' % (extra, EXTRA)
             if pivot:
@@ -238,7 +285,7 @@ def work_row(args, guide, matched, row):
             if exact or empty >= 2:
                 break
             # Opt-in trial only. Preserve any improvement and keep all of pass one.
-            if flat_arm and pass_no == 1 and rnd == 6 and best[0] <= pass_start and args.rounds > rnd and runs < limit:
+            if flat_arm and pass_no == 1 and rnd == 6 and best[0] <= pass_start and pass_rounds > rnd and runs < pass_limit:
                 flat_stopped = True
                 break
             if reset and rnd == 1:
@@ -248,8 +295,13 @@ def work_row(args, guide, matched, row):
         pass_replies.append(rnd)
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(msgs, f, indent=1)
+    if reword:
+        best = reworded(args, row, best, seen, cpu, cpu_preflight.END_BUILDS)
+    stacked = {}
+    if not skipped and not note:
+        best, stacked = deep_search(args, row, best)
     eq, tot, exact = compile_compare.score(best[4])
-    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=rnd, runs=total, sym=best[2],
+    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=rnd, runs=total + cpu[2], sym=best[2],
              flags=best[3], src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3),
              harness_profile=profile, related_fixes=hints.picked, rust_chars=rust_chars,
              tried=[] if exact else [entry for _, entry in seen.get('history', [])],
@@ -259,6 +311,12 @@ def work_row(args, guide, matched, row):
              seed_trial=trial, seed_eligible=eligible, start_aligned=round(initial, 4),
              cached=seen.get('cached', 0), repeated=sum(v-1 for v in seen.get('lst', {}).values()),
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3])
+    beta_counts = {'sibling_probes': sibling_probes} if beta else {}
+    r.update(beta_counts)
+    add_stacked(r, stacked)
+    names = 'cpu_preflight_started', 'cpu_preflight_attempts', 'cpu_preflight_builds'
+    cpu_counts = dict(zip(names, cpu)) if cpu[0] else {}
+    r.update(cpu_counts)
     if skipped:
         r['skipped'] = skipped
     else:
@@ -268,11 +326,41 @@ def work_row(args, guide, matched, row):
                                     'pass_replies', 'compact_trial', 'compact',
                                     'flat_trial', 'flat_arm', 'flat_stopped',
                                     'seed_probes', 'seed_band', 'seed_arm', 'seed_resets',
-                                    'seed_trial', 'seed_eligible', 'start_aligned', 'cached', 'repeated')})
+                                    'seed_trial', 'seed_eligible', 'start_aligned', 'cached', 'repeated')},
+              **beta_counts, **cpu_counts)
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)
     return r
+
+
+def reworded(args, row, best, seen, cpu, most):
+    """best, or a better source from search.preflight's rewordings of it; cpu's counts go up by what it tried."""
+    from lsc4fleet.matching import search   # (it imports this module)
+    last = best[1]
+    best, began, tried, built = search.preflight(args, row, best, seen.setdefault('src', {}), most)
+    cpu[:] = cpu[0] or began, cpu[1] + tried, cpu[2] + built
+    if best[1] != last:
+        with open('%s/%s/harness/%s.cpp' % (STATE_DIR, args.worker, row[1]), 'w', encoding='utf-8') as f:
+            f.write(best[1])
+    return best
+
+
+def deep_search(args, row, best):
+    """stack_search.last_try() for a row the model is done with, its EXACT source saved as the row's best."""
+    won, stacked = stack_search.last_try(args, row, best, BACKENDS.get(args.worker, {}))
+    if won[1] != best[1]:
+        with open('%s/%s/harness/%s.cpp' % (STATE_DIR, args.worker, row[1]), 'w', encoding='utf-8') as f:
+            f.write(won[1])
+    return won, stacked
+
+
+def add_stacked(r, stacked):
+    """What deep_search found, into the row's result; its miss goes with the tries a shared near miss lists."""
+    note = stacked.pop('stack_note', '')
+    r.update(stacked)
+    if note and not r['exact']:
+        r['tried'] = (r['tried'] + [note])[-12:]
 
 
 def alignment(best):
@@ -311,6 +399,7 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
     seen = {} if seen is None else seen
     files = seen.setdefault('src', {})
     before_tokens = usage[0]
+    best_rank_before = best[0]
     prompt = msgs[-1]['content'] if msgs else ''
     key, times = '', 0
     reply = model_calls.ask(args.worker, msgs, usage)
@@ -368,6 +457,8 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
         key = harness_feedback.fingerprint([l for l in out.splitlines() if compile_compare.ROW.match(l)])
         times = seen.get('lst', {}).get(key, 0)
         note = compile_compare.feedback(out, seen.get('packet', ''), repeated=times >= 3, frontier=seen.get('frontier', False))
+        if beta_verifier.enabled() and seen.get('frontier'):
+            note += compile_compare.beta_flag_note(files, src, sym, flags, frontier=True, repeated=times >= 3)
         if not used:
             note = 'This is the exact file you sent before or a seed. Reused the result without compiling.\n' + note
         if flags != choices[0]:
@@ -384,7 +475,25 @@ def one_round(args, d, addr, msgs, usage, best, rnd, left, seen=None):
               reset=seen.get('reset', False), had_warning='exactly this listing' in prompt,
               had_hint='. Try: ' in prompt, had_pivot='Flat near match.' in prompt)
     if not exact:
-        msgs.append({'role': 'user', 'content': 'Round %d: %s\nSend the whole corrected file.' % (rnd, note)})
+        # Say explicitly whether this round became the new best, in the metric the harness ranks by.
+        # Without this the model has only match.py's by-position headline to judge from and has been
+        # seen reverting to older lower-ranked replies whose positional count was higher (row 823B88C0).
+        # Guard on `out` not `used` so the signal still fires on cache-hit rounds (the exact scenario
+        # the model reverts into), and compare `best[0]` against the captured pre-round value.
+        status = ''
+        if out and best[1]:
+            if best[0] > best_rank_before:
+                status = 'New best. '
+            else:
+                ba, bat, _ = compile_compare.aligned(best[4])
+                this_a, this_at, _ = compile_compare.aligned(out)
+                if this_a == ba and this_at == bat:
+                    status = 'No better than your best so far. '
+                elif ba and bat:
+                    status = 'Below your best so far (%d of %d lined up). ' % (ba, bat)
+                else:
+                    status = 'Below your best so far. '
+        msgs.append({'role': 'user', 'content': 'Round %d: %s%s\nSend the whole corrected file.' % (rnd, status, note)})
     return best, exact, used, not reply.strip()
 
 

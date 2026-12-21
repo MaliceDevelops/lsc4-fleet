@@ -3,7 +3,7 @@ matches.csv line in address order, the README line, one commit with the worker's
 the game image is the TU8 one, before any compile."""
 import os, re, subprocess
 from lsc4fleet.core import config, pinning, source_rules
-from lsc4fleet.matching import compile_compare, harness
+from lsc4fleet.matching import compile_compare, fix_record, harness
 
 
 def strip_comments(src):
@@ -77,6 +77,10 @@ def commit(args, results):
         out = compile_compare.compile_check(wt, 'src/%s.cpp' % r['addr'], r['sym'], r['flags'])
         if not compile_compare.score(out)[2]:  # never commit what does not verify from src/
             git('checkout', '--', 'matches.csv', 'README.md'); os.remove('%s/src/%s.cpp' % (wt, r['addr'])); continue
+        if r.get('fix'):
+            os.makedirs(wt + '/fixes', exist_ok=True)
+            open('%s/fixes/%s.json' % (wt, r['addr']), 'w', encoding='utf-8', newline='\n').write(fix_record.text(r['fix']))
+            git('add', 'fixes/%s.json' % r['addr'])
         git('add', 'matches.csv', 'README.md', 'src/%s.cpp' % r['addr'])
         what = 'match %s (past the table)' % r['addr'] if r['n'] == '-' else 'match row %s (%s)' % (r['n'], r['addr'])
         git('commit', '-q', '-m', '%s: %s\n\nAgent: %s' % (args.issue, what, agent))

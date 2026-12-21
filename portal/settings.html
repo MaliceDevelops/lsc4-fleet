@@ -61,6 +61,23 @@
      them down; the line under the page title says it is there -->
 <div id="aclwarn" role="alert" hidden></div>
 
+<section id="update">
+  <h2>Update <span class="tag" id="update-sum"></span></h2>
+  <div class="body">
+    <label class="small">Channel <select id="update-channel" aria-label="Update channel">
+      <option value="stable">Stable (releases)</option><option value="beta">Beta (latest main)</option></select></label>
+    <p id="update-versions" class="muted">Asking GitHub for the newest version…</p>
+    <ul id="update-commits" class="small"></ul>
+    <p id="update-notes" class="small muted"></p>
+    <div class="btns"><button id="b-update" class="primary" hidden>Update now</button></div>
+    <p class="muted small">Update now stops the workers as Stop fleet does (their running rows go back in their queue),
+      updates this folder from github.com/MaliceDevelops/lsc4-fleet (its latest release, or main on Beta),
+      and starts the app again, and the workers if they
+      were running. settings.json, keys.json, state/, .venv/ and your own files stay as they are.</p>
+    <pre id="update-log" class="joblog"></pre>
+  </div>
+</section>
+
 <section id="you" data-source="settings" aria-busy="true">
   <h2>You and your files</h2>
   <div class="body">
@@ -75,6 +92,18 @@
       <label class="f"><span>Game image</span><input id="image" placeholder="C:\lsc4\image.bin" spellcheck="false"><small data-default="Detected by Find files">Use the TU8 <span class="mono">image.bin</span> you built from your own disc (Rust repo, JOIN.md).</small></label>
       <label class="f"><span>Show my board on the LSC4 map</span><div class="value"><input id="report_to_map" type="checkbox" class="switch"></div><small data-default="On for new installs">Sends this portal's board to the map every 30 s while the portal runs. Only you see it there, signed in with GitHub. Keys and paths stay here.</small></label>
       <label class="f"><span>Pop-up when a PR of mine is held</span><div class="value"><input id="held_popups" type="checkbox" class="switch"></div><small data-default="Off">A Windows notification when the team's checker or a reviewer comments on one of your open PRs. Off: it shows only on the Agents page.</small></label>
+      <label class="f"><span>Record what closed each match</span><div class="value"><input id="record_fixes" type="checkbox"
+        class="switch"></div><small data-default="On">A match's commit also gets a small file with the words that had to
+        change, which new rewordings are made from. No model call; one core at low priority, usually a minute or two and
+        at most about eight. Applies to the next match.</small></label>
+      <label class="f"><span>Open pages in</span><select id="browser" aria-label="Open pages in"></select>
+        <small data-default="Default browser">The browser start.cmd's window opens a page in when you press its number,
+        from the popular ones installed on this PC. Ctrl+click on a link there always uses the default
+        browser.</small></label>
+      <label class="f"><span>CPU for deep search</span><select id="stack_cpu" aria-label="CPU for deep search"></select>
+        <small data-default="Automatic">How much of this PC one deep search uses (each agent's Run settings turn it on or
+        off). One runs at a time, at low priority. Automatic is a quarter of your cores, at most 8. Applies to the next
+        search.</small></label>
       <div id="mapsign" class="small"></div>
     </div>
     <details class="more"><summary>Repos, port and PR limit</summary>

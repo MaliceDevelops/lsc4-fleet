@@ -2,7 +2,7 @@
 import contextlib, datetime, json, os, stat, subprocess, tempfile, threading, time
 from pathlib import Path
 from lsc4fleet.core import config, pinning
-from lsc4fleet.matching import agy_acp, cli_capabilities, cli_limits, cli_process
+from lsc4fleet.matching import agy_acp, claude_sessions, cli_capabilities, cli_limits, cli_process
 
 
 # Restrict tools and personal settings using the CLI's own flags and temporary directories (cli_cmd).
@@ -88,7 +88,8 @@ def cli_home(connect):
 
 
 def agy_env(home):
-    return dict(os.environ, **own_home(home), AGY_CLI_DISABLE_AUTO_UPDATE='1')
+    # agy checks for the literal 'true'. With '1' it can replace the approved copy in state/run.
+    return dict(os.environ, **own_home(home), AGY_CLI_DISABLE_AUTO_UPDATE='true')
 
 
 def cli_cmd(b, work, home, caps=None, exe=None):
@@ -253,8 +254,66 @@ def epoch_seconds(value):
             return 0
 
 
+CLAUDE_OWN = '/portal-cli-usage.json'   # in the Claude home: what the fleet's own Claude CLI calls last reported
+
+
+def claude_rate_event(event, home=None):
+    """Save the 5-hour and weekly use that Claude CLI reports in a stream-json rate_limit_event. It comes with every
+    reply, from the account the fleet uses, so it is the reading the cutoffs trust most."""
+    info = event.get('rate_limit_info')
+    windows = info.get('unifiedWindows') if isinstance(info, dict) else None
+    if not isinstance(windows, dict):
+        return
+    out = {}
+    for key, name in (('five_hour', 'five'), ('seven_day', 'week')):
+        w = windows.get(key)
+        if not isinstance(w, dict) or w.get('utilization') is None:
+            continue
+        try:
+            used = max(0.0, min(100.0, float(w['utilization']) * 100))   # a fraction of the limit
+        except (TypeError, ValueError):
+            continue
+        out[name] = {'used': round(used, 1), 'resets': epoch_seconds(w.get('resetsAt'))}
+    if out:
+        try:
+            config.write((home or CLAUDE_DIR) + CLAUDE_OWN, {'at': time.time(), 'windows': out})
+        except Exception:
+            pass   # a reading lost is only a reading lost: never the reply
+
+
+def claude_own(home, out, now=None):
+    """Lay the fleet's own Claude CLI reading over Claude Code's (cache or status line). A Claude Code reading wins a
+    window only when it is the same window (same reset) and shows more use, so read later on this account: an idle
+    session's old figures, or a session signed in to another account, can't hide the fleet's own. Once the fleet's
+    reading of a window has reset, Claude Code's is all there is."""
+    try:
+        own = json.load(open(home + CLAUDE_OWN, encoding='utf-8'))
+        mine = own['windows']
+        at = float(own['at'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return out
+    now = time.time() if now is None else now
+    took = []
+    for name in ('five', 'week'):
+        w = mine.get(name)
+        if not isinstance(w, dict) or w.get('used') is None or w.get('resets') and w['resets'] <= now:
+            continue
+        other = out['windows'].get(name)
+        if (other and other.get('resets') and w.get('resets') and abs(other['resets'] - w['resets']) < 120
+                and other['used'] >= w['used']):
+            continue
+        out['windows'][name] = {'used': float(w['used']), 'resets': w.get('resets') or 0}
+        took.append(name)
+    if took:
+        rest = [n for n in ('five', 'week') if n not in took and out['windows'].get(n)]
+        out['src'] = 'Claude CLI, ' + out['src'] if rest else 'Claude CLI'
+        out['read'] = max(out['read'] or 0, at)
+    return out
+
+
 def claude_account(home, cfg):
-    """Claude Code's latest 5-hour and weekly usage from its cache and status line (percent used, reset epochs)."""
+    """Claude's latest 5-hour and weekly usage (percent used, reset epochs): what the fleet's own Claude CLI calls last
+    reported, over Claude Code's cache or status line, whichever of those two is newer."""
     d = json.load(open(cfg, encoding='utf-8'))
     acct = d.get('oauthAccount')
     if not acct:
@@ -273,17 +332,17 @@ def claude_account(home, cfg):
            'read': (c.get('fetchedAtMs') or 0) / 1000}
     sl = home + '/portal-statusline.json'
     if os.path.exists(sl) and os.path.getmtime(sl) > out['read']:
-        st = json.load(open(sl, encoding='utf-8'))
+        st = json.load(open(sl, encoding='utf-8-sig'))   # Windows PowerShell 5 writes a byte-order mark
         rl = st.get('rate_limits') or {}
         out.update(src='status line', read=os.path.getmtime(sl),
                    windows={'five': win(rl.get('five_hour'), 'used_percentage'),
                             'week': win(rl.get('seven_day'), 'used_percentage')},
                    model=(st.get('model') or {}).get('display_name'), cost=(st.get('cost') or {}).get('total_cost_usd'))
-    return out
+    return claude_own(home, out)
 
 
 def claude_quota():
-    """quota() for Claude Code: the status line when newer, else Claude Code's cached utilization."""
+    """quota() for Claude Code: claude_account's reading, as percent left."""
     a = claude_account(CLAUDE_DIR, CLAUDE_CONFIG)
     left = lambda w: None if w is None else max(0.0, min(100.0, 100.0 - w['used']))
     five, week = a['windows']['five'], a['windows']['week']
@@ -417,7 +476,11 @@ def stream_event(connect, line, first, schema):
         if item.get('type') == 'agent_message' and item.get('text'):
             first()
     elif connect == 'claude-cli':
-        partial = event.get('event') or {}
+        if kind == 'rate_limit_event':
+            claude_rate_event(event)
+        partial = event.get('event')
+        if not isinstance(partial, dict):   # a system event has a name there (ui.render, since 2.1.352)
+            partial = {}
         blocks = (event.get('message') or {}).get('content', []) if kind == 'assistant' else []
         for block in [*blocks, partial.get('content_block') or {}, partial.get('delta') or {}]:
             if not isinstance(block, dict):
@@ -501,6 +564,10 @@ def headless(b, cmd, prompt, tmp, env, usage, first):
             cli_failure(connect, r.stderr, r.stdout)
         u = o.get('usage') or {}
         usage[0] += u.get('input_tokens', 0) + u.get('cache_read_input_tokens', 0) + u.get('cache_creation_input_tokens', 0)
+        b.setdefault('metrics', {}).update(   # priced apart: in calls.jsonl, each one's tokens
+            input_new=u.get('input_tokens', 0), cache_read=u.get('cache_read_input_tokens', 0),
+            cache_write=u.get('cache_creation_input_tokens', 0),
+            cache_write_1h=(u.get('cache_creation') or {}).get('ephemeral_1h_input_tokens', 0))
         usage[1] += u.get('output_tokens', 0)
         if schema is not None:
             if 'structured_output' not in o:
@@ -574,8 +641,18 @@ def ask_cli(b, messages, usage):
                     env = agy_env(homes.enter_context(cli_home(connect)))  # no ACP settings or history
             if b.get('effort') and '--effort' not in caps:
                 raise RuntimeError('This agy CLI does not support --effort')
+        session = None
+        if connect == 'claude-cli' and claude_sessions.usable(b, caps, messages):
+            cmd, prompt, session, resumed = claude_sessions.start(cmd, messages, transcript)
+            metrics['session'] = 'resumed' if resumed else 'new'
         generation_flags(cmd, connect, caps, schema, home)
-        reply = headless(b, cmd, prompt, tmp, env, usage, first)
+        try:
+            reply = headless(b, cmd, prompt, session.cwd if session else tmp, env, usage, first)
+        except BaseException:
+            claude_sessions.end()   # it may hold half a turn
+            raise
+        if session:
+            claude_sessions.replied(session, messages, reply)
         first()
         if schema is not None:
             json.loads(reply)   # schema enforced by the CLI, never accepted as free-form prose

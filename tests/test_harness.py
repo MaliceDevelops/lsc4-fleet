@@ -80,6 +80,23 @@ class Tests(unittest.TestCase):
                 self.assertIn('.long 0x100058c3', compile_compare.feedback(out))
             finally:
                 model_calls.CALLER.pin = None
+        # one that capstone reads as a later PowerPC instruction is told as its VMX128 one too, in the listing only
+        words = {0x100000c7: 'lvx128 v32, r0, r0', 0x10000030: 'vsldoi128 v0, v32, v0, 0',
+                 0x10001507: 'stvlx128 v32, r0, r0'}
+        out = listing([('vcmpequd v0, v0, v0', 'vcmpequd v0, v0, v0'), ('maddhd r0, r0, r0, r0', 'vor v0, v13, v13'),
+                       ('vcmpnezb. v0, v0, v2', 'vcmpnezb. v0, v0, v2'), ('blr', 'blr')])
+        with patch.dict(compile_compare.VMX, {'c' * 40: words.get}):
+            model_calls.CALLER.pin = 'c' * 40
+            try:
+                text = str(compile_compare.decoded(out))
+                note = compile_compare.feedback(out)
+            finally:
+                model_calls.CALLER.pin = None
+        self.assertEqual(text.count('lvx128 v32, r0, r0'), 2)
+        self.assertIn('stvlx128 v32, r0, r0', text)
+        self.assertIn('`vsldoi128 v0, v32, v0, 0`', note)
+        self.assertNotIn('vcmpequd', text); self.assertNotIn('maddhd', note); self.assertNotIn('vcmpnezb', text)
+        self.assertIn('vcmpequd v0, v0, v0', str(compile_compare.decoded(out)))   # no row pin: as it was
         # an instruction in both listings, far apart, is named once as moved
         rows = [('li r3, 1',)*2, ('mr r30, r28', 'lwz r4, 0(r3)'), ('lwz r4, 0(r3)', 'li r5, 2'), ('li r5, 2', 'li r6, 3'),
                 ('li r6, 3', 'mr r30, r28'), ('blr',)*2]
@@ -117,6 +134,12 @@ class Tests(unittest.TestCase):
         self.assertIn('pops a stack frame', harness_feedback.inside(words('li r3, 0', 'addi r1, r1, 0xa0', 'b 0x829ff808')))
         self.assertIn('reads r30', harness_feedback.inside(words('mr r3, r30', 'bl 0x8248a368', 'addi r1, r31, 0x140')))
         self.assertIn('pops a stack frame', harness_feedback.inside(words('lwz r1, 0(r1)', 'lwz r12, -8(r1)', 'mtlr r12', 'blr')))
+        # SEH funclet cl places after its parent: cl hands the funclet the parent's frame in r12 and rebuilds r31 from it;
+        # starting the function without r12 set catches it (82A04D18's __except filter: std r31; addi r31, r12, -0x60; ...).
+        self.assertIn('reads r12', harness_feedback.inside(words('std r31, -8(r1)', 'addi r31, r12, -0x60', 'lbz r11, 0x7f(r31)', 'cntlzw r11, r11', 'blr')))
+        # switch case body cl places after the jump table: parent threads `this` to the case through r11 (parent's first
+        # instruction `mr r11, r3`), case body's first instruction `mr r3, r11` (8260CF24, 8260CF34: cases of 8260CEE0).
+        self.assertIn('reads r11', harness_feedback.inside(words('mr r3, r11', 'b 0x8260ca48')))
         self.assertIn('no PowerPC instruction', harness_feedback.cannot_match('82A75784  01010088  .long 0x01010088 \n82A75788  02010088  .long 0x02010088 '))
         self.assertEqual(harness_feedback.odd_word('82000000  4e800020  blr \n82000004  00000000  .long 0x00000000 \n82000008  01010088  .long 0x01010088 '), '')
         for whole in (words('mflr r12', 'std r30, -0x18(r1)', 'stw r31, -0x14(r1)', 'stwu r1, -0x80(r1)', 'mr r31, r3', 'lwz r3, 4(r31)',
@@ -125,6 +148,20 @@ class Tests(unittest.TestCase):
                       words('cmpwi cr6, r3, 0', 'beqlr cr6', 'lwz r3, 0(r13)', 'blr'),
                       words('b 0x82000040', 'lwz r3, 0(r31)')):
             self.assertEqual(harness_feedback.inside(whole), '', whole)
+
+    def test_misread_table_gives_capstones_words_back(self):
+        # each MISREAD mnemonic with random registers: capstone prints that mnemonic, and its text gives the word back
+        import random, struct
+        capstone = __import__('capstone')
+        md = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_BIG_ENDIAN | capstone.CS_MODE_64)
+        rng = random.Random(1)
+        for mnemonic, (fixed, n) in compile_compare.MISREAD.items():
+            for _ in range(200):
+                w = fixed | sum(rng.getrandbits(5) << s for s in compile_compare.SHIFTS[n])
+                ins = list(md.disasm(struct.pack('>I', w), 0))
+                self.assertEqual(ins[0].mnemonic if ins else None, mnemonic, hex(w))
+                m = compile_compare.MISREAD_TEXT.fullmatch('%s %s' % (ins[0].mnemonic, ins[0].op_str))
+                self.assertEqual(compile_compare.misread(m), w, hex(w))
 
     def test_image(self):
         buf = io.BytesIO(bytes(16) + bytes.fromhex('3f8000004008000000000000'))

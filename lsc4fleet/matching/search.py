@@ -6,6 +6,8 @@ containers) and the model's replies are what takes the time:
 - every experiment goes into a ledger, so the model sees what it tried and which edits changed nothing;
 - older turns are folded into a summary (the ledger, the best source, a different near miss), so prompts stay short;
 - when the listings repeat or the score stands still it starts over, by turns from scratch and from the best source;
+  in Combined beta a stalled score takes stall_ladder's steps instead (Fleet's rewordings and the C++ repo's
+  REGALLOC-STUDY.md, the kinds of change not tried yet, then a new conversation from the best source);
 - a row that ends a few instructions short can get local tries (`local_tries`, off by default): compiler barriers between
   its statements, no model call;
 - a row no compile can match (harness_feedback.cannot_match: the inside of another function, or a word that is no
@@ -15,10 +17,11 @@ harness.work() calls work_row() here for such an agent. It takes the same row an
 same files and events, and an EXACT is still match.py's verdict alone.
 
 Tests: python -I tests/test_search.py"""
-import collections, itertools, json, os, re, sys, time
-from lsc4fleet.core import config, source_rules
+import collections, itertools, json, os, re, subprocess, sys, time
+from lsc4fleet.core import config, runner, source_rules
+from lsc4fleet.batches import tools_hold
 from lsc4fleet.matching import compile_compare, model_calls, seeds, harness
-from lsc4fleet.matching import harness_feedback, tricks
+from lsc4fleet.matching import beta_variants, beta_verifier, cpu_preflight, harness_feedback, stall_ladder, tricks
 
 VARIANTS = 4         # sources per reply, the whole file included; 2 from harness.O1_FROM on, where each is also built /O1
 KEEP, FOLD = 3, 4    # exchanges kept word for word, and how many are folded away at once (a stable prefix is cheaper)
@@ -67,8 +70,20 @@ def describe_budget(info, passes=2, rounds=8):
     if info.get('early_stop'):
         runs += (' (a row below %d%% stops after %d without a better score or %d in all, any row after %d hours)'
                  % (100 * CLOSE, info['early_stop'], max(GIVEUP, info['early_stop']), LONGEST // 3600))
-    return ('%s, plus up to %d more while its score is still rising; up to %d sources per reply and %d replies per row%s'
-            % (runs, STRETCH, VARIANTS, most_replies(info, passes, rounds), '; then, for a row at most %d instructions short, up to %d tries '
+    if info.get('cpu_preflight') is True and runner.boxed():
+        runs += (' (and, on a close source, up to %d rewordings before the first reply and %d after the last)'
+                 % (cpu_preflight.MAX_BUILDS, cpu_preflight.END_BUILDS))
+    beta = config.combined_beta(config.harness_profile(info))
+    sources = VARIANTS + (beta_variants.MAX_COMPOSITIONS + 1 if beta else 0)
+    return (('%s, plus up to %d more while its score is still rising; up to %d sources per reply '
+             'and %d replies per row%s%s')
+            % (runs, STRETCH, sources, most_replies(info, passes, rounds),
+               (' (combined beta: up to two reply compositions and one local alternative after ordinary sources, '
+                'all within the row budget; when the best stops rising for %d compiles and %d replies, by turns: '
+                'Fleet\'s rewordings of it and the C++ repo\'s REGALLOC-STUDY.md on what is left, the kinds of change '
+                'not tried yet, a new conversation from it)' % (stall_ladder.STALL_COMPILES, stall_ladder.STALL_REPLIES))
+               if beta else '',
+               '; then, for a row at most %d instructions short, up to %d tries '
                'that only add compiler barriers, without the model' % (GAP, local) if local else ''))
 
 
@@ -125,6 +140,74 @@ def candidates(reply, limit):
             wrong.append('Variant %d was not used: %s' % (k, str(e)[:160]))
     wrong += dict.fromkeys(filter(None, (refused(s) for s, _ in out)))
     return [(s, w) for s, w in out if not refused(s)], sym, flags, wrong
+
+
+PPC_ADD = re.compile(r'(add\.?) (r(?:[12]?\d|3[01])), (r(?:[12]?\d|3[01])), (r(?:[12]?\d|3[01]))')
+
+
+def primitive_kind(out, sym, flags):
+    """Route a near miss from measured, same-parent evidence only; this cannot rank or accept it."""
+    verdict = compile_compare.score(out)
+    s = compile_compare.beta_verifier.listing(out, verdict)
+    if not s or (s.symbol, s.flags) != (sym, flags) or s.exact or not s.marks or len(s.mine) != len(s.game):
+        return ''
+    a, at, _ = compile_compare.aligned(out)
+    if not 0 < at - a <= GAP:
+        return ''
+    # The entire instruction stream must have the same mnemonic at every position, and a terminal blr.
+    # A positional pairing is not evidence of a local relationship across a control-flow boundary.
+    if (s.mine[-1] != 'blr' or s.game[-1] != 'blr' or
+            any(x.partition(' ')[0] != y.partition(' ')[0] or x.startswith(('.', 'b'))
+                for x, y in zip(s.mine[:-1], s.game[:-1]))):
+        return ''
+    for i in s.marks:
+        l, r = PPC_ADD.fullmatch(s.mine[i]), PPC_ADD.fullmatch(s.game[i])
+        if (l and r and l.groups()[:2] == r.groups()[:2] and l[3] != l[4] and
+                (l[3], l[4]) == (r[4], r[3])):
+            return 'unsigned-add-shift'
+    # Strong conservative stack signal: only simple r1 loads/stores differ, same opcode and data
+    # register. Skip SP writes and update forms rather than mixing two possibly different frames.
+    stack = compile_compare.structural_feedback
+    for i in s.marks:
+        x, y = stack.stack_access(s.mine[i]), stack.stack_access(s.game[i])
+        if not x or not y or x[:2] != y[:2] or x[2] == y[2]:
+            return ''
+    if any(re.match(r'\S+ r1(?:,|$)', x) or x.partition(' ')[0].endswith(('u', 'ux')) for x in s.mine):
+        return ''
+    if stack.stack_relations(s.mine, s.game, [('replace', 0, len(s.mine), 0, len(s.game))]):
+        return 'declaration-order'
+    return ''
+
+
+def beta_extras(reply, few, ordinary, files, sym, options, veto):
+    """Extra (source, reason, family) for this reply. Called *after* ordinary compiles on this reply.
+
+    Only options in the existing row policy may be consulted (no alternate build just for evidence).
+    Cached files and the normal per-flag compile accounting in work_row remain authoritative.
+    """
+    src = harness.parse_reply(reply)[0]
+    if not ordinary or src != ordinary[0][0]:  # a legal variant that removed a refusal isn't the reply's base
+        return
+    seen = {s.strip() for s, _ in ordinary}
+    if few >= 3:
+        axes = []
+        for m in itertools.islice(VARIANT.finditer(reply), few - 1):
+            block = m.group(1)
+            try:
+                axes.append(json.loads(block) if len(block) <= 32 * 1024 else None)
+            except (ValueError, RecursionError):
+                axes.append(None)  # preserve variant indices without interpreting a malformed axis
+        for text, why in beta_variants.compositions(src, axes, veto=veto):
+            if text.strip() not in seen:
+                seen.add(text.strip())
+                yield text, why, 'composition'
+    for option in options:
+        kind = primitive_kind(files.get((src.strip(), sym, option), ''), sym, option)
+        if kind:
+            for text, why in beta_variants.primitive_variants(src, kind=kind, veto=veto):
+                if text.strip() not in seen:
+                    yield text, why, 'primitive'
+                    return
 
 
 Trial = collections.namedtuple('Trial', 'n rank src sym flags why out base')   # base: the file it was a variant of
@@ -197,6 +280,7 @@ class Talk:
     def __init__(t, system, packet):
         t.system, t.packet, t.head, t.tail = {'role': 'system', 'content': system}, packet, packet, []
         t.log = [t.system]
+        t.full_feedback = None  # only the last retained user turn, and never a compact reference
 
     def messages(t, note):
         msgs = [t.system, {'role': 'user', 'content': t.head}, *t.tail]
@@ -208,9 +292,40 @@ class Talk:
         t.log.append(msgs[-1])
         return msgs
 
-    def add(t, reply, note, search):
+    def comparison(t, trial, packet, frontier, beta):
+        """Only refer to a byte-identical disassembly already in an immediately preceding full turn."""
+        full = compile_compare.feedback(trial.out, packet, frontier=frontier)
+        score = compile_compare.score(trial.out)
+        if not beta or not score[1] or score[2]:
+            return full, None
+        # Require the very same raw result as well as the scrubbed text, so even changes outside
+        # feedback's own display limits cannot be mistaken for repeats.
+        key = (trial.sym, trial.flags, trial.out, score, full)
+        anchor = (key, trial.n)
+        # Folding removes FOLD complete exchanges from the left. Don't let the full and short
+        # pair straddle that boundary, now or on a later fold. Last user turn only: no chains.
+        if (not t.tail or len(t.tail) // 2 % FOLD == 0 or t.full_feedback is None
+                or t.full_feedback[0] != key or full not in t.tail[-1]['content']):
+            return full, anchor
+        if sum(row.startswith('** ') and bool(compile_compare.ROW.match(row)) for row in trial.out.splitlines()) < 5:
+            return full, anchor
+        lines = full.splitlines()
+        # Header is three lines now: "Lined up: ...", match.py's SUMMARY line, then "Differences:".
+        if (len(lines) < 4 or not lines[0].startswith('Lined up: ')
+                or not compile_compare.SUMMARY.search(lines[1]) or lines[2] != 'Differences:'):
+            return full, anchor
+        lead = next((line for line in lines[3:] if line.startswith('First stock mismatch ')), None)
+        if lead is None:
+            return full, anchor
+        compact = ('\n'.join((lines[0], lines[1], lead)) +
+                   '\nSame disassembly feedback as run %d; see its full comparison in the previous feedback.' %
+                   t.full_feedback[1])
+        return (compact, None) if len(full.encode('utf-8')) - len(compact.encode('utf-8')) >= 128 else (full, anchor)
+
+    def add(t, reply, note, search, *, full_feedback=None):
         t.log.append({'role': 'assistant', 'content': reply})
         t.tail += [t.log[-1], {'role': 'user', 'content': note}]
+        t.full_feedback = full_feedback
         if len(t.tail) >= 2 * (KEEP + FOLD):
             t.head = t.packet + '\n\n' + search.summary()
             del t.tail[:2 * FOLD]
@@ -218,6 +333,7 @@ class Talk:
     def restart(t, reply, search, seeded):
         t.log.append({'role': 'assistant', 'content': reply})
         t.tail = []
+        t.full_feedback = None
         t.head = t.packet + '\n\n' + search.summary(fresh=not seeded)
 
 
@@ -302,10 +418,76 @@ def write(path, text):
         f.write(text)
 
 
+def borrowed(wt, src):
+    """cpu_preflight.forms() of the lines in wt's matched files that name a global or callee src declares, or {}."""
+    addrs = cpu_preflight.declared(src)
+    if not addrs:
+        return {}
+    try:
+        text = config.git('grep', '-h', '-i', '-I', '--no-color', '-F', *('-e' + a for a in addrs), '--', 'src/*.cpp',
+                          cwd=wt, timeout=60)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):   # (git grep finding none exits 1)
+        return {}
+    return cpu_preflight.forms(text)
+
+
+def preflight(args, row, best, files, most=cpu_preflight.MAX_BUILDS):
+    """Try the C++ repo's rewordings on a comparable close miss, up to most of them, without spending the model's compile
+    budget: (best, whether any was tried, tries, builds). Both loops run it before the first reply and after the last.
+    files: what the row has compiled, which isn't built again: a second pass on one source goes on from the first."""
+    n, addr, _, _ = row
+    _, src, sym, flags, out = best
+    eq, tot, exact = compile_compare.score(out)
+    summary = compile_compare.SUMMARY.search(out)
+    if (not src or not sym or not tools_hold.FLAGS.fullmatch(flags or '') or not tot or exact or
+            not summary or summary[3] != summary[4] or
+            (max(near(out)) < CLOSE and not (tot - eq <= 8 and max(near(out)) >= .70)) or not runner.boxed()):
+        return best, False, 0, 0
+    attempts = builds = 0
+    try:
+        tries = list(cpu_preflight.candidates(src, sym, borrowed(args.wt, src), addr))
+    except Exception:   # this optional pass cannot take over the stock loop (none in the C++ repo's 36,330 files)
+        tries = []
+    for variant, name in tries:
+        if attempts >= most:
+            break
+        key = variant.strip(), sym, flags
+        if key in files or refused(variant) or compile_compare.team_refused(args.wt, variant, addr):
+            continue
+        if attempts == 0:
+            model_calls.log_event(args, 'cpu_preflight_start', addr, n, best=best)
+        attempts += 1
+        model_calls.log_event(args, 'cpu_preflight_attempt', addr, n, best=best)
+        try:
+            result = compile_compare.compile_bytes(args.wt, addr + '.cpp', variant.encode('utf-8'),
+                                                   sym, flags, require_sandbox=True)
+        except (OSError, RuntimeError):
+            break  # this optional pass cannot take over the stock loop
+        built = isinstance(result, compile_compare.Run)
+        if built:
+            builds += 1
+            files[key] = result
+            rank = compile_compare.rank(result)
+            if rank > best[0]:
+                best = rank, variant, sym, flags, result
+        model_calls.log_event(args, 'cpu_preflight_result', addr, n, out=result, best=best, flags=flags,
+                              builds=int(built), local=name)
+        if compile_compare.score(result)[2]:
+            break
+    return best, bool(attempts), attempts, builds
+
+
 def work_row(args, guide, matched, row):
     """One row from start to end: the same result as harness.work_row()."""
-    n, addr, size, hint = row
     info = harness.BACKENDS.get(args.worker, {})
+    profile = config.harness_profile(info)
+    beta = config.combined_beta(profile)
+    with beta_verifier.row_scope(beta):
+        return _work_row(args, guide, matched, row, info, profile, beta)
+
+
+def _work_row(args, guide, matched, row, info, profile, beta):
+    n, addr, size, hint = row
     d = '%s/%s/harness' % (harness.STATE_DIR, args.worker)
     done = '%s/%s.exact.json' % (d, addr)
     note = getattr(args, 'note', '')   # the fleet's: a review comment that holds this row in its PR (harness.work_row)
@@ -316,33 +498,63 @@ def work_row(args, guide, matched, row):
             return r
     os.makedirs(d, exist_ok=True)
     usage, t0, files = [0, 0], time.time(), {}
-    profile = config.harness_profile(info)
     frontier = profile in config.FRONTIER_PROFILES
     hints = tricks.Hints(frontier)
     seen = {'src': files}
-    best = seeds.seed(args, addr, seen) if args.seed else (-1.0, None, None, None, '')
+    limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
+    used = min(getattr(args, 'used', 0), limit)   # compiles before a restart count, including for the optional sibling
+    pin = getattr(args, 'row_pin', None)
+    carry = getattr(args, 'carry', None) or {}   # fleet.history: what it had before a restart
+    # The sibling probe is the same compile every time: one that ran before a restart is in `used` (fleet.history), and
+    # isn't run or charged again.
+    sibling = ({'sibling_row': (size, pin)} if beta and pin and used < limit and most > carry.get('replies', 0)
+               and not carry.get('sibling_probes') else {})
+    if sibling:
+        seen['sibling_budget'] = 1
+    best = seeds.seed(args, addr, seen, **sibling) if args.seed else (-1.0, None, None, None, '')
+    sibling_runs = seen.get('sibling_probes', 0)
     s = Search(files, frontier)
-    if best[1]:
-        s.add(best[1], best[2], best[3], 'your best source from before', best[4], counts=False)
-    start, probes, told = best[0], len(files), set()
-    carry = getattr(args, 'carry', None) or {}   # (fleet.history: what it had before a restart)
+    seed = best
+    start, probes, told = best[0], len(files) - sibling_runs, set()
+    extras_built = {'composition': 0, 'primitive': 0}
+    prior = getattr(args, 'prior', None) or {}
+    cpu_started = carry.get('cpu_preflight_started', False)
+    cpu_attempts, cpu_builds = carry.get('cpu_preflight_attempts', 0), carry.get('cpu_preflight_builds', 0)
     model_calls.log_event(args, 'start', addr, n, best=best, out=best[4],   # (the portal's counts go on from carried)
                           **({'carried': [getattr(args, 'used', 0), carry.get('replies', 0)]} if carry else {}))
-    limit, most = budget(size, info, args.passes), most_replies(info, args.passes, args.rounds)
+    if sibling_runs:
+        model_calls.log_event(args, 'sibling_probe', addr, n, best=best, builds=sibling_runs)
     # a big `runs` buys more fresh starts, not longer stuck ones, and more of them before the row counts as done
     stale = max(STALE, limit // 15)
     stall, per = max(5, min(limit, 30) // 3), 2 if int(addr, 16) >= harness.O1_FROM else VARIANTS
-    used = min(getattr(args, 'used', 0), limit)   # compiles it had before the fleet restarted: they count
     limit, early = max(limit - used, per), False
     replies = quiet = blank = 0
     if carry:   # a restart goes on where the row was: replies, streak without a better score (s.runs - s.rose), time
-        replies, s.rose, t0 = carry.get('replies', 0), -carry.get('flat', 0), t0 - carry.get('secs', 0)
+        replies, t0 = carry.get('replies', 0), t0 - carry.get('secs', 0)
     hardest = -4   # the last reply that was asked for at the highest effort
+    # Combined beta: a stalled score takes stall_ladder's steps, and the effort stays as set (max only on a big row
+    # that stalled with more than register choice left) instead of max every fourth reply on any close row
+    ladder = stall_ladder.Ladder(args.wt, info.get('effort') or '', info.get('cpu_preflight') is True and not note) \
+        if beta else None
     exact, talk, skipped, rust_chars = compile_compare.score(best[4])[2], None, '', 0
     if not exact:
         packet, skipped, rust_chars = harness.profile_packet(
             args.wt, row, matched, getattr(args, 'row_pin', None), profile)
+        if (info.get('cpu_preflight') is True and not skipped and not note and not cpu_started
+                and not prior.get('cpu_preflight_started') and not used and not replies):
+            best, cpu_started, cpu_attempts, cpu_builds = preflight(args, row, best, files)
+            exact = compile_compare.score(best[4])[2]
         packet = re.sub(r' Base budget per pass: \d+ compiles\.', '', packet)
+    if best[1]:
+        improved = best is not seed
+        s.add(best[1], best[2], best[3], 'CPU preflight' if improved else 'your best source from before',
+              best[4], base=seed[1] if improved else None, counts=False)
+    # Ordinary historical seed recompiles retain baseline treatment. The opt-in speculative sibling is
+    # NOT a free seed or an excuse to enter the rising-score stretch; charge its actual build exactly once.
+    s.runs += sibling_runs
+    if carry:
+        s.rose = -carry.get('flat', 0)
+    if not exact:
         talk = Talk(harness.RULES + guide + FORMAT, packet + note + seen.get('attempts', ''))
         if s.best:
             talk.head += '\n\n' + shown(s.best, 'Your best source so far', frontier, packet)
@@ -356,7 +568,8 @@ def work_row(args, guide, matched, row):
         before, effort = usage[0], {}
         if info.get('effort'):   # think hardest about a near miss, at most every fourth reply; least after a reply without a file
             close = s.best and compile_compare.score(s.best.out)[1] and gap(s.best.out) <= 3
-            effort = dict(effort='low' if blank else 'max' if close and replies - hardest >= 4 else info['effort'])
+            effort = dict(effort='low' if blank else ladder.effort() if ladder else
+                          'max' if close and replies - hardest >= 4 else info['effort'])
             hardest = replies if effort['effort'] == 'max' else hardest
         messages = talk.messages(hints.before_reply(addr, best) + '\n\n%d compiles left. %s' % (left, (
             'Send one complete file, no variants.' if few == 1 else
@@ -365,16 +578,34 @@ def work_row(args, guide, matched, row):
         replies += 1
         tried, sym, flags, notes = candidates(reply, few)
         new, fresh, top = 0, 0, None
-        for k, (src, why) in enumerate(tried):
-            for option in ([flags, '/O1'] if flags == '/O2' and int(addr, 16) >= harness.O1_FROM else [flags]):
+        options = [flags, '/O1'] if flags == '/O2' and int(addr, 16) >= harness.O1_FROM else [flags]
+
+        def sources():
+            for src, why in tried:
+                yield src, why, ''
+            if beta and tried and new < left:
+                veto = lambda x: compile_compare.team_refused(args.wt, x, addr) or source_rules.repo_reach(args.wt, x)
+                yield from beta_extras(reply, few, tried, files, sym, options, veto)
+
+        for k, (src, why, family) in enumerate(sources()):
+            if family and new >= left:
+                break
+            for option in options:
+                # an automatic proposal is charged as a compile, but it isn't the model's: its repeat and stall streaks
+                # don't move for it (a known listing from one would restart the talk and blame the model)
+                streaks = s.flat, s.repeats
                 if (src.strip(), sym, option) in files:
-                    notes.append('`%s` is a file you sent before; it was not compiled again.' % (why or 'the file'))
-                    s.flat, s.repeats = s.flat + 1, s.repeats + 1
+                    if not family:  # a skipped automatic proposal isn't a repeated model idea
+                        notes.append('`%s` is a file you sent before; it was not compiled again.' % (why or 'the file'))
+                        s.flat, s.repeats = s.flat + 1, s.repeats + 1
                     continue
                 if new >= left:
                     break
                 t, same = s.add(src, sym, option, why, compile_compare.compile_text(args.wt, src, addr, sym, option), base=tried[0][0] if k else None)
                 new += 1
+                if family:
+                    extras_built[family] += 1
+                    s.flat, s.repeats = 0 if s.local is t else streaks[0], streaks[1]
                 fresh += same is None and bool(compile_compare.score(t.out)[1])
                 if s.best is t and t.rank > best[0]:
                     best = (t.rank, src, sym, option, t.out)
@@ -392,25 +623,63 @@ def work_row(args, guide, matched, row):
                 break
         quiet = 0 if fresh else quiet + 1
         blank = 0 if tried else blank + 1
+        full_feedback = None
         if not reply.strip():
             notes = ['Your reply was empty: you ran out of tokens while thinking. Pick one small change and send the file.']
         elif top:
-            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why,
-                         compile_compare.feedback(top.out, packet, frontier=frontier)))
+            comparison, full_feedback = talk.comparison(top, packet, frontier, beta)
+            notes.insert(0, 'Run %d, %s %s:\n%s' % (top.n, top.flags, top.why, comparison))
+        if beta and top and fresh and not exact:
+            # Contrast only an already-built, identical source/symbol under two *observed* flags.
+            # A repeated reply gets no repeat note; don't issue a build to fill a missing side.
+            notes.append(compile_compare.beta_flag_note(files, top.src, top.sym, top.flags, frontier=frontier))
         key = harness_feedback.fingerprint([l for l in top.out.splitlines() if compile_compare.ROW.match(l)]) if top else ''
         model_calls.log_event(args, 'compile' if new else 'repeat' if tried else 'empty' if not reply.strip()
                               else 'banned' if harness.parse_reply(reply)[0] and sym else 'format',
                     addr, rnd=replies, out=top.out if top else '', best=best, usage=usage, flags=top.flags if top else '',
                     pass_no=s.restarts + 1, input_tokens=usage[0] - before, listing_id=key, builds=new, fresh=fresh, loop='search')
+        step, extra = 0, []
+        if ladder and not exact:
+            step, since = ladder.next(s, replies)
+            if step == 1 and ladder.reword:   # Fleet's own rewordings of the best source: no reply, not the model's budget
+                was = s.best
+                got, began, n_tried, built = preflight(args, row, (was.rank, was.src, was.sym, was.flags, was.out), files,
+                                                       stall_ladder.REWORDINGS)
+                cpu_started, cpu_attempts, cpu_builds = cpu_started or began, cpu_attempts + n_tried, cpu_builds + built
+                if got[1] != was.src:
+                    t, _ = s.add(got[1], got[2], got[3], 'a rewording of run %d by Fleet' % was.n, got[4], base=was.src,
+                                 counts=False)
+                    if s.best is t and t.rank > best[0]:
+                        best = (t.rank, got[1], got[2], got[3], got[4])
+                        write('%s/%s.cpp' % (d, addr), got[1])
+                    exact = compile_compare.score(t.out)[2]
+                    extra.append(shown(t, 'Fleet reworded run %d by itself (%d tries), and this one got closer' % (
+                        was.n, n_tried), frontier, packet))
+                elif n_tried:
+                    extra.append('Fleet tried %d rewordings of run %d by itself (the C++ repo\'s reword.py kinds: '
+                                 'named temporaries, const references, reread fields, split float constants...); '
+                                 'none got closer.' % (n_tried, was.n))
+            if step == 1 and not exact:
+                extra.append(ladder.study_note(s.best.out))
+            elif step in (2, 3):   # (3: the new conversation has the experiments, and this list of their kinds)
+                extra.append(stall_ladder.families_note(s.ledger, *since))
+            if step == 3 and ladder.deepen(s.best.out):
+                model_calls.log_event(args, 'deep_effort', addr, n, rnd=replies, best=best, out=s.best.out)
+            extra = [x for x in extra if x]
+            if step:
+                model_calls.log_event(args, 'stall', addr, n, rnd=replies, best=best, out=s.best.out, step=step,
+                                      kind=stall_ladder.residual(s.best.out), since=list(since), notes=len(extra))
         if exact:
             talk.log.append({'role': 'assistant', 'content': reply})
             break
-        if s.repeats >= REPEATS or s.flat >= stall or blank == 2:
+        if s.repeats >= REPEATS or blank == 2 or step == 3 or (not ladder and s.flat >= stall):
             s.restarts += 1
-            seeded = blank == 2 or s.restarts % 2 == 0
+            seeded = blank == 2 or step == 3 or s.restarts % 2 == 0
             s.flat = s.repeats = 0
             s.local = s.best if seeded else None
             talk.restart(reply, s, seeded)
+            if extra:
+                talk.head += '\n\n' + '\n\n'.join(extra)
             continue
         if s.best and top is not s.best:
             notes.append('The best so far is still run %d (%s), %s.' % (s.best.n, s.best.why, s.short(s.best)))
@@ -419,7 +688,8 @@ def work_row(args, guide, matched, row):
                          'callee\'s signature, not the line order.' % s.repeats)
         if top:
             notes.append(tips(guide, top.out, told).strip())
-        talk.add(reply, '\n'.join(x for x in notes if x), s)
+        notes += ['\n' + x for x in extra]
+        talk.add(reply, '\n'.join(x for x in notes if x), s, full_feedback=full_feedback)
     local = 0 if skipped else info.get('local_tries', LOCAL)
     tries, by_model, ideas = 0, s.runs, len(s.ledger)   # (the model's own ideas are what a shared near miss's `tried:` lines tell)
     if not exact and local:
@@ -428,25 +698,46 @@ def work_row(args, guide, matched, row):
             best = (s.best.rank, s.best.src, s.best.sym, s.best.flags, s.best.out)
             write('%s/%s.cpp' % (d, addr), s.best.src)
         exact = bool(won)
+    if info.get('cpu_preflight') is True and not exact and not skipped and not note:
+        last = best[1]
+        best, began, tried, built = preflight(args, row, best, files, cpu_preflight.END_BUILDS)
+        cpu_started, cpu_attempts, cpu_builds = cpu_started or began, cpu_attempts + tried, cpu_builds + built
+        if best[1] != last:
+            s.add(best[1], best[2], best[3], 'rewording', best[4], base=last, counts=False)
+            write('%s/%s.cpp' % (d, addr), best[1])
+    stacked = {}
+    if not skipped and not note:
+        last = best[1]
+        best, stacked = harness.deep_search(args, row, best)
+        if best[1] != last:
+            s.add(best[1], best[2], best[3], 'stack.py', best[4], base=last, counts=False)
     if talk:
         with open('%s/%s.json' % (d, addr), 'w', encoding='utf-8') as f:
             json.dump(talk.log, f, indent=1)
     eq, tot, exact = compile_compare.score(best[4])
-    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used, sym=best[2], flags=best[3],
+    r = dict(n=n, addr=addr, exact=exact, score='%d/%d' % (eq, tot), rounds=replies, runs=s.runs + used + cpu_builds, sym=best[2], flags=best[3],
              src=best[1], tokens=usage, secs=int(time.time() - t0), start=round(start, 3), replies=replies, loop='search',
              harness_profile=profile, related_fixes=hints.picked, rust_chars=rust_chars,
              seed_probes=probes, restarts=s.restarts, local_runs=tries, local=bool(exact and s.runs > by_model),
              listings=len(s.listings), before=s.best.base if exact and s.best else None,
              diff=[l for l in best[4].splitlines() if l.startswith('**')][:3],
              early=early, tried=[] if exact else [re.sub(r'^\d+\. ', '', x) for x in s.ledger[:ideas][-12:]])
+    beta_stats = dict(sibling_probes=sibling_runs + carry.get('sibling_probes', 0),
+                      beta_composition_runs=extras_built['composition'],
+                      beta_primitive_runs=extras_built['primitive'], **ladder.counts()) if beta else {}
+    r.update(beta_stats)
+    cpu_counts = (dict(cpu_preflight_started=cpu_started, cpu_preflight_attempts=cpu_attempts,
+                       cpu_preflight_builds=cpu_builds) if info.get('cpu_preflight') is True or cpu_started else {})
+    r.update(cpu_counts)
+    harness.add_stacked(r, stacked)
     if skipped:
         r['skipped'] = skipped
     else:
         seeds.save_miss(d, r)
     model_calls.log_event(args, 'done', addr, n, replies, best[4], best, usage, best[3] or '',
-                **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
+                **beta_stats, **{k: r[k] for k in ('runs', 'replies', 'loop', 'harness_profile', 'related_fixes', 'rust_chars',
                                       'seed_probes', 'restarts',
-                                      'local_runs', 'local', 'listings')})
+                                      'local_runs', 'local', 'listings')}, **cpu_counts)
     if exact:
         with open(done, 'w', encoding='utf-8') as f:
             json.dump(r, f)

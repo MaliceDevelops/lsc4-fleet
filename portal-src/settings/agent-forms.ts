@@ -23,13 +23,13 @@ export const CONNECT_NAMES: Record<Connect, string> = {
 const TEXT_FIELDS = [
   'name', 'base_url', 'api_model', 'litellm_model', 'model', 'helps', 'loop', 'effort', 'close', 'close_pct', 'group',
   'turns', 'keep', 'keep_week', 'keep_month', 'runs', 'early_stop', 'near_pct', 'near_priority', 'usd_per_hour',
-  'max_tokens', 'jobs', 'ramp', 'batch', 'pr_rows', 'harness_profile',
+  'max_tokens', 'jobs', 'ramp', 'batch', 'pr_rows', 'harness_profile', 'stack_search',
 ] as const satisfies readonly (keyof AgentSettings)[];
 type TextField = typeof TEXT_FIELDS[number];
 
 /** The fields shown as on/off switches. */
 const SWITCH_FIELDS = [
-  'enabled', 'share_near', 'stream', 'adaptive', 'rolling',
+  'enabled', 'share_near', 'stream', 'adaptive', 'rolling', 'cpu_preflight', 'cli_session',
 ] as const satisfies readonly (keyof AgentSettings)[];
 type SwitchField = typeof SWITCH_FIELDS[number];
 
@@ -54,6 +54,10 @@ function isConnect(value: string): value is Connect {
 /** The profiles that ask before they are chosen. Their ids stay as settings and logs have always had them. */
 const ALPHA_PROFILES: readonly string[] = ['frontier', 'frontier-rust'];
 
+export const BETA_WARNING = 'Combined matching (beta) adds experimental matching hints and, in Search mode, ' +
+  'can try extra candidate shapes within the existing compile budget. It has not been shown to improve exact-match rates. ' +
+  'Use it for this agent?';
+
 export const ALPHA_WARNING = 'Extended context (alpha) sends the model more on every request, so it will increase ' +
   'your usage. It has not been intensively tested. If you try it, please share feedback in the #contributors ' +
   'Discord channel. Use it anyway?';
@@ -64,13 +68,15 @@ function shownProfile(agent: AgentSettings): string {
 }
 
 /**
- * The profile box's `input` event: moving onto an alpha profile asks first. A "no" puts the earlier choice back and
+ * The profile box's `input` event: moving onto an experimental profile can ask first. A "no" puts the earlier choice back and
  * keeps the event from the page, which would otherwise count it as an unsaved change.
  */
 export function chooseProfile(event: Pick<Event, 'stopPropagation'>, box: Pick<HTMLSelectElement, 'value' | 'dataset'>,
   ask: (question: string) => boolean): void {
   const before = box.dataset.chosen ?? '';
-  if (ALPHA_PROFILES.includes(box.value) && !ALPHA_PROFILES.includes(before) && !ask(ALPHA_WARNING)) {
+  const warning = box.value === 'combined-beta' && before !== 'combined-beta' ? BETA_WARNING :
+    ALPHA_PROFILES.includes(box.value) && !ALPHA_PROFILES.includes(before) ? ALPHA_WARNING : '';
+  if (warning && !ask(warning)) {
     box.value = before;
     event.stopPropagation();
   }
@@ -96,7 +102,8 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   effort: 'Controls how much reasoning the model uses. Higher effort can take more time and use more of your plan.',
   harness_profile: 'Standard is the default. Extended context (alpha) adds examples and related fixes and uses more ' +
     'input tokens. All profiles reuse near misses. Rust retrieval adds a Rust function when available and also uses ' +
-    'more input tokens.',
+    'more input tokens. Combined matching (beta) is experimental. Use Multiple variants per reply for its extra ' +
+    'candidate variants. Save settings and restart the fleet to apply.',
   jobs: 'How many functions can run at once per API key or CLI login. More sessions share the same provider limits.',
   adaptive: 'Increase parallel jobs while throughput improves and reduce them when the provider limits requests.',
   rolling: 'Refill individual slots as they open. When off, claim a new batch once the queue is empty and half the slots are free.',
@@ -104,6 +111,15 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   pr_rows: 'Send a PR for review after this many exact matches. Unfinished work continues in a draft.',
   ramp: 'Minutes to build up to full concurrency after a restart. Set 0 to start all jobs immediately.',
   loop: 'Choose whether the model sends one code file per reply or several versions to compile and compare.',
+  cpu_preflight: 'On a close source, try other ways to write the same C++ (the C++ repo\'s reword.py): up to 60 ' +
+    'compiles before the first model reply and 60 after the last. On by default; needs the Docker sandbox. ' +
+    'Uses no model calls and does not reduce the compile budget.',
+  stack_search: 'When the model gives up on a function, try thousands of small code changes on its best version, using ' +
+    'only this PC. No model calls. Quick finds about 7 in 10 of what Standard finds, for a third of the work. Thorough ' +
+    'runs Standard twice, in another order. The CPU share is set under You and your files.',
+  cli_session: 'Keep one Claude chat open per function instead of sending the whole conversation again for every reply. ' +
+    'Claude sees the same messages, and most of them are billed as cached input. Claude Code saves each chat on this PC ' +
+    'while the function runs; Fleet deletes it afterwards.',
   runs: 'Maximum code variants compiled per function. Leave blank to use a budget based on the function size.',
   early_stop: 'Release a function below 80% matched after this many tries without improvement. Leave blank to disable.',
   share_near: 'Include the best code from qualifying misses in the PR so others can build on it.',
@@ -145,6 +161,13 @@ function choiceHtml(agent: AgentSettings, key: TextField | 'connect', label: str
 
 /** The Model box: a drop-down when the agent's provider lists its models (the CLI's default, and an id saved before, kept as
  *  choices), else a text box. */
+export function harnessProfileHtml(agent: AgentSettings): string {
+  return choiceHtml({ ...agent, harness_profile: shownProfile(agent) }, 'harness_profile', 'Harness profile',
+    [['standard', 'Standard'], ['standard-rust', 'Standard (rust retrieval)'],
+      ['frontier', 'Extended context (alpha)'], ['frontier-rust', 'Extended context + rust retrieval (alpha)'],
+      ['combined-beta', 'Combined matching (beta)']]);
+}
+
 function modelHtml(agent: AgentSettings, preset: Preset | undefined): string {
   if (!preset?.models || agent.connect !== preset.connect) {
     return fieldHtml(agent, 'api_model', 'Model ID');
@@ -209,6 +232,12 @@ function runSettings(agent: AgentSettings, preset: Preset | undefined, cli: bool
   const fields = [
     helper ? helperFields(agent) : claimerFields(agent, cli),
     loop ? choiceHtml(agent, 'loop', 'Search mode', [['', 'One file per reply'], ['search', 'Multiple variants per reply']]) : '',
+    loop ? switchHtml(agent, 'cpu_preflight', 'Reword close misses') : '',
+    loop ? choiceHtml({ ...agent, stack_search: agent.stack_search || 'standard' }, 'stack_search', 'Deep search on misses', [
+      ['off', 'Off'], ['quick', 'Quick (1,000 compiles)'], ['standard', 'Standard (3,000 compiles)'],
+      ['thorough', 'Thorough (Standard twice, other order)'],
+    ]) : '',
+    agent.connect === 'claude-cli' && loop ? switchHtml(agent, 'cli_session', 'One chat per function (beta)') : '',
     variants ? fieldHtml(agent, 'runs', 'Compile limit per function', 'type="number" min="1" max="1000"') : '',
     variants && !helper ? fieldHtml(agent, 'early_stop', 'Stop after stalled tries', 'type="number" min="0" max="1000"') : '',
     helper ? '' : switchHtml(agent, 'share_near', 'Share near misses'),
@@ -288,9 +317,7 @@ function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView):
     modelHtml(agent, cliPreset ?? preset), effort,
     agent.connect === 'litellm' ? fieldHtml(agent, 'litellm_model', 'LiteLLM model') : '',
     agent.model ? fieldHtml(agent, 'model', 'Display name') : '',
-    choiceHtml({ ...agent, harness_profile: shownProfile(agent) }, 'harness_profile', 'Harness profile',
-      [['standard', 'Standard'], ['standard-rust', 'Standard (rust retrieval)'],
-        ['frontier', 'Extended context (alpha)'], ['frontier-rust', 'Extended context + rust retrieval (alpha)']]),
+    harnessProfileHtml(agent),
     claimers.length ? choiceHtml(agent, 'helps', 'Role', [['', 'Claim or receive work'], ...helpsChoices]) : '',
   ].join('\n');
   const min = Number(agent.min_bytes || 1);
@@ -413,6 +440,10 @@ export function readForm(view: SettingsView): Settings {
   for (const id of TOP_FIELDS) settings[id] = byId(id, HTMLInputElement).value;
   settings.report_to_map = byId('report_to_map', HTMLInputElement).checked;
   settings.held_popups = byId('held_popups', HTMLInputElement).checked;
+  settings.record_fixes = byId('record_fixes', HTMLInputElement).checked;
+  settings.browser = byId('browser', HTMLSelectElement).value;
+  settings.stack_cpu = byId('stack_cpu', HTMLSelectElement).value;
+  settings.update_channel = byId('update-channel', HTMLSelectElement).value === 'beta' ? 'beta' : 'stable';
   settings.agents = queryAll('.agent-form', HTMLElement).flatMap(form => {
     const saved = view.settings.agents[Number(form.dataset.i)];
     return saved ? [readAgent(form, saved)] : [];
@@ -425,6 +456,32 @@ export function fillTopFields(settings: Settings): void {
   for (const id of TOP_FIELDS) byId(id, HTMLInputElement).value = String(settings[id] ?? '');
   byId('report_to_map', HTMLInputElement).checked = settings.report_to_map;
   byId('held_popups', HTMLInputElement).checked = settings.held_popups;
+  byId('record_fixes', HTMLInputElement).checked = settings.record_fixes ?? true;
+  byId('update-channel', HTMLSelectElement).value = settings.update_channel ?? 'stable';
+}
+
+/** The "CPU for deep search" list, each share with the cores it means on this PC. */
+export function fillStackCpu(view: SettingsView): void {
+  const cores = view.stack_cores ?? {};
+  const shares: [string, string][] = [['auto', 'Automatic'], ['25', '25%'], ['50', '50%'], ['75', '75%']];
+  const box = byId('stack_cpu', HTMLSelectElement);
+  box.innerHTML = shares.map(([value, label]) => {
+    const count = cores[value] ? ` (${cores[value]} of ${cores.have} cores)` : '';
+    return `<option value="${value}">${label}${count}</option>`;
+  }).join('');
+  box.value = view.settings.stack_cpu ?? 'auto';
+}
+
+/** The "Open pages in" list: the default browser, then each one found on this PC, and the saved one if it is gone. */
+export function fillBrowser(view: SettingsView): void {
+  const saved = view.settings.browser ?? '';
+  const choices = [{ name: '', label: 'Default browser' }, ...(view.browsers ?? [])];
+  if (saved && !choices.some(c => c.name === saved)) {
+    choices.push({ name: saved, label: saved + ' (not found: the default opens)' });
+  }
+  const box = byId('browser', HTMLSelectElement);
+  box.innerHTML = choices.map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.label)}</option>`).join('');
+  box.value = saved;
 }
 
 /** Start with the chosen model's suggested sizes. Each entry has its own name and can override every band. */

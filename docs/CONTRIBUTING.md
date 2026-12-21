@@ -68,6 +68,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `runner.py` | Running programs with a time limit on the whole process tree; `match.py`'s compiles |
 | `pinning.py` | Which programs the fleet runs: found once, recorded by path and hash, checked before every use |
 | `acls.py` | Who besides you may change the folders the fleet runs from or keeps secrets in |
+| `browsers.py` | The browser start.cmd's window opens a page in (Settings: Open pages in), else the default one |
 | `source_rules.py` | What a reply's C++ may hold before it is compiled or committed |
 
 ### `matching/`: one function, from the prompt to the verdict
@@ -79,9 +80,11 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `provider.py` | What some model providers need beyond one plain request |
 | `litellm_proxies.py` | The LiteLLM proxies some workers need, in a venv of their own |
 | `compile_compare.py`, `harness_feedback.py` | A compile's verdict, what lines up with the game, and the feedback the model gets |
+| `siblings.py` | Find a matched example sharing a long instruction sequence anywhere in the batch index |
 | `seeds.py` | Starting a row from earlier work: a kept best source or a shared near miss |
 | `row_commit.py` | An exact row into the worktree, in one commit |
 | `search.py` | The other way to match a row (an agent's `loop: search`): several compiles out of each reply |
+| `stack_search.py` | The last try at a miss: the C++ repo's `tools/stack.py`, without a model |
 | `helper.py` | Close-miss helpers: a strong model takes the rows another agent came close on |
 | `sandbox.py` | Compiles inside a Docker container (the `sandbox` setting) |
 
@@ -124,6 +127,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `settings_api.py` | The settings page's API: settings and keys saved, OKs, the long jobs, starting or stopping the fleet |
 | `demo.py` | Sample data for both claim modes and work routing on `agents.html?demo` |
 | `worker_view.py` | `/api/workers`: every row of each agent's current batch, live (the Agents page, the map board) |
+| `updater.py` | Settings > Update: this copy against the latest release (or main, on Beta), and Update now |
 | `portal_build.py` | Builds the pages' scripts when their TypeScript changed (`start.cmd`), and tells the portal when the build is old |
 
 ### `map/`: the LSC4 map board

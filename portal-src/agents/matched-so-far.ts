@@ -56,6 +56,12 @@ export function partsOf(size: SizeRow): Partial<Record<Part, number>> {
   };
 }
 
+/** A band's share of completion: matched plus SDK/linker (which has no C++ to write and so is effectively done).
+ *  Reaches 100% exactly when `completed(size)` is true, so "0 left" and the percent never disagree. */
+export function donePercent(size: SizeRow): string {
+  return percentOf(size.matched + size.sdk, size.total);
+}
+
 /** Every size together, for the chart's last row: the counts added up. Who holds them only once every size knows. */
 function allSizes(sizes: SizeRow[]): SizeRow {
   const sum = (part: (size: SizeRow) => number) => sizes.reduce((n, size) => n + part(size), 0);
@@ -71,8 +77,9 @@ function allSizes(sizes: SizeRow[]): SizeRow {
   };
 }
 
-/** One size's row: its bar, its share matched, what is left (with C++ to write), and Muse's record there. `all`: the
- *  every-size row, set apart, whose Muse figure has no typical compiles or minutes (they don't add up across sizes). */
+/** One size's row: its bar, its share done (matched or SDK-supplied), what is left (with C++ to write), and Muse's
+ *  record there. `all`: the every-size row, set apart, whose Muse figure has no typical compiles or minutes (they
+ *  don't add up across sizes). */
 function sizeRowHtml(size: SizeRow, all = false): string {
   const parts = partsOf(size);
   const sorted = Object.values(parts).reduce((n, v) => n + v, 0);
@@ -89,7 +96,7 @@ function sizeRowHtml(size: SizeRow, all = false): string {
   const done = !all && completed(size);
   return `<div class="sizeRow${all ? ' all' : done ? ' completed' : ''}"${done ? ` title="${MATCHED_TITLE}"` : ''}><b>${escapeHtml(size.label)}</b>` +
     `<div class="segbar" role="img" aria-label="${escapeHtml(label)}">${bar}</div>` +
-    `<span class="pctv">${percentOf(size.matched, size.total)}</span>` +
+    `<span class="pctv">${donePercent(size)}</span>` +
     `<span class="sub">${formatCount(size.total - size.matched - size.sdk)} left` +
     (size.held ? ` · <b>${formatCount(parts.open ?? 0)}</b> open to you` : '') + '</span>' +
     '</div>';

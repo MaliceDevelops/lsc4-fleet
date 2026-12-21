@@ -15,11 +15,12 @@ import { setUpDemo } from '../shared/demo.js';
 import { callPortal, demo, messageOf } from '../shared/portal-api.js';
 import { setSizeProgress, suggestedSizes } from '../shared/routing.js';
 import { escapeHtml } from '../shared/text.js';
-import { drawAgentForms, fillTopFields, LAYOUT_FIELDS, newAgent, readForm } from './agent-forms.js';
+import { drawAgentForms, fillBrowser, fillStackCpu, fillTopFields, LAYOUT_FIELDS, newAgent, readForm } from './agent-forms.js';
 import { anyJobRunning, drawFleetStatus } from './fleet-status.js';
 import { showAntigravity } from './agy-sign-in.js';
 import { drawMapSignIn, setUpMapSignIn } from './map-sign-in.js';
 import { call, currentView, page } from './state.js';
+import { setUpUpdate } from './update.js';
 import { accessCheckFailed, drawAccess, drawWarnings, setUpWarnings } from './warnings.js';
 
 const JOB_POLL_MS = 1500;       // while a job runs, its log is read this often
@@ -49,6 +50,8 @@ function draw(view: SettingsView): void {
   page.view = view;
   byId('me', HTMLElement).innerHTML = meHtml(view);
   fillTopFields(view.settings);
+  fillBrowser(view);
+  fillStackCpu(view);
   drawAgentForms(view);
   const links = view.settings.agents.map(a =>
     `<a href="#edit/${encodeURIComponent(a.name)}">${escapeHtml(a.name)} <small>${escapeHtml(a.api_model || a.connect)}</small></a>`);
@@ -336,6 +339,7 @@ function setUp(): void {
     setUpWarnings(draw);
     setUpMapSignIn(drawLive);
   }
+  setUpUpdate();
   setUpHelp();
   for (const field of queryAll('#you .f', HTMLElement)) {
     const text = field.querySelector('small');
@@ -358,7 +362,9 @@ function setUp(): void {
   byId('b-kill', HTMLButtonElement).addEventListener('click', () => void killFleetProgram());
   // any typing marks the form unsaved, except a new key (which Add key saves by itself)
   query('main', HTMLElement).addEventListener('input', event => {
-    if (!(event.target instanceof Element && event.target.matches('.newkey, #agy-code'))) setDirty(true);
+    // (the update channel saves itself: settings/update.ts)
+    const own = '.newkey, #agy-code, #update-channel';
+    if (!(event.target instanceof Element && event.target.matches(own))) setDirty(true);
   });
 
   // each part shows as soon as its own read answers; both are read again every 10 s

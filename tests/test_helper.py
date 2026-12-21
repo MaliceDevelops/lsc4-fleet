@@ -400,6 +400,26 @@ class Talk(unittest.TestCase):
                 t.assertIn('shared idea', row.text)
                 t.assertEqual(row.rust_chars, len('Rust hint'))
 
+    def test_beta_scope_follows_each_helper_profile(t):
+        addr = '82000010'
+        seen = []
+        def compiler(*args):
+            seen.append(helper.beta_verifier.enabled())
+            return listing(7, 9)
+        with (patch.dict(os.environ, LSC4_COMBINED_BETA='0'),
+              patch.dict(harness.BACKENDS, beta=dict(harness_profile='combined-beta'),
+                         plain=dict(harness_profile='frontier')),
+              patch.object(harness, 'profile_packet', return_value=('Listing', '', 0)),
+              patch.object(helper.seeds, 'near_shared', return_value=('', '', '', [])),
+              patch.object(compile_compare, 'compile_text', side_effect=compiler),
+              patch.object(model_calls, 'log_event')):
+            mixed = [helper.Row(w, '', ('-', addr, 36, ''), dict(r=miss(addr)), '100', {})
+                     for w in ('beta', 'plain')]
+            for row in mixed[::-1]:
+                row.trial('', 'try: test\n```cpp\nint f() { return 1; }\n```\nsymbol: f\nflags: /O2')
+            t.assertFalse(helper.beta_verifier.enabled())
+        t.assertEqual(seen, [True, False, False, True])
+
     def test_talk(t):
         a, b, c = '82000010', '82000020', '82000030'
         keep = {m: {k: getattr(m, k) for k in ks} for m, ks in ((harness, ('packet', 'STATE_DIR', 'RULES')), (compile_compare, ('compile_text',)),
