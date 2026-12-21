@@ -173,6 +173,8 @@ class LastTry(unittest.TestCase):
                            ([*game[:2], 'beq cr6, 0x18', 'bl 0', 'blr'], 0)):
             with self.subTest(mine=mine):
                 self.assertEqual(stack_search.cost(stock.listing(mine, game)), want)
+        for ours in ('bl 0xfffffffffffffff4', 'bl 0xc', 'bl 0xa4', 'bl -0x24'):   # a right call is no difference
+            self.assertEqual(stack_search.cost(stock.listing([ours], ['bl 0x82001000'])), 0, ours)
         self.assertEqual(stack_search.cost('** 82000010  bl 0                                 | bl 0x82001000   <- calls f, not g'), 2)
 
     def test_cores(self):
