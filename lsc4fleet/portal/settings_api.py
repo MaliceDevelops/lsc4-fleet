@@ -86,6 +86,7 @@ def settings_view():
         sizes = page_state.LATEST.get('sizes', [])
     return {'bands': function_sizes.BANDS, 'sizes': sizes, 'settings': s, 'presets': config.PRESETS,
             'stack_cores': {'have': os.cpu_count() or 4, **{c: stack_search.cores(c) for c in stack_search.CPU}},
+            'registers_off': stack_search.registers_off(s),   # why a register search can't run on this PC, or ''
             'me': me, 'push': push, 'jobs': JOBS, 'running': fleet_running(),
             # the map's asks: OK them here (an agent's that is gone, nothing)
             'wait': {k: map_commands.shown(x) for k, x in map_commands.waits().items() if k in names or k[4:] in names and k.startswith('cli_')
@@ -219,7 +220,7 @@ def drop_key(agent, name):
 AGENT_FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
                 'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'harness_profile', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
                 'ramp', 'rolling', 'cpu_preflight', 'stack_search', 'cli_session', 'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',
-                'usd_per_hour', *HELP)
+                'register_search', 'usd_per_hour', *HELP)
 
 
 def _updated_agent(agent, patch):
@@ -227,7 +228,7 @@ def _updated_agent(agent, patch):
     allowed = (set(AGENT_FIELDS) - {'max_bytes'}) | {'size_bands', 'routes'}
     if not isinstance(patch, dict) or set(patch) - allowed:
         raise ValueError('Use editable agent fields only for %s. Names and keys are separate.' % agent['name'])
-    for key in ('enabled', 'rolling', 'adaptive', 'share_near', 'stream', 'cpu_preflight', 'cli_session'):
+    for key in ('enabled', 'rolling', 'adaptive', 'share_near', 'stream', 'cpu_preflight', 'cli_session', 'register_search'):
         if key in patch and not isinstance(patch[key], bool):
             raise ValueError('%s: %s must be true or false.' % (agent['name'], key))
     for key in ('api_model', 'model', 'litellm_model', 'base_url', 'preset', 'connect', 'helps'):
@@ -309,13 +310,14 @@ def _save_settings(new):
                 del b['harness_profile']
             if b.get('loop') != 'search':
                 b.pop('loop', None)   # harness.py's own loop
-            for key in ('cpu_preflight', 'cli_session'):
+            for key in ('cpu_preflight', 'cli_session', 'register_search'):
                 if key in b and not isinstance(b[key], bool):
                     raise ValueError('agent %s: %s must be true or false' % (name, key))
             if b.get('stack_search', stack_search.DEFAULT) not in stack_search.LEVELS:
                 raise ValueError('agent %s: stack_search must be one of %s' % (name, ', '.join(stack_search.LEVELS)))
-            if 'stack_search' in old.get(name, {}):
-                b.setdefault('stack_search', old[name]['stack_search'])   # keep a choice when a client omits it
+            for key in ('stack_search', 'register_search'):
+                if key in old.get(name, {}):
+                    b.setdefault(key, old[name][key])   # keep a choice when a client omits it
             if b.get('adaptive') is not True or b['connect'].endswith('-cli'):
                 b.pop('adaptive', None)   # `jobs` rows at once
             if b.get('rolling') is not True:

@@ -270,6 +270,7 @@ export interface AgentSettings {
   loop?: string;
   cpu_preflight?: boolean;
   stack_search?: string;   // 'off' | 'quick' | 'standard' | 'thorough' (stack_search.LEVELS)
+  register_search?: boolean;   // stack.py --registers after a miss (default off)
   cli_session?: boolean;
   harness_profile?: string;
   effort?: string;
@@ -410,6 +411,7 @@ export interface SettingsView {
   wait: Record<string, MapAsk>;
   tools: Partial<Record<'cpp' | 'rust', ToolsChange>>;
   stack_cores?: Record<string, number>;   // this PC's cores ('have') and how many each stack_cpu choice uses
+  registers_off?: string;   // why a register search can't run on this PC (stack_search.registers_off), or ''
   browsers?: BrowserChoice[];   // the popular browsers found on this PC (browsers.found)
   map: MapState;
 }

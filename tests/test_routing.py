@@ -119,6 +119,14 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(stack_search.level(first()), 'off')   # an older client omits the choice: it stays
         with self.assertRaisesRegex(ValueError, 'stack_search must be one of'):
             settings_api.save_settings(dict(agent_updates=dict(first=dict(stack_search='max'))))
+        works = lambda: [w['register_search'] for w in config.workers().values()]
+        self.assertNotIn(True, works())   # off until someone turns it on
+        settings_api.save_settings(dict(agent_updates=dict(first=dict(register_search=True))))
+        settings_api.save_settings(dict(agents=[{k: v for k, v in a.items() if k != 'register_search'} for a in config.load()['agents']]))
+        self.assertIs(first()['register_search'], True)   # an older client omits it: it stays
+        self.assertEqual(works().count(True), 1)
+        with self.assertRaisesRegex(ValueError, 'register_search must be true or false'):
+            settings_api.save_settings(dict(agent_updates=dict(first=dict(register_search='true'))))
         self.assertEqual(config.load()['stack_cpu'], 'auto')
         settings_api.save_settings(dict(stack_cpu='50'))
         self.assertEqual(config.load()['stack_cpu'], '50')
