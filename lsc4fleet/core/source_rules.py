@@ -110,7 +110,7 @@ def repo_reach(wt, src, name='this file', seen=None, files=None, own=False, dirs
     compile may see (compile_bytes). With own (a row's own file, as match.py compiles it in place), main's known ## line
     is allowed (pastes_ok). dirs: the folders of src/ where cl looks for src's quoted #includes, in its order: src's own,
     then that of each file that included it (an #include in src/structs/rage/x.h is read from there first).
-    A quoted name other than TOP's, or a path, must lead to a file in src/structs/ (or, with .., to one of TOP's at
+    A quoted name other than TOP's, or a path, must lead to a file in src/structs/ or src/shared/ (or, with .., to one of TOP's at
     src/'s top): a shared struct's header (STRUCTS.md). One with .. must lead from src's own folder to a file that's
     there: else cl would look for it from the includers' folders next, and from src/'s top that's outside src/."""
     seen, files = set() if seen is None else seen, {} if files is None else files
@@ -134,7 +134,7 @@ def repo_reach(wt, src, name='this file', seen=None, files=None, own=False, dirs
             if m.group(1) or TOP.fullmatch(inc):   # not the repo's: the XDK's, or none (cl says so)
                 continue
             return name   # a path or a struct's name that names no file of src/structs/
-        if m.group(2) and not (rel.lower().startswith('structs/') or TOP.fullmatch(rel)):
+        if m.group(2) and not (rel.lower().startswith(('structs/', 'shared/')) or TOP.fullmatch(rel)):
             return name   # a path to anywhere else in src/
         if rel.lower() in seen:
             continue
@@ -150,7 +150,7 @@ def repo_reach(wt, src, name='this file', seen=None, files=None, own=False, dirs
     return ''
 
 
-REPO_BAD = ("has an #include the fleet doesn't allow (a path outside src/structs, #import or include_alias), __pragma, _Pragma "
+REPO_BAD = ("has an #include the fleet doesn't allow (a path outside src/structs or src/shared, #import or include_alias), __pragma, _Pragma "
             "or a ## paste that could make one, or isn't plain UTF-8 text")
 
 
