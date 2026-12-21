@@ -375,6 +375,9 @@ def status():
     if ports:
         print('proxies: ' + '  '.join('%s :%d %s' % (k, p, 'up' if port_up(p) else 'DOWN') for k, p in ports.items()))
     print('portal :%d %s' % (PORTAL[1], 'up' if port_up(PORTAL[1]) else 'DOWN'))
+    from lsc4fleet.matching import sandbox
+    if why := sandbox.no_parser(config.load()):
+        print('deep search: NOT running: ' + why)
     for name, batches in st.items():
         if name.startswith('_'):
             continue

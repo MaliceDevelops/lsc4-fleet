@@ -531,6 +531,9 @@ def check(on=None):
     now('Test compile')
     if tc := test_compile(s, out[3][1] and out[4][1] and out[5][1]):
         add('Test compile', *tc)
+    if runner.boxed(s) and not bad:   # (after the test compile, which reads the lines above by number)
+        why = sandbox.no_parser(s)
+        add('C++ parser for the deep search (in the Docker sandbox)', not why, 'tree-sitter', why)
     ws = workers(s)
     add('Agents', ws, '%d worker(s): %s' % (len(ws), ', '.join(ws)), 'add an agent below')
     for w, i in ws.items():

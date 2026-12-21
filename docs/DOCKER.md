@@ -17,7 +17,8 @@ You build the image and the volume yourself, from your own XDK. Nothing of eithe
 
 - in the volume, `stage1/XDK/`, the folder with `bin/win32/cl.exe` and `include/`;
 - in the image, `bash`, `/usr/bin/python3` with `capstone` and `pefile`, and for the deep search on misses
-  `tree-sitter==0.27.0` and `tree-sitter-cpp==0.23.4` (without them that search alone doesn't run, and the log says so), Wine, and a Wine prefix made when the image was
+  `tree-sitter==0.27.0` and `tree-sitter-cpp==0.23.4` (without them that search and the records
+  of what closed a match don't run; the Settings check, the log and `fleet.py --status` say so), Wine, and a Wine prefix made when the image was
   built (`WINEPREFIX`), owned by the image's user;
 - in the image, `/opt/xdk/xbox-cl`: a script that turns `/` paths into `Z:\` paths, sets `INCLUDE` on a line of its own
   (`export INCLUDE=...`), and runs `cl.exe` under Wine. The fleet replaces that line with the XDK's `include\xbox` alone,
