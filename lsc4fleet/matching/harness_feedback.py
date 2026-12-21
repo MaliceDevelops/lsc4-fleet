@@ -265,12 +265,20 @@ def odd_word(listing):
 
 def inside(listing):
     """Why the game's code at this row is the inside of another function, or '': gx.py's lines (a packet holds them). Such a
-    row is a tail or a block that the function around it jumps to (a __finally's exit, a funclet): its first words read a
-    register only that function sets (r14-r31) or pop a stack frame they never pushed. A whole function only saves those.
-    No compile of one function can match it: match.py compares the function it finds, from its first word. A row the
-    function index has no size for gets 64 bytes of words, and 70 of the 99 such rows of batches 1-38 were these: none
-    matched. Their team matches name the containing function: Sub_8295C228+0x74."""
-    written, framed = set(range(14)), False
+    row is a tail or a block that the function around it jumps to (a __finally's exit, a funclet, a switch case body): its
+    first words read a register only that function sets (r14-r31, or r11 / r12 that only the parent threads through to the
+    inside piece) or pop a stack frame they never pushed. A whole function only saves those. No compile of one function can
+    match it: match.py compares the function it finds, from its first word. A row the function index has no size for gets
+    64 bytes of words, and 70 of the 99 such rows of batches 1-38 were these: none matched. Their team matches name the
+    containing function: Sub_8295C228+0x74. SEH funclets cl places after the function get its frame pointer in r12 and
+    rebuild r31 from it (`addi r31, r12, -FRAME`); switch case bodies cl places after the jump table get the parent's `this`
+    threaded through r11 (parent's first instruction `mr r11, r3`, case body's first instruction `mr r3, r11`). Starting
+    without r11 and r12 set catches both: across the image's 38,731 rows only 34 read r11 or r12 before writing it, of
+    which 15 are already matched as Sub_<parent>+0xOFF, 16 are in sdk_supplied.csv, and 3 are unmatched (the funclet
+    82A0AD54 and the two case bodies 8260CF24/8260CF34 that this flag would route). No team match in batches 1-38 reads
+    r11 or r12 first, so every hit is a funclet, a case body, or an SDK copy. r0 must stay in the initial set: as a base
+    operand in forms like `lwz rX, offs(r0)` it is the literal 0, and dropping it would flag ~3,400 rows wrongly."""
+    written, framed = set(range(14)) - {11, 12}, False
     for m in WORD.finditer(listing):
         op, _, rest = m.group(3).partition(' ')
         parts = [x.strip() for x in rest.split(',')] if rest.strip() else []
