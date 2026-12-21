@@ -271,6 +271,10 @@ def _save_settings(new):
         s['report_to_map'] = new['report_to_map'] is True
     if 'held_popups' in new:   # pr_alerts reads it each minute: no restart
         s['held_popups'] = new['held_popups'] is True
+    if 'record_fixes' in new:   # fix_record reads it at each match: no restart
+        if not isinstance(new['record_fixes'], bool):
+            raise ValueError('Record what closed each match: must be true or false')
+        s['record_fixes'] = new['record_fixes']
     if 'browser' in new:   # start.cmd's window reads it at each page-number key: no restart
         name = str(new['browser'] or '').strip().lower()
         if name and name not in browsers.NAMES:

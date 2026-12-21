@@ -167,8 +167,13 @@ def work(args, guide, matched, row):
         with claude_sessions.row():
             if BACKENDS.get(args.worker, {}).get('loop') == 'search':   # the agent's `loop` setting: several sources per reply
                 from lsc4fleet.matching import search
-                return search.work_row(args, guide, matched, row)
-            return work_row(args, guide, matched, row)
+                r = search.work_row(args, guide, matched, row)
+            else:
+                r = work_row(args, guide, matched, row)
+        if r['exact']:   # (after the session: this asks no model)
+            from lsc4fleet.matching import fix_record   # (it imports this module)
+            r['fix'] = fix_record.make(args.wt, r, args.worker)
+        return r
     except cli_limits.Paused:
         raise   # usage hold: the fleet requeues the row, it is not an abandoned row
     except Exception:

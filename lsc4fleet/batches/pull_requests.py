@@ -372,7 +372,7 @@ def drop_rows(ag, b, parent, addrs):
         blob = common.git('hash-object', '-w', '--stdin', inp=text.encode('utf-8')).strip()
         common.git('update-index', '--add', '--cacheinfo', '100644,%s,%s' % (blob, f), env=env)
     for a in addrs:
-        common.git('update-index', '--force-remove', 'src/%s.cpp' % a, env=env)
+        common.git('update-index', '--force-remove', 'src/%s.cpp' % a, 'fixes/%s.json' % a, env=env)
     return common.git('commit-tree', common.git('write-tree', env=env).strip(), '-p', parent, '-m',
                       '%s: take %s out for one more try (a review comment held them)\n\nAgent: %s'
                       % (b['issue'], ' '.join(addrs), ag.line)).strip()

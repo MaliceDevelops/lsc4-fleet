@@ -100,6 +100,20 @@ class LastTry(unittest.TestCase):
         self.go(found('no'))
         self.assertEqual(len(self.runs), 3)
 
+    def test_better_rewordings_give_a_source_its_passes_again(self):
+        os.makedirs(self.wt + '/tools/rewordings', exist_ok=True)
+        kind, rules = self.wt + '/tools/rewordings/reread.py', self.wt + '/tools/rewordings/stack_rules.json'
+        for path in (kind, rules, self.wt + '/tools/reword.py'):
+            stack_search._passes(self.wt, ADDR, 'int f();', done=1)
+            self.assertEqual(stack_search._passes(self.wt, ADDR, 'int f();'), 1)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('changed')
+            self.assertEqual(stack_search._passes(self.wt, ADDR, 'int f();'), 0, path)
+        with open(self.wt + '/tools/unrelated.py', 'w', encoding='utf-8') as f:
+            f.write('changed')
+        stack_search._passes(self.wt, ADDR, 'int f();', done=1)
+        self.assertEqual(stack_search._passes(self.wt, ADDR, 'int f();'), 1)
+
     def test_a_source_with_all_its_passes_done_is_logged_as_skipped(self):
         self.go(found('no'))
         self.events.clear()

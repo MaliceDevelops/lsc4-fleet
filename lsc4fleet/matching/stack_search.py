@@ -71,11 +71,25 @@ def cost(out):
     return total
 
 
+def _searcher(wt):
+    """What a pass's result depends on besides the source: stack.py, reword.py and the kinds and rules in rewordings/.
+    When one of them changes, a source that had its passes is worth another."""
+    kinds = wt + '/tools/rewordings'
+    names = sorted(n for n in os.listdir(kinds) if n.endswith(('.py', '.json'))) if os.path.isdir(kinds) else []
+    digest = hashlib.sha256()
+    for path in [wt + '/tools/stack.py', wt + '/tools/reword.py', *(kinds + '/' + n for n in names)]:
+        if os.path.isfile(path):
+            with open(path, 'rb') as f:
+                data = f.read()
+            digest.update(('%s %d\0' % (os.path.basename(path), len(data))).encode('utf-8') + data)
+    return digest.hexdigest()
+
+
 def _passes(wt, addr, src, done=None):
-    """How many passes this source has had on this PC with this stack.py (another agent's or an earlier batch's too);
+    """How many passes this source has had on this PC with this stack.py and its rewordings (another agent's or an earlier batch's too);
     done: record it."""
     path = '%s/stack/%s.json' % (config.STATE, addr)
-    digest = hashlib.sha256((src.strip() + '\0' + tool(wt)).encode('utf-8')).hexdigest()
+    digest = hashlib.sha256((src.strip() + '\0' + _searcher(wt)).encode('utf-8')).hexdigest()
     if done is not None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         config.write(path, dict(source=digest, passes=done))

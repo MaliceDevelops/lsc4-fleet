@@ -48,6 +48,7 @@ DEFAULTS = {'cpp_repo': 'LSC4Team/large-steal-car-4-cpp', 'rust_repo': 'LSC4Team
             'files': '',   # the one downloads folder Find files looks in for the XDK and the game image (game_files)
             'sandbox': '', 'sandbox_volume': 'xdk-work', 'sandbox_warm': 0,   # compile inside Docker: docs/DOCKER.md
             'stack_cpu': 'auto',   # the share of this PC's cores a deep search uses (stack_search.CPU)
+            'record_fixes': True,   # each match leaves a record of what closed it (fix_record)
             'agents': [], 'report_to_map': False, 'held_popups': False,   # report_to_map: report.py sends your board to the map's sign-in mailbox
             'usage_cutoffs': {},   # remaining % at which subscription CLIs stop (cli_limits.WINDOWS)
             'browser': '',   # where start.cmd's window opens a page (browsers.NAMES); '': the default browser

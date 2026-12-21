@@ -124,6 +124,12 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(config.load()['stack_cpu'], '50')
         with self.assertRaisesRegex(ValueError, 'CPU for deep search'):
             settings_api.save_settings(dict(stack_cpu='100'))
+        self.assertIs(config.load()['record_fixes'], True)
+        settings_api.save_settings(dict(record_fixes=False))
+        settings_api.save_settings(dict(stack_cpu='auto'))   # an older page doesn't send it: the choice stays
+        self.assertIs(config.load()['record_fixes'], False)
+        with self.assertRaisesRegex(ValueError, 'must be true or false'):
+            settings_api.save_settings(dict(record_fixes='false'))
         with self.assertRaisesRegex(ValueError, 'cpu_preflight must be true or false'):
             settings_api.save_settings(dict(agent_updates=dict(first=dict(cpu_preflight='true'))))
         for agent in (dict(api_model='claude-fable-5-2'), dict(api_model='claude-fable-5-2', harness_profile='auto'),
