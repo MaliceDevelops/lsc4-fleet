@@ -34,6 +34,18 @@ class CompileHeld(unittest.TestCase):
              patch.object(fleet.pinning, 'compiler_changed', lambda: 'cl changed'):
             t.assertEqual(fleet.compile_held(), 'cl changed')
 
+    def test_file_being_replaced_holds_once(t):
+        calls = []
+        def flaky(wt):   # matches.csv mid-replace on Windows: PermissionError once, then readable
+            calls.append(wt)
+            if len(calls) == 1:
+                raise PermissionError(13, 'being replaced')
+            return ''
+        with patch.object(fleet.tools_hold, 'flags_held', flaky):
+            t.assertEqual(fleet.compile_held(), 'a file it reads is being replaced')   # the worker lives on
+            t.assertEqual(fleet.compile_held(), '')
+        t.assertEqual(t.checked, [])   # no full check for a file mid-replace
+
     def test_no_clone_not_held(t):
         with patch.object(fleet.common, 'CPP_CLONE', None):
             t.assertEqual(fleet.compile_held(), '')
