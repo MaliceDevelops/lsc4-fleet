@@ -293,6 +293,7 @@ def main():
     for name, secs, fn in (('me', 300, config.me), ('agents', 5, sessions.agents), ('fleet', 3, batch_views.fleet_timeline),
                            ('batches', 60, batch_views.batch_history), ('prs', 300, pr_alerts.prs), ('usage', 60, usage_limits.usage),
                            ('mycpp', 300, standing.my_cpp_code), ('near', 600, batch_views.near_misses),
+                           ('holders', 300, standing._holders_tick),   # its own thread so sizes doesn't block on the walk
                            ('sizes', 300, standing.sizes), ('report', 3, report.tick)):
         page_state.every(name, secs, fn)
     threading.Thread(target=watch_idle, daemon=True).start()   # once the port is this portal's

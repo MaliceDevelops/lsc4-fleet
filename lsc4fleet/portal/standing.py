@@ -53,12 +53,15 @@ def by_size(index, matched, results, spans, held=None, sdk=frozenset()):
     return out
 
 
-HELD = {'t': 0, 'v': None}   # holders.py reads every open issue (about 35 s): at most once every 5 min
+HELD = {'t': 0, 'v': None}   # legacy inline cache, kept for callers that want a synchronous answer with its own 5-min TTL
 
 
 def holders():
-    """holders.py's answer, or None. It runs the Rust repo's nextbatch.py, so as Dry run: never while that repo's tools/ waits
-    for your OK, never while a fleet claim checks the clone out, and with git and gh only where you OK'd them."""
+    """holders.py's answer, or None, INLINE: runs the Rust repo's nextbatch.py so as Dry run — never while that repo's
+    tools/ waits for your OK, never while a fleet claim checks the clone out, and with git and gh only where you OK'd
+    them. The portal's size chart no longer calls this: production goes through the 'holders' collector (which calls
+    `_holders_tick` on its own 300 s thread), so sizes() paints in seconds instead of blocking on the walk. This entry
+    point stays for anything that still wants to force a synchronous read (and for the test suite)."""
     if time.time() - HELD['t'] >= 300:
         if 'rust' in tools_hold.tools_held():   # no 15-minute wait: the next refresh after your OK runs it
             HELD['v'] = None
@@ -77,6 +80,22 @@ def holders():
             with page_state.LOCK:
                 page_state.LATEST['err']['holders'] = '%s: %s' % (type(e).__name__, e)
     return HELD['v']
+
+
+def _holders_tick():
+    """The 'holders' collector's tick: walk every open issue through holders.py, store the result under LATEST['holders']
+    so sizes() can read it on its own schedule. Raises on failure — page_state.every then puts the reason under
+    LATEST['err']['holders'], same as every other collector. Keeps HELD in sync so a `holders()` call afterwards
+    returns the fresh read without re-running the walk."""
+    if 'rust' in tools_hold.tools_held():   # the Rust repo's tools/ is waiting for your OK: don't run anything
+        return None
+    from lsc4fleet.core import common
+    from lsc4fleet.batches import claiming
+    with common.RUST_CLONE_LOCK, common.flock('fleet-rn', claiming.CLAIM_STALE), tools_hold.rust_stage() as (root, env, _):
+        v = json.loads(page_state.run([config.PY, '-I', config.HERE + '/scripts/holders.py', root],
+                                       timeout=300, env=env))
+    HELD['t'], HELD['v'] = time.time(), v
+    return v
 
 
 def sizes():
@@ -102,4 +121,7 @@ def sizes():
         for a, v in seen.items():
             if v[1] > span.get(a, (0, 0))[1]:
                 span[a] = v
-    return by_size(index, matched, results, {a: v[1] - v[0] for a, v in span.items()}, holders(), sdk)
+    # Read the 'holders' collector's latest answer (may be missing on a cold start; by_size handles held=None fine).
+    with page_state.LOCK:
+        held = page_state.LATEST.get('holders')
+    return by_size(index, matched, results, {a: v[1] - v[0] for a, v in span.items()}, held, sdk)
