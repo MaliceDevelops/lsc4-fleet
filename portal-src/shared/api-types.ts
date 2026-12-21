@@ -312,6 +312,7 @@ export interface Settings {
   max_prs: number | string;
   report_to_map: boolean;
   held_popups: boolean;
+  record_fixes?: boolean;   // each match leaves a record of what closed it (default on)
   stack_cpu?: string;   // the share of this PC's cores a deep search uses: 'auto' | '25' | '50' | '75'
   browser?: string;   // where start.cmd's window opens a page (browsers.NAMES); '': the default browser
   usage_cutoffs?: UsageCutoffs;

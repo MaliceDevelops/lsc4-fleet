@@ -80,6 +80,8 @@ Every match also leaves a record of what had to change, `fixes/<address>.json` i
 that repository's `tools/learn.py` on the match and the last draft before it. It shrinks the fix to the changes that matter and says
 which of them `reword.py` or `stack.py` would have found. New rewordings come from the ones they would not.
 
+- To turn it off: **Settings → You and your files → Record what closed each match** (`"record_fixes": false` in
+  `settings.json`). It is on by default and applies to the next match, with no restart.
 - It makes no model call. It takes one core at low priority, a minute or two for most functions and at most about eight, in the
   row's own slot. A quarter of your cores at most make records at once.
 - It runs where `match.py` runs, from the batch's approved `tools/`. A C++ clone without `learn.py` (before C++ #1968) goes without.

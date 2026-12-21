@@ -43,12 +43,14 @@ def checked(addr, text):
 
 
 def make(wt, r, worker):
-    """The record of one EXACT result; {} when this clone keeps none. It never costs the row its match: when learn.py fails,
+    """The record of one EXACT result; {} when this clone keeps none or the owner turned records off. It never costs the row its match: when learn.py fails,
     the record only says that the function matched."""
     if not there(wt):
         return {}
     bare = dict(addr=r['addr'], sym=r['sym'], flags=r['flags'].split(), status='not read', steps=[])
     try:
+        if config.load().get('record_fixes') is False:   # (read each time: no restart)
+            return {}
         with BUSY:
             out = runner.learn(wt, r['addr'], r['src'], draft(r, worker),
                                ['--sym', r['sym'], '--flags', r['flags'], '--secs', str(SECS)], 2 * SECS + 120)

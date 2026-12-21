@@ -65,6 +65,12 @@ class Make(unittest.TestCase):
         os.remove(self.wt + '/tools/learn.py')
         self.assertEqual((self.make(''), self.calls), ({}, []))
 
+    def test_the_owner_can_turn_it_off(self):
+        with patch.object(config, 'load', lambda: dict(config.DEFAULTS, record_fixes=False)):
+            self.assertEqual(self.make(json.dumps(RECORD)), {})
+        self.assertEqual(self.calls, [])
+        self.assertIs(config.DEFAULTS['record_fixes'], True)
+
     def test_both_loops_make_it_for_a_match_only(self):
         for loop in ('search', ''):
             for exact in (True, False):
