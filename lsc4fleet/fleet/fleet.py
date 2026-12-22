@@ -31,10 +31,36 @@ import argparse, hashlib, json, os, re, sys, threading, time, types
 from lsc4fleet.core import config
 from lsc4fleet.matching import cli_limits, harness, helper, provider
 from lsc4fleet.batches import tools_hold
-from lsc4fleet.core import common
+from lsc4fleet.core import common, pinning
 from lsc4fleet.batches import checks, claiming, holds, idle_release, pull_requests, releases
 from lsc4fleet.fleet import lifecycle, routing
 from lsc4fleet.batches import rolling_claims
+
+KICKED, KICK_LOCK = [0.0], threading.Lock()   # when compile_held last started a full check of main
+
+
+def compile_held():
+    """Why no compile can run in the C++ clone now ('' when one can). Each would come back "not compiled", so a model
+    asked meanwhile spends its tokens for nothing: a clone left at an older main than the matches.csv flags you OK'd
+    cost ~370k tokens a row. A full check of main moves the clone to the newest main, often the fix: one starts, at
+    most every 10 minutes (it does nothing when main is already checked, or its tools/ wait for your OK)."""
+    if not common.CPP_CLONE:   # no C++ clone set up yet (tests, first start): nothing to compile, so nothing held
+        return ''
+    try:
+        why = tools_hold.flags_held(common.CPP_CLONE) or pinning.compiler_changed()
+    except (OSError, ValueError):   # matches.csv or settings.json is being replaced: look again, as stopped() does
+        return 'a file it reads is being replaced'
+    with KICK_LOCK:
+        kick = why and not common.CHECK_LOCK.locked() and time.time() - KICKED[0] > 600
+        if kick:
+            KICKED[0] = time.time()
+    if kick:
+        def check():
+            holds.fetch_main()
+            checks.full_check(common.git('rev-parse', 'origin/main').strip())
+        threading.Thread(target=check, daemon=True).start()
+    return why
+
 
 UP_AT = [time.time()]   # when this fleet started (main sets it): ramp_slots counts from here
 
@@ -182,6 +208,12 @@ def worker(ag, key):
     while True:
         while 'cpp' in holds.on_hold():   # no compiles while the C++ team's changed tools/ waits for your OK (a Rust one: no claims)
             time.sleep(30)
+        if why := compile_held():   # no model calls while no compile can run: the row waits in its queue
+            last_pause = why
+            if common.ACTIVITY.get(ag.name, [''])[0] != why:
+                common.doing(ag, why)
+            time.sleep(30)
+            continue
         if pause := cli_limits.recheck(harness.BACKENDS[key]):
             last_pause = pause
             if common.ACTIVITY.get(ag.name, [''])[0] != pause:
