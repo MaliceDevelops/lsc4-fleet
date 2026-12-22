@@ -169,12 +169,12 @@ async function fleetAction(action: 'up' | 'stop'): Promise<void> {
 // ---- the agent cards ----
 
 /** A provider tile: a new agent with that provider's defaults, its name box focused. */
-function addAgent(presetKey: string, model?: string): void {
+function addAgent(presetKey: string, model?: string, alias?: string): void {
   const view = currentView();
   const preset = view.presets[presetKey];
   if (!preset) return;
   const settings = readForm(view);
-  settings.agents.push(newAgent(presetKey, preset, new Set(settings.agents.map(a => a.name)), model));
+  settings.agents.push(newAgent(presetKey, preset, new Set(settings.agents.map(a => a.name)), model, alias));
   view.settings = settings;
   draw(view);
   setDirty(true);
@@ -237,7 +237,7 @@ function setUpAgentCards(): void {
     if (button.closest('.routeEditor')) return;
     const preset = button.dataset.preset;
     if (preset !== undefined) {
-      addAgent(preset, button.dataset.model);
+      addAgent(preset, button.dataset.model, button.dataset.alias);
       return;
     }
     const form = button.closest('.agent-form');

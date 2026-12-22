@@ -1,10 +1,11 @@
-"""One active model request per installed CLI in this fleet, across workers and processes.
+"""One active model request per CLI sign-in in this fleet, across workers and processes. Every CLI has one sign-in, but
+Claude has one more for each extra account (claude_accounts), with a lock, pause and usage of its own.
 
 Also stops a subscription CLI before a model call when its remaining usage is exhausted or at a configured cutoff
 (settings.json `usage_cutoffs`). The worker requeues the row without counting a failed call until the window resets."""
-import contextlib, json, os, re, threading, time
+import contextlib, hashlib, json, os, re, threading, time
 from lsc4fleet.core import config, pinning
-from lsc4fleet.matching import cli_process
+from lsc4fleet.matching import claude_accounts, cli_process
 
 
 # Remaining-percent cutoff windows each subscription CLI has (settings.json usage_cutoffs[connect][window]).
@@ -104,9 +105,12 @@ def pause_for(error):
     return state
 
 
-def path(connect):
+def path(connect, folder=''):
+    """The pause file of a CLI's sign-in, which its lock is named after. folder: an extra Claude account's config folder."""
     if connect not in ('codex-cli', 'claude-cli', 'agy-cli', 'opencode-cli'):
         raise ValueError('Unknown CLI')
+    if folder and connect == 'claude-cli':
+        connect += '-' + hashlib.sha256(os.path.normcase(os.path.abspath(folder)).encode()).hexdigest()[:12]
     return os.path.join(config.STATE, connect + '-pause.json')
 
 
@@ -115,7 +119,7 @@ def paused(info, test=False):
     if not connect.endswith('-cli'):
         return ''
     try:
-        with open(path(connect), encoding='utf8') as f:
+        with open(path(connect, info.get('claude_dir')), encoding='utf8') as f:
             state = json.load(f)
     except FileNotFoundError:
         return ''
@@ -142,7 +146,9 @@ def paused(info, test=False):
             until = max((t.get('until') or 0 for t in active), default=until) or until
     action = ('until ' + time.strftime('%Y-%m-%d %H:%M', time.localtime(until)) + ' [reset %d]' % until
               if until else 'until you resolve it in the CLI and press Test in Settings')
-    return '%s paused for all models after a %s, %s' % (connect, state['reason'], action)
+    folder = info.get('claude_dir')
+    name = '%s (%s)' % (connect, claude_accounts.label(info.get('claude_alias'), folder)) if folder else connect
+    return '%s paused for all models after a %s, %s' % (name, state['reason'], action)
 
 
 def usage_hold(info, now=None):
@@ -214,12 +220,13 @@ def request(info, test=False, gate=False):
     """Check inside the lock so queued calls see a refusal before starting a new process.
     gate=True checks subscription usage cutoffs before any model call."""
     connect = info.get('connect') or ''
-    file = path(connect)
-    if getattr(HELD, 'connect', None) == connect:
-        yield   # already holding this CLI's lock in this thread (usage probe inside a gate)
+    file = path(connect, info.get('claude_dir'))
+    before = getattr(HELD, 'file', None)
+    if before == file:
+        yield   # already holding this sign-in's lock in this thread (usage probe inside a gate)
         return
     with pinning.locked(file, secs=2000, check=lambda: cli_process.check(info)):
-        HELD.connect = connect
+        HELD.file = file
         try:
             if reason := paused(info, test):
                 raise Paused(reason)
@@ -246,4 +253,4 @@ def request(info, test=False, gate=False):
                 if os.path.exists(file):
                     os.remove(file)
         finally:
-            HELD.connect = None
+            HELD.file = before

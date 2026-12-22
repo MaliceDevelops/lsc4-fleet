@@ -2,7 +2,8 @@
 
 Workers use a fresh directory and conversation for every call, unless the agent keeps one chat per function (below).
 The model receives the transcript on stdin.
-The fleet compiles and scores the answer. Workers share a per-CLI lock and the existing account and quota pauses.
+The fleet compiles and scores the answer. Workers share a per-CLI lock and the existing account and quota pauses
+(for Claude, one of each per account).
 Before each model call it checks the subscription's remaining usage with `cli_agents.quota` and stops at the
 `usage_cutoffs` thresholds from the Agents page (5-hour and weekly for Claude, Codex and Antigravity; 5-hour, weekly
 and monthly for OpenCode). Antigravity's Claude and GPT budgets are ignored. A usage hold requeues the row and waits
@@ -63,6 +64,30 @@ the percent left for Claude, with **Claude CLI** or **status line** as the sourc
 - The cutoffs are checked before each reply, and one reply can use several percent of the 5-hour window (more than 10%
   for Opus at `xhigh` on a Pro plan). The fleet can stop a little past its cutoff.
 
+## Extra Claude accounts
+
+Claude Code keeps one sign-in per config folder, set by `CLAUDE_CONFIG_DIR`. If you start a second account with a command
+of your own, enter that command in the agent's **Claude account** box (`"claude_alias": "claude-work"`). Agents with
+different accounts can run at the same time. Leave the box empty for the usual `claude` sign-in.
+
+Fleet never runs your command. When you save, it finds the config folder the command names, and it then runs its own
+approved `claude` with that folder. It looks, in this order, for:
+
+1. A script of that name on `PATH` (`.cmd`, `.bat`, `.ps1`, `.sh` or no suffix) that sets `CLAUDE_CONFIG_DIR`.
+2. An `alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'` line in `.bashrc`, `.bash_aliases`, `.bash_profile`,
+   `.profile`, `.zshrc` or `.zprofile`.
+3. A folder `~/.claude-work`, named after the command.
+
+A shell function or a PowerShell profile isn't read: enter the config folder itself instead, such as `~/.claude-work`.
+
+- Sign in to the account once with your command before you press **Test**.
+- If you change the folder in your command, save the settings again and restart the fleet.
+- Each account has its own pause, usage reading and row on the Subscription usage card. The cutoffs apply to every
+  Claude account alike.
+- An extra account's readings are in its own folder: `portal-cli-usage.json`, `portal-statusline.json` and `.claude.json`.
+- `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` are not passed to an extra account, because
+  they would sign it in as someone else.
+
 ## One chat per function (Claude, beta)
 
 By default each reply is a new `claude -p` that gets the whole conversation as one block of text. The block is different
@@ -74,8 +99,8 @@ from the cache at a tenth of the input price. A new session opens when the conve
 replies are folded away (search loop), and after a failed call.
 
 - It needs a Claude Code with `--resume`, `--session-id` and `--system-prompt-file`. Older ones work as before.
-- Claude Code saves the session under `~/.claude/projects/` in a folder with `lsc4-row-` in its name. Fleet deletes it
-  when the function ends. What a killed fleet leaves is deleted by a later run once it is two days old.
+- Claude Code saves the session under `~/.claude/projects/` (or the extra account's folder), in a folder with `lsc4-row-`
+  in its name. Fleet deletes it when the function ends. What a killed fleet leaves is deleted by a later run once it is two days old.
 - A change of reasoning effort in the middle of a session makes Claude process the earlier messages again at full
   price for that reply. The search loop does this on close functions when the agent has an effort set.
 - `calls.jsonl` has each Claude reply's `input_new`, `cache_write`, `cache_write_1h` and `cache_read` tokens, with the
