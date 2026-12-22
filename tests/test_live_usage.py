@@ -57,6 +57,7 @@ class Claude(Base):
             self.assertEqual(claude_usage.reset_time(text, NOW), 0)
 
     def test_a_fresh_reading_is_not_asked_again_until_another_account_signs_in(self):
+        self.enterContext(patch.object(time, 'time', return_value=NOW))   # TEXT's reset times are still ahead
         run = self.claude()
         self.assertTrue(claude_usage.refresh())
         self.assertTrue(claude_usage.refresh())
