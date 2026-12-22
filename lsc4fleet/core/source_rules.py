@@ -172,7 +172,9 @@ def src_ok(wt, rows):
             rel = os.path.relpath(p, wt).replace('\\', '/')
             if not os.path.isfile(p) or (text := plain(open(p, 'rb').read())) is None:
                 return rel
-            if bad := repo_reach(wt, text, rel, seen, own=rel.lower() in own, dirs=(posixpath.dirname(rel[4:]),)):
+            # its own folder, then src/'s top, where cl looks next: every row's .cpp is there
+            dirs = tuple(dict.fromkeys((posixpath.dirname(rel[4:]), '')))
+            if bad := repo_reach(wt, text, rel, seen, own=rel.lower() in own, dirs=dirs):
                 return bad
     return ''
 
