@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lsc4fleet.core import config
-from lsc4fleet.matching import claude_accounts, claude_sessions, cli_agents, cli_limits, harness, model_calls
+from lsc4fleet.matching import (claude_accounts, claude_sessions, claude_usage, cli_agents, cli_limits, harness,
+                                model_calls)
 from lsc4fleet.portal import settings_api, usage_limits
 
 same = lambda p: os.path.normcase(os.path.realpath(p))
@@ -155,12 +156,14 @@ class Running(Accounts):
         with patch.object(cli_agents, 'CLAUDE_DIR', str(self.home / '.claude')):
             cli_agents.stream_event('claude-cli', event, None, None, self.dir)
         self.assertFalse((self.home / '.claude' / 'portal-cli-usage.json').exists())
+        asked = self.enterContext(patch.object(claude_usage, 'refresh'))
         q = cli_agents.read_quota(self.extra)
         self.assertEqual((q['five'], q['plan']), (60.0, 'Max'))
         agents = [dict(self.extra, name='a'), dict(self.extra, name='b'), dict(self.main, name='c')]
         with patch.object(config, 'load', return_value={'agents': agents}), patch.object(config, 'workers', return_value={}), \
                 patch.object(usage_limits.sessions, 'CODEX_HOMES', {}), patch.object(usage_limits.sessions, 'CLAUDE_HOMES', {}):
             subs = usage_limits.usage()['subscriptions']
+        self.assertEqual([c.args for c in asked.call_args_list], [(self.dir,)] * 2)
         self.assertEqual([(s['id'], s['name'], s['windows'][0]['left']) for s in subs], [('claude-cli', 'Claude (claude-work)', 60.0)])
 
     def test_a_saved_chat_is_deleted_from_its_own_account(self):

@@ -12,8 +12,12 @@ Approving a new binary creates a new path, so cached capability and Codex featur
 
 ## Claude usage readings
 
-Fleet takes Claude's 5-hour and weekly usage from three places on this PC, never from Anthropic directly:
+Fleet takes Claude's 5-hour and weekly usage from four places on this PC, never from Anthropic directly:
 
+- **Claude Code's own `/usage`.** Fleet runs `claude -p /usage` for each account an enabled agent uses: once a minute
+  while the portal is open, and before a reply when the last reading is older than that. It takes a second or two and
+  uses no tokens. A Claude Code too old for this takes `/usage` for a prompt; Fleet notices and doesn't ask it again.
+  The answer is kept in the same file as the next one, and the newer counts.
 - **The fleet's own Claude CLI replies.** Each reply's output reports the account's usage (a `rate_limit_event`), and
   Fleet saves the latest in `~/.claude/portal-cli-usage.json`. Fleet trusts this one most: it comes from the account
   the fleet uses, and it is new after every reply.
@@ -23,14 +27,18 @@ Fleet takes Claude's 5-hour and weekly usage from three places on this PC, never
   [status line](https://code.claude.com/docs/en/statusline), if you set that up (below). Its `rate_limits.five_hour`
   and `rate_limits.seven_day` give the percent used and the reset time.
 
+Fleet's own readings (the first two) are kept with a hash of the account they are of, and are ignored once that folder
+is signed in to another account.
+
 Of the last two, Fleet uses the newer. For each window, the fleet's own reading wins unless Claude Code's is for the
 same window (the same reset time) and shows more use, which means it was read later on the same account. So an idle
 session's old figures, or a session signed in to another account, can't hide the fleet's reading. Once the fleet's
 reading of a window has reset, Claude Code's is all there is.
 
-Before the fleet's first Claude reply, and while the fleet is idle, only Claude Code's readings exist. If the Agents
-page's Subscription usage card then says **No usage windows reported** for Claude, the first reply goes ahead
-unchecked and the cutoffs apply from the reading it brings back. To have a reading before that, and to see your own
+With a Claude Code too old for `/usage`, only Claude Code's readings exist before the fleet's first Claude reply and
+while the fleet is idle. If the Agents page's Subscription usage card then says **No usage windows reported** for
+Claude, the first reply goes ahead unchecked and the cutoffs apply from the reading it brings back. To have a
+reading before that, and to see your own
 Claude use as it happens, make your status line command save its input before it does anything else. A PowerShell
 status line script on Windows:
 
@@ -63,6 +71,16 @@ the percent left for Claude, with **Claude CLI** or **status line** as the sourc
 - Every reading covers the whole account, so your own Claude use counts toward the same cutoffs as the fleet's.
 - The cutoffs are checked before each reply, and one reply can use several percent of the 5-hour window (more than 10%
   for Opus at `xhigh` on a Pro plan). The fleet can stop a little past its cutoff.
+
+## Holds that end early
+
+A hold made from a usage reading (a cutoff, or nothing left) normally lasts until that window's reset. Fleet also reads
+the usage again every five minutes during such a hold, and goes back to work when the usage is there again: a provider
+can reset a limit early, a plan can change, or you can sign in to another account. A pause after the CLI itself refused
+a call stays until its reset, and a sign-in error until you press **Test**.
+
+The Subscription usage card says how old each reading is. While Antigravity or OpenCode is answering a call, the card
+shows the last reading instead of waiting for the call to end.
 
 ## Extra Claude accounts
 

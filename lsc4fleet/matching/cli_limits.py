@@ -3,7 +3,7 @@ Claude has one more for each extra account (claude_accounts), with a lock, pause
 
 Also stops a subscription CLI before a model call when its remaining usage is exhausted or at a configured cutoff
 (settings.json `usage_cutoffs`). The worker requeues the row without counting a failed call until the window resets."""
-import contextlib, hashlib, json, os, re, threading, time
+import contextlib, hashlib, json, os, re, subprocess, threading, time
 from lsc4fleet.core import config, pinning
 from lsc4fleet.matching import claude_accounts, cli_process
 
@@ -13,6 +13,8 @@ WINDOWS = {'claude-cli': ('five', 'week'), 'codex-cli': ('five', 'week'),
            'agy-cli': ('five', 'week'), 'opencode-cli': ('five', 'week', 'month')}
 WINDOW_NAMES = {'five': '5-hour', 'week': 'weekly', 'month': 'monthly'}
 HELD = threading.local()
+RECHECK = 300   # seconds between looks at the usage behind a hold (recheck)
+CHECKED, CHECK = {}, threading.Lock()   # pause file -> when this process last looked
 
 
 def clean_cutoffs(raw):
@@ -164,8 +166,11 @@ def usage_hold(info, now=None):
         raise
     except Exception:
         return None
-    if not q:
-        return None
+    return hold_for(connect, q, now) if q else None
+
+
+def hold_for(connect, q, now=None):
+    """usage_hold for a reading already taken."""
     now = time.time() if now is None else now
     cut = cutoffs()[connect]
     limited = q.get('limited') if isinstance(q.get('limited'), dict) else {}
@@ -200,6 +205,40 @@ def usage_hold(info, now=None):
                 until=max(u for _, u, _ in hits), cutoff_hold=[t for _, _, t in hits])
 
 
+def usage_held(info):
+    """The usage readings a pause was made from, when one of Fleet's own made it (_quota_gate); [] after a refusal."""
+    try:
+        with open(path(info.get('connect') or '', info.get('claude_dir')), encoding='utf8') as f:
+            return json.load(f).get('cutoff_hold') or []
+    except (OSError, ValueError):
+        return []
+
+
+def recheck(info):
+    """paused(), but a hold made from a usage reading is looked at again every few minutes, and ends early when the usage
+    is back: a limit can reset ahead of its time, the plan can change, or another account can sign in. The reading must be
+    newer than the hold and show every window that made it. What a CLI refused by itself stays until its time."""
+    reason = paused(info)
+    if not reason or not usage_held(info):
+        return reason
+    from lsc4fleet.matching import cli_agents
+    connect, file, now = info['connect'], path(info['connect'], info.get('claude_dir')), time.time()
+    with CHECK:
+        if now - CHECKED.get(file, 0) < RECHECK:
+            return reason
+        CHECKED[file] = now
+    try:
+        with pinning.locked(file, secs=0):
+            made, held = os.path.getmtime(file), usage_held(info)
+            q = cli_agents.read_quota(info)
+            if (held and q and q.get('at', now) >= made and all(q.get(t.get('window')) is not None for t in held)
+                    and not hold_for(connect, q)):
+                os.remove(file)
+    except (OSError, ValueError, RuntimeError, TypeError, subprocess.SubprocessError):
+        pass   # busy or unreadable: the hold stands
+    return paused(info)
+
+
 def _quota_gate(info, file):
     try:
         state = usage_hold(info)
@@ -216,16 +255,16 @@ def _quota_needed(info):
 
 
 @contextlib.contextmanager
-def request(info, test=False, gate=False):
+def request(info, test=False, gate=False, secs=2000):
     """Check inside the lock so queued calls see a refusal before starting a new process.
-    gate=True checks subscription usage cutoffs before any model call."""
+    gate=True checks subscription usage cutoffs before any model call. secs: how long to wait for the lock."""
     connect = info.get('connect') or ''
     file = path(connect, info.get('claude_dir'))
     before = getattr(HELD, 'file', None)
     if before == file:
         yield   # already holding this sign-in's lock in this thread (usage probe inside a gate)
         return
-    with pinning.locked(file, secs=2000, check=lambda: cli_process.check(info)):
+    with pinning.locked(file, secs=secs, check=lambda: cli_process.check(info)):
         HELD.file = file
         try:
             if reason := paused(info, test):

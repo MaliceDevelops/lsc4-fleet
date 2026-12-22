@@ -24,6 +24,13 @@ export function formatClock(unixSeconds: number, withDay = false): string {
   return new Date(unixSeconds * 1000).toLocaleString([], options);
 }
 
+/** How long ago a Unix time (seconds) was: 'just now', '5 min ago', '3 h ago'. */
+export function formatAge(unixSeconds: number, now = Date.now() / 1000): string {
+  const minutes = Math.floor((now - unixSeconds) / 60);
+  if (minutes < 2) return 'just now';
+  return minutes < 120 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`;
+}
+
 /** The text with a capital first letter; a dash for empty text. */
 export function capitalize(text: string | null | undefined): string {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : '—';
