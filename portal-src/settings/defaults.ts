@@ -20,7 +20,9 @@ export function fieldDefaults(agent: AgentSettings, preset?: Preset): Partial<Ag
     connect: preset?.connect ?? agent.connect, api_model: preset?.api_model ?? '', base_url: preset?.base_url ?? '',
     litellm_model: preset?.litellm_model ?? '', model: agent.api_model || agent.connect,
     helps: '', harness_profile: 'standard', effort: '', adaptive: false, rolling: false,
-    ramp: 5, loop: '', cpu_preflight: true, stack_search: 'standard', register_search: false, cli_session: false, runs: 0, early_stop: 0, near_pct: 80,
+    ramp: 5, loop: '', cpu_preflight: true, stack_search: 'standard', register_search: false,
+    cli_session: false, claude_alias: '',
+    runs: 0, early_stop: 0, near_pct: 80,
     stream: false, usd_per_hour: 0, max_tokens: 24000, close: 5, close_pct: 95, group: 5, turns: 10,
     keep: 20, keep_week: 10, pr_rows: agent.rolling ? 20 : 0,
     ...initial,
@@ -30,6 +32,7 @@ export function fieldDefaults(agent: AgentSettings, preset?: Preset): Partial<Ag
 export function defaultLabel(agent: AgentSettings, key: keyof AgentSettings, value: unknown, option?: string): string {
   if (key === 'effort' && !value) return 'Provider choice';
   if (key === 'api_model' && !value) return agent.connect.endsWith('-cli') ? 'CLI default' : 'Enter a model ID';
+  if (key === 'claude_alias' && !value) return 'The claude sign-in';
   if (option) return option;
   if (typeof value === 'boolean') return value ? 'On' : 'Off';
   if (key === 'runs' && !value) return 'By function size';

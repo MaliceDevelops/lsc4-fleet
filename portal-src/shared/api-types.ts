@@ -117,6 +117,7 @@ export interface Spending {
 /** One agent (worker_view.view). An agent without a batch yet has only name, model, up and activity. */
 export interface AgentNow {
   connect?: Connect;
+  account?: string;            // an extra Claude account's config folder; '': the usual sign-in
   mode: 'Standard' | 'Rolling';
   rules: Routing;
   suggested?: string[] | null;
@@ -272,6 +273,7 @@ export interface AgentSettings {
   stack_search?: string;   // 'off' | 'quick' | 'standard' | 'thorough' (stack_search.LEVELS)
   register_search?: boolean;   // stack.py --registers after a miss (default off)
   cli_session?: boolean;
+  claude_alias?: string;   // an extra Claude account: its command, or its config folder (claude_accounts.py)
   harness_profile?: string;
   effort?: string;
   share_near?: boolean;

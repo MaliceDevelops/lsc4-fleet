@@ -47,6 +47,8 @@ It works with:
 ## CLI accounts and limits
 
 Each fleet installation sends one model request at a time per CLI, shared by all its agents, helpers and Settings tests.
+Claude can have more than one account: see [Extra Claude accounts](docs/CLI.md#extra-claude-accounts). Each account then
+has its own request at a time.
 Parallel functions can still compile while a request runs. This limit covers only processes sharing this fleet's state folder.
 Other tools and fleet installations may use the same account independently.
 

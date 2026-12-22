@@ -6,7 +6,7 @@ import type {
 } from '../shared/api-types.js';
 import { byId, eventTarget, setHtml } from '../shared/dom.js';
 import { callPortal, demo, messageOf } from '../shared/portal-api.js';
-import { escapeHtml, formatClock } from '../shared/text.js';
+import { escapeHtml, formatAge, formatClock } from '../shared/text.js';
 import { page } from './state.js';
 
 const IDS: readonly SubscriptionId[] = ['claude-cli', 'codex-cli', 'agy-cli', 'opencode-cli'];
@@ -52,7 +52,8 @@ function windowHtml(sub: SubscriptionUsage, w: UsageWindow): string {
 }
 
 function subscriptionHtml(sub: SubscriptionUsage): string {
-  const about = [sub.plan, sub.src].filter(Boolean).map(part => escapeHtml(part)).join(' · ');
+  const age = sub.windows.length ? 'read ' + formatAge(sub.at) : '';
+  const about = [sub.plan, sub.src, age].filter(Boolean).map(part => escapeHtml(part)).join(' · ');
   const windows = sub.windows.length
     ? sub.windows.map(w => windowHtml(sub, w)).join('')
     : '<p class="usageNote">No usage windows reported.</p>' +

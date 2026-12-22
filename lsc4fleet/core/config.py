@@ -89,7 +89,8 @@ PRESETS = {
                           api_model='opencode/muse-ember-1.1-free', nokey=True),
     'claude-cli': dict(label='Claude CLI', connect='claude-cli', api_model='claude-opus-5-5', nokey=True, logo='claude-code.svg',
                        models=[('claude-haiku-5-5', 'Haiku 5.5'), ('claude-sonnet-5-5', 'Sonnet 5.5'),
-                               ('claude-opus-5-5', 'Opus 5.5'), ('claude-fable-5-2', 'Fable 5.2')],
+                               ('claude-sonnet-5-6', 'Sonnet 5.6'), ('claude-opus-5-5', 'Opus 5.5'),
+                               ('claude-opus-5-6', 'Opus 5.6'), ('claude-fable-5-2', 'Fable 5.2')],
                        size_defaults=[('haiku', _SMALL), ('sonnet', _MEDIUM), ('opus', _LARGE), ('fable', _LARGEST), ('', _MEDIUM)]),
     'codex-cli': dict(label='Codex CLI', connect='codex-cli', api_model='', nokey=True, logo='openai.svg',
                       models=[('gpt-' + v, 'GPT-' + v.replace('-', ' ').title()) for v in (
@@ -361,6 +362,7 @@ def workers(s=None):
                      stack_search=a.get('stack_search', ''),   # stack_search.level: '' its default
                      register_search=a.get('register_search') is True,   # stack_search._registers
                      cli_session=a.get('cli_session') is True,   # claude_sessions.py
+                     claude_alias=a.get('claude_alias', ''), claude_dir=a.get('claude_dir', ''),   # claude_accounts.py
                      rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # rolling_claims.advance
                      ramp=int(a['ramp']) if str(a.get('ramp', '')).strip() else RAMP,   # fleet.ramp_slots: minutes; 0 off
                      adaptive=a.get('adaptive') is True and not a['connect'].endswith('-cli'),
@@ -547,6 +549,9 @@ def check(on=None):
             'run start.cmd again: it installs uv into .venv from requirements.txt')
     if 'claude-cli' in conns:
         add('claude CLI', pinning.find('claude'), '', 'install Claude Code and sign in')
+        for folder, alias in claude_accounts.named(s['agents']).items():
+            add('Claude account %s' % alias, os.path.isfile(folder + '/.claude.json'), '',
+                'start Claude Code on this account and sign in')
     if 'codex-cli' in conns:
         add('codex CLI', pinning.find('codex'), '', 'install Codex and sign in: codex login')
     if 'opencode-cli' in conns:
@@ -637,5 +642,5 @@ def cli():
 
 # Last, not at the top: these modules use this one's names as they load, and it uses theirs only when called
 from lsc4fleet.core import pinning, runner
-from lsc4fleet.matching import litellm_proxies
+from lsc4fleet.matching import claude_accounts, litellm_proxies
 from lsc4fleet.batches import tools_hold

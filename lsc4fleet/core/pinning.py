@@ -131,6 +131,19 @@ def files(w):
     return [os.path.join(r, f).replace('\\', '/') for r, _, fs in os.walk(w) for f in fs] if os.path.isdir(w) else [w]
 
 
+def bundle(p):
+    """The .app macOS program p (or the one it links to) is inside, as Claude Code installs itself; '' when it's in none.
+    Its signature covers the bundle, so a copy of the program alone is killed as it starts."""
+    m = sys.platform == 'darwin' and p and re.fullmatch(r'(.+\.app)/Contents/MacOS/[^/]+', os.path.realpath(p))
+    return m[1] if m else ''
+
+
+def root(e):
+    """The copy's own folder, from the program e in it: e's folder, or the one holding e's .app bundle."""
+    m = re.fullmatch(r'(.+)/[^/]+\.app/Contents/MacOS/[^/]+', e)
+    return m[1] if m else os.path.dirname(e)
+
+
 def source(n, s=None):
     """(folder, [names of files in it]) that a copy of n is made from, as installed now: for 'cl' the XDK's compiler
     (CL_FILES from bin/win32) and headers (include/xbox); for a program, it (find), and for codex its helpers beside it
@@ -144,6 +157,10 @@ def source(n, s=None):
     p = find(n)
     if not p:
         return '', []
+    if n in COPY and (app := bundle(p)):   # the whole bundle, the program first
+        base, p = os.path.dirname(app), os.path.realpath(p)
+        first = p[len(base) + 1:]
+        return base, [first] + sorted(f[len(base) + 1:] for f in files(app) if f != p)
     base = os.path.dirname(p)
     return base, [os.path.basename(p)] + (sorted(f for f in os.listdir(base) if re.fullmatch(re.escape(n) + r'-[\w.-]+' + re.escape(config.EXT), f, re.I))
                                           if n in COPY else [])
@@ -200,7 +217,8 @@ def unsigned(n, base, names, known=None):
     """'' when n isn't one of SIGNERS, or each .exe of names in base is signed by its publisher; else why not."""
     if n not in SIGNERS:
         return ''
-    got = signers([base + '/' + f for f in names if os.name != 'nt' or f.lower().endswith('.exe')], known)
+    got = signers([base + '/' + f for f in names   # (in a .app, its programs: their signature covers the rest)
+                   if (f.lower().endswith('.exe') if os.name == 'nt' else '.app/' not in f or '.app/Contents/MacOS/' in f)], known)
     bad = ['%s: %s' % (os.path.basename(f), 'signed by ' + s if s else 'no signature %s accepts' % ('Windows' if os.name == 'nt' else 'this OS'))
            for f, s in got.items() if s != SIGNERS[n]]
     return 'not signed by %s (%s)' % (SIGNERS[n], ', '.join(bad)) if bad else ''
@@ -232,7 +250,7 @@ def copy_in(n, s=None):
 def wheres(p):
     """What the record p runs, each as its hash check covers it: a program where it's installed (its file), a copy (its
     whole folder: a file added there counts too), the compiler's copy (its folder)."""
-    return [os.path.dirname(e) if n in COPY else e for n, e in p['exe'].items() if e] + ([p['cl']] if p['cl'] else [])
+    return [root(e) if n in COPY else e for n, e in p['exe'].items() if e] + ([p['cl']] if p['cl'] else [])
 
 
 def usn(f):
@@ -324,7 +342,7 @@ def pin(names=EXES + tuple(n for n in COPY if n != 'agy'), cl=True, fresh=True, 
                     h = set_of([(fs[0], fh[n])]) if fs else ''
                 if want is not None and h != want.get(n):
                     raise ValueError("%s changed since this page showed it: look at it again" % ('the XDK' if n == 'cl' else n))
-                if n in COPY and fs and (why := unsigned(n, os.path.dirname(p['exe'][n]), fs)):   # (its copy: what would run)
+                if n in COPY and fs and (why := unsigned(n, root(p['exe'][n]), fs)):   # (its copy: what would run)
                     raise ValueError("%s is %s, so the fleet won't run it" % (n, why))
                 p['set'][n] = h or ''
                 if n not in SETTING_OF:
@@ -366,7 +384,7 @@ def exe(name):
         raise RuntimeError(("%s isn't among the programs you OK'd (it wasn't there, or hadn't run yet, at your last OK), so the "
                             "fleet won't run it without your OK: if you installed it, press OK at the top of this PC's settings page"
                             if p['ok'] else '%s: not found on PATH') % name)
-    if bad := unlike(p, os.path.dirname(path) if name in COPY else path):
+    if bad := unlike(p, root(path) if name in COPY else path):
         raise RuntimeError("%s (%s) changed since you OK'd it, so the fleet won't run it: if you updated it yourself, press "
                            "OK at the top of this PC's settings page" % (name, ', '.join(bad)))
     d = os.path.dirname(path)
@@ -445,7 +463,7 @@ def changes(p, s=None):
     that's there but not in the record (missing at your OK, or never run yet), or gone since, included; the XDK's
     compiler and headers likewise; and the files in Codex's and OpenCode's settings folders (policy) until you OK them."""
     out = []
-    for n, w in [(n, os.path.dirname(e)) for n, e in p['exe'].items() if e and n in COPY] + ([('cl', p['cl'])] if p['cl'] else []):
+    for n, w in [(n, root(e)) for n, e in p['exe'].items() if e and n in COPY] + ([('cl', p['cl'])] if p['cl'] else []):
         out += [(f, "(gone since you OK'd it)" if not os.path.exists(f) else "(added since you OK'd it)" if f not in p['sha']
                  else "(changed since you OK'd it)", n, None) for f in unlike(p, w, SEEN)]
     for n in (list(dict.fromkeys([*(n for n in p['exe'] if n not in COPY or n in copies(s)), *exes(s), *copies(s)]))

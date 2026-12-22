@@ -80,6 +80,12 @@ def selftest():
         put('common.h', bad)
         assert source_rules.repo_reach(wt, me) == 'src/common.h', bad   # two includes deep
         assert compile_compare.compile_check(wt, wt + '/src/8221CA08.cpp', 'Sub_8221CA08', '/O2').startswith('error: src/common.h has an #include')
+    put('common.h', 'int g;\n'); os.makedirs(wt + '/src/shared'); put('shared/pool.h', '#include "../common.h"\nint pool;\n')   # the C++ repo's shared headers (src/shared/pool.h, 1,041 sources on 12-21)
+    assert source_rules.repo_reach(wt, '#include "shared/pool.h"\n') == ''
+    put('shared/pool.h', '#include "C:/k"\n')
+    assert source_rules.repo_reach(wt, '#include "shared/pool.h"\n') == 'src/shared/pool.h'   # held to the same rule inside
+    put('shared/pool.h', 'int pool;\n'); os.makedirs(wt + '/src/other'); put('other/x.h', 'int x;\n')
+    assert source_rules.repo_reach(wt, '#include "other/x.h"\n') == 'this file'   # any other folder of src/ stays refused
     put('common.h', 'int g;\n'); put('lib.h', '#include "D:/x"\n')
     assert source_rules.repo_reach(wt, me) == 'src/lib.h'   # <name.h> that isn't the XDK's is the repo's own
     assert source_rules.repo_reach(wt, '#include "C:/k"\n') == 'this file'

@@ -23,7 +23,7 @@ export const CONNECT_NAMES: Record<Connect, string> = {
 const TEXT_FIELDS = [
   'name', 'base_url', 'api_model', 'litellm_model', 'model', 'helps', 'loop', 'effort', 'close', 'close_pct', 'group',
   'turns', 'keep', 'keep_week', 'keep_month', 'runs', 'early_stop', 'near_pct', 'near_priority', 'usd_per_hour',
-  'max_tokens', 'jobs', 'ramp', 'batch', 'pr_rows', 'harness_profile', 'stack_search',
+  'max_tokens', 'jobs', 'ramp', 'batch', 'pr_rows', 'harness_profile', 'stack_search', 'claude_alias',
 ] as const satisfies readonly (keyof AgentSettings)[];
 type TextField = typeof TEXT_FIELDS[number];
 
@@ -34,7 +34,8 @@ const SWITCH_FIELDS = [
 type SwitchField = typeof SWITCH_FIELDS[number];
 
 /** Changes to these fields change which fields the form shows: the form is redrawn after one. */
-export const LAYOUT_FIELDS: readonly string[] = ['name', 'connect', 'enabled', 'adaptive', 'helps', 'close', 'rolling', 'loop', 'share_near'];
+export const LAYOUT_FIELDS: readonly string[] = ['name', 'connect', 'enabled', 'adaptive', 'helps', 'close', 'rolling', 'loop', 'share_near',
+  'claude_alias'];
 
 /** The top-level settings the "You and your files" card edits, by their box's id. */
 const TOP_FIELDS = ['files', 'xdk', 'image', 'cpp_repo', 'rust_repo', 'portal_port', 'max_prs'] as const;
@@ -99,6 +100,8 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   litellm_model: 'The provider/model route LiteLLM uses to send requests. It does not change the harness profile.',
   model: 'Overrides the name shown on claims and PRs. It does not change which model runs.',
   helps: 'Claim functions and accept routed work, or work only on another agent’s misses. The original agent owns the PR.',
+  claude_alias: 'To use another Claude account, enter the command you start it with, such as claude-work, or its config ' +
+    'folder. Each account has its own usage limits. Save settings and restart the fleet to apply.',
   effort: 'Controls how much reasoning the model uses. Higher effort can take more time and use more of your plan.',
   harness_profile: 'Standard is the default. Extended context (alpha) adds examples and related fixes and uses more ' +
     'input tokens. All profiles reuse near misses. Rust retrieval adds a Rust function when available and also uses ' +
@@ -260,8 +263,12 @@ function runSettings(agent: AgentSettings, preset: Preset | undefined, cli: bool
 /** How the agent signs in when it takes no key: said instead of the key boxes. */
 function noKeyText(agent: AgentSettings, cli: boolean): string {
   if (cli) {
-    const login = agent.connect === 'opencode-cli' ? 'Uses OpenCode with tools restricted.' : 'Models on this CLI share one login.';
-    return login + ' The fleet sends one request at a time per CLI. After a sign-in pause, resolve it in the CLI and press Test.';
+    const login = agent.connect === 'opencode-cli' ? 'Uses OpenCode with tools restricted.' :
+      agent.connect === 'claude-cli' ? 'Agents on the same Claude account share its login.' :
+        'Models on this CLI share one login.';
+    const each = agent.connect === 'claude-cli' ? 'account' : 'CLI';
+    return login + ` The fleet sends one request at a time per ${each}.` +
+      ' After a sign-in pause, resolve it in the CLI and press Test.';
   }
   return 'Uses your AWS login.';
 }
@@ -281,7 +288,8 @@ function keysHtml(agent: AgentSettings): string {
 function moreModels(agent: AgentSettings, preset?: Preset): string {
   if (!preset?.models) return '';
   const buttons = preset.models.filter(([id]) => id !== agent.api_model).map(([id, label]) =>
-    `<button type="button" data-preset="${escapeHtml(agent.connect)}" data-model="${escapeHtml(id)}">${escapeHtml(label)}</button>`).join('');
+    `<button type="button" data-preset="${escapeHtml(agent.connect)}" data-model="${escapeHtml(id)}" ` +
+    `data-alias="${escapeHtml(agent.claude_alias ?? '')}">${escapeHtml(label)}</button>`).join('');
   if (!buttons) return '';
   return '<details class="addModel"><summary>Add another model on this login</summary>' +
     '<p>Each model gets its own sizes and routes. Choose None for routed work only.</p>' +
@@ -318,6 +326,8 @@ function agentFormHtml(agent: AgentSettings, index: number, view: SettingsView):
     fieldHtml(agent, 'name', 'Agent name', 'maxlength="16"'),
     choiceHtml(agent, 'connect', 'Connection', Object.entries(CONNECT_NAMES)),
     cli ? '' : fieldHtml(agent, 'base_url', 'API base URL', ''),
+    agent.connect === 'claude-cli'
+      ? fieldHtml(agent, 'claude_alias', 'Claude account', 'placeholder="claude" maxlength="260"') : '',
     modelHtml(agent, cliPreset ?? preset), effort,
     agent.connect === 'litellm' ? fieldHtml(agent, 'litellm_model', 'LiteLLM model') : '',
     agent.model ? fieldHtml(agent, 'model', 'Display name') : '',
@@ -494,7 +504,8 @@ export function fillBrowser(view: SettingsView): void {
 }
 
 /** Start with the chosen model's suggested sizes. Each entry has its own name and can override every band. */
-export function newAgent(presetKey: string, preset: Preset, taken: Set<string>, extraModel?: string): AgentSettings {
+export function newAgent(presetKey: string, preset: Preset, taken: Set<string>, extraModel?: string,
+  alias?: string): AgentSettings {
   const model = extraModel ?? preset.api_model ?? '';
   const initial = suggestedSizes(preset, model);
   const base = baseName(presetKey, model);
@@ -506,6 +517,7 @@ export function newAgent(presetKey: string, preset: Preset, taken: Set<string>, 
     connect: preset.connect,
     base_url: preset.base_url ?? '',
     api_model: model,
+    ...(alias ? { claude_alias: alias } : {}),
     ...(preset.litellm_model === undefined ? {} : { litellm_model: preset.litellm_model }),
     ...(preset.litellm_params === undefined ? {} : { litellm_params: preset.litellm_params }),
     keys: [],
