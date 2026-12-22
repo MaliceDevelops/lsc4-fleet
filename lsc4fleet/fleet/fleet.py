@@ -214,7 +214,7 @@ def worker(ag, key):
                 common.doing(ag, why)
             time.sleep(30)
             continue
-        if pause := cli_limits.paused(harness.BACKENDS[key]):
+        if pause := cli_limits.recheck(harness.BACKENDS[key]):
             last_pause = pause
             if common.ACTIVITY.get(ag.name, [''])[0] != pause:
                 common.doing(ag, pause)

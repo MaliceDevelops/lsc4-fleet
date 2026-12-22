@@ -212,6 +212,8 @@ $updated.settings.agents | Select-Object name,api_model,size_bands,routes
 - Use `api_model` for the provider ID. `model` changes the displayed name. You can edit the other card fields
   too, including `enabled`, `jobs`, `batch`, `rolling`, `pr_rows`, `effort` and `helps`. Keep names and keys separate.
   The same request can include top-level fields such as `max_prs`, `files` and `held_popups` alongside `agent_updates`.
+- `claude_alias` puts a `claude-cli` agent on another Claude account: the command they start it with, or its config folder.
+  `''` goes back to the usual sign-in. See [CLI.md](CLI.md#extra-claude-accounts).
 - `size_bands` replaces the selection. `@()` stops new claims while keeping the agent available for routed work.
   Removing a size also clears its route. Each supplied route replaces just that size's assignments.
   Set one to `$null` to clear it, or use `routes = @{}` to clear all of that agent's routes.

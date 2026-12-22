@@ -1,10 +1,11 @@
 """Limits and spending, once a minute (the usage collector): Codex's and Claude's limits for each signed-in
 account, the AWS plan, and Muse's tokens and what they cost after its free period."""
 import json, os, subprocess, threading, time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from lsc4fleet.core import config, pinning
 from lsc4fleet.portal import page_state, sessions
-from lsc4fleet.matching import cli_agents, cli_limits
+from lsc4fleet.matching import claude_accounts, claude_usage, cli_agents, cli_limits
 
 
 MUSE_FREE_UNTIL = datetime(2026, 12, 16, 7, 59, tzinfo=timezone.utc).timestamp()  # muse-ember-1.1 free until 2026-12-15 23:59 PT
@@ -126,80 +127,98 @@ def _quota_windows(q, cut, now, months=False):
     return out
 
 
+def _held(name, connect, plan, src, now, cut, hold):
+    """(state entry, card) of a paused CLI: with its last reading when it is paused for its usage, else only why."""
+    q = cli_agents.last_reading(connect) if cli_limits.usage_held({'connect': connect}) else None
+    wins = _quota_windows(q or {}, cut, now, months=connect == 'opencode-cli')
+    at = q['at'] if wins else now
+    return {'err': hold}, _entry(connect, name, plan, src, at, wins, cut, hold, '' if wins else hold)
+
+
+def _codex(name, home, cut, now):
+    hold = cli_limits.recheck({'connect': 'codex-cli'})
+    if hold and not cli_limits.usage_held({'connect': 'codex-cli'}):   # never ask after a refusal or a sign-in error
+        return {'err': hold}, _entry('codex-cli', 'Codex', None, 'Codex CLI', now, [], cut, hold, hold)
+    try:
+        c = codex_limits(home)
+    except Exception as e:
+        why = hold or str(e)
+        return {'err': why}, _entry('codex-cli', 'Codex', None, 'Codex CLI', now, [], cut, hold, why)
+    return {'err': hold} if hold else c, _entry('codex-cli', 'Codex', c.get('plan'), 'Codex CLI', now,
+                                                _from_codex(c, cut, now), cut, hold)
+
+
+def _claude(name, home, cfg, info, live, cut, now):
+    hold = cli_limits.recheck(info)
+    if live and (not hold or cli_limits.usage_held(info)):
+        claude_usage.refresh(info.get('claude_dir'))
+    try:
+        cl = claude_limits(home, cfg)
+    except FileNotFoundError:
+        return None   # not used on this PC
+    except Exception as e:
+        return {'err': str(e)}, _entry('claude-cli', name, None, 'Claude Code', now, [], cut, error=str(e))
+    return cl, _entry('claude-cli', name, cl.get('plan'), cl.get('src') or 'Claude Code', cl.get('read') or now,
+                      _from_claude(cl, cut, now), cut, hold)
+
+
+def _agy(name, model, cut, now):
+    if hold := cli_limits.recheck({'connect': 'agy-cli', 'api_model': model}):
+        return _held(name, 'agy-cli', 'Google AI', 'agy usage', now, cut, hold)
+    try:
+        q = cli_agents.quota({'connect': 'agy-cli', 'api_model': model}, wait=False) or {}
+    except Exception as e:
+        return {'err': str(e)}, _entry('agy-cli', name, 'Google AI', 'agy usage', now, [], cut, error=str(e))
+    wins, at = _quota_windows(q, cut, now), q.get('at') or now
+    return ({'plan': 'Google AI', 'src': 'agy usage', 'windows': _used(wins), 'read': at},
+            _entry('agy-cli', name, 'Google AI', 'agy usage', at, wins, cut))
+
+
+def _opencode(name, cut, now):
+    if hold := cli_limits.recheck({'connect': 'opencode-cli', 'api_model': ''}):
+        return _held(name, 'opencode-cli', 'OpenCode', 'OpenCode CLI', now, cut, hold)
+    try:
+        q = cli_agents.quota({'connect': 'opencode-cli', 'api_model': ''}, wait=False)
+        if q is None:
+            raise RuntimeError("OpenCode isn't signed in")
+    except Exception as e:
+        return {'err': str(e)}, _entry('opencode-cli', name, 'OpenCode', 'OpenCode CLI', now, [], cut, error=str(e))
+    wins, at = _quota_windows(q, cut, now, months=True), q.get('at') or now
+    plan, src = q.get('plan') or 'OpenCode', q.get('src') or 'OpenCode CLI'
+    return ({'plan': plan, 'src': src, 'windows': _used(wins), 'read': at},
+            _entry('opencode-cli', name, plan, src, at, wins, cut))
+
+
+def _used(wins):
+    return [{'pct': 100 - w['left'] if w['left'] is not None else None, 'resets': w['resets']} for w in wins]
+
+
 def usage():
+    """Every signed-in account's limits. Each is read on its own thread, so a slow CLI doesn't hold up the others."""
     now, u, subs = time.time(), {}, []
     s = config.load()
     cuts = cli_limits.cutoffs(s)
+    on = [a for a in s.get('agents', []) if a.get('enabled', True)]
     conns = {a.get('connect', '') for a in s.get('agents', []) if a.get('connect', '').endswith('-cli')}
-    for name, home in sessions.CODEX_HOMES.items():
-        if not os.path.exists(home + '/auth.json'):
-            continue   # not used on this PC
-        cut = cuts['codex-cli']
-        try:
-            hold = cli_limits.paused({'connect': 'codex-cli'})
-            if hold:
-                u[name] = {'err': hold}
-                subs.append(_entry('codex-cli', 'Codex', None, 'Codex CLI', now, [], cut, hold, hold))
-                continue
-            c = codex_limits(home)
-            u[name] = c
-            subs.append(_entry('codex-cli', 'Codex', c.get('plan'), 'Codex CLI', now, _from_codex(c, cut, now), cut))
-        except Exception as e:
-            u[name] = {'err': str(e)}
-            subs.append(_entry('codex-cli', 'Codex', None, 'Codex CLI', now, [], cut, error=str(e)))
-    for name, (home, cfg) in sessions.CLAUDE_HOMES.items():
-        cut = cuts['claude-cli']
-        try:
-            cl = claude_limits(home, cfg)
-        except FileNotFoundError:
-            continue   # not used on this PC
-        except Exception as e:
-            u[name] = {'err': str(e)}
-            subs.append(_entry('claude-cli', 'Claude', None, 'Claude Code', now, [], cut, error=str(e)))
-            continue
-        u[name] = cl
-        hold = cli_limits.paused({'connect': 'claude-cli'})
-        at = cl.get('read') or now
-        subs.append(_entry('claude-cli', 'Claude', cl.get('plan'), cl.get('src') or 'Claude Code', at,
-                           _from_claude(cl, cut, now), cut, hold))
+    reads = [(name, _codex, home, cuts['codex-cli'], now) for name, home in sessions.CODEX_HOMES.items()
+             if os.path.exists(home + '/auth.json')]   # (else not used on this PC)
+    # Claude Code is asked only about an account that an enabled agent uses
+    live = any(a.get('connect') == 'claude-cli' and not a.get('claude_dir') for a in on)
+    reads += [(name, _claude, home, cfg, {'connect': 'claude-cli'}, live, cuts['claude-cli'], now)
+              for name, (home, cfg) in sessions.CLAUDE_HOMES.items()]
+    reads += [('Claude (%s)' % alias, _claude, home, home + '/.claude.json',
+               {'connect': 'claude-cli', 'claude_dir': home, 'claude_alias': alias}, True, cuts['claude-cli'], now)
+              for home, alias in claude_accounts.named(s.get('agents', [])).items()]
     if 'agy-cli' in conns:
-        cut = cuts['agy-cli']
-        hold = cli_limits.paused({'connect': 'agy-cli'})
-        if hold:
-            u['Antigravity'] = {'err': hold}
-            subs.append(_entry('agy-cli', 'Antigravity', 'Google AI', 'agy usage', now, [], cut, hold, hold))
-        else:
-            model = next((a.get('api_model', '') for a in s.get('agents', []) if a.get('connect') == 'agy-cli'), '')
-            try:
-                q = cli_agents.quota({'connect': 'agy-cli', 'api_model': model})
-                wins = _quota_windows(q or {}, cut, now)
-                u['Antigravity'] = {'plan': 'Google AI', 'src': 'agy usage', 'windows':
-                                    [{'pct': 100 - w['left'] if w['left'] is not None else None, 'resets': w['resets']}
-                                     for w in wins], 'read': now}
-                subs.append(_entry('agy-cli', 'Antigravity', 'Google AI', 'agy usage', now, wins, cut))
-            except Exception as e:
-                u['Antigravity'] = {'err': str(e)}
-                subs.append(_entry('agy-cli', 'Antigravity', 'Google AI', 'agy usage', now, [], cut, error=str(e)))
+        model = next((a.get('api_model', '') for a in s.get('agents', []) if a.get('connect') == 'agy-cli'), '')
+        reads.append(('Antigravity', _agy, model, cuts['agy-cli'], now))
     if 'opencode-cli' in conns:
-        cut = cuts['opencode-cli']
-        hold = cli_limits.paused({'connect': 'opencode-cli'})
-        if hold:
-            u['OpenCode'] = {'err': hold}
-            subs.append(_entry('opencode-cli', 'OpenCode', 'OpenCode', 'OpenCode CLI', now, [], cut, hold, hold))
-        else:
-            try:
-                q = cli_agents.quota({'connect': 'opencode-cli', 'api_model': ''})
-                if q is None:
-                    raise RuntimeError("OpenCode isn't signed in")
-                wins = _quota_windows(q, cut, now, months=True)
-                u['OpenCode'] = {'plan': q.get('plan') or 'OpenCode', 'src': q.get('src') or 'OpenCode CLI',
-                                 'windows': [{'pct': 100 - w['left'] if w['left'] is not None else None,
-                                              'resets': w['resets']} for w in wins], 'read': q.get('at') or now}
-                subs.append(_entry('opencode-cli', 'OpenCode', q.get('plan') or 'OpenCode',
-                                   q.get('src') or 'OpenCode CLI', q.get('at') or now, wins, cut))
-            except Exception as e:
-                u['OpenCode'] = {'err': str(e)}
-                subs.append(_entry('opencode-cli', 'OpenCode', 'OpenCode', 'OpenCode CLI', now, [], cut, error=str(e)))
+        reads.append(('OpenCode', _opencode, cuts['opencode-cli'], now))
+    with ThreadPoolExecutor(max(1, len(reads))) as pool:
+        for (name, *_), got in zip(reads, list(pool.map(lambda r: r[1](r[0], *r[2:]), reads))):
+            if got:
+                u[name] = got[0]
+                subs.append(got[1])
     tok = lambda ws, k: [sum(sessions.harness_view(sessions.EVENTS.get(w, []), now)[k]['tok'][i] for w in ws) for i in (0, 1)]
     ws, agents_ = config.workers(s), []
     for a in dict.fromkeys(i['agent'] for i in ws.values()):

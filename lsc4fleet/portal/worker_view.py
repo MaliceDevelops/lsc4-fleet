@@ -256,7 +256,8 @@ def view(running, state=None, settings=None, now=None):
                 rows += mine
             own_logs = [logs[w] for w in own_workers]
             agents.append(dict(
-                name=name, connect=a.get('connect'), model=a.get('api_model'), up=up, batch=b.get('num'), issue=b.get('issue'), pr=b.get('pr'),
+                name=name, connect=a.get('connect'), account=a.get('claude_dir', ''),
+                model=a.get('api_model'), up=up, batch=b.get('num'), issue=b.get('issue'), pr=b.get('pr'),
                 loop=a.get('loop') or 'rounds', suggested=function_sizes.suggested(a),
                 slots=slots, mode=mode, rules=rules, pace=paces(a, state) if up else None, activity=activity if up else None,
                 prRows=a.get('pr_rows') or (20 if mode == 'Rolling' else None),

@@ -1,8 +1,8 @@
 """Noninteractive runs of the installed CLIs, with tools restricted and authentication left to the CLI."""
-import contextlib, datetime, json, os, stat, subprocess, tempfile, threading, time
+import contextlib, datetime, hashlib, json, os, stat, subprocess, tempfile, threading, time
 from pathlib import Path
 from lsc4fleet.core import config, pinning
-from lsc4fleet.matching import agy_acp, claude_sessions, cli_capabilities, cli_limits, cli_process
+from lsc4fleet.matching import agy_acp, claude_accounts, claude_sessions, cli_capabilities, cli_limits, cli_process
 
 
 # Restrict tools and personal settings using the CLI's own flags and temporary directories (cli_cmd).
@@ -124,7 +124,7 @@ def cli_cmd(b, work, home, caps=None, exe=None):
         return ([exe or pinning.exe('claude'), '-p', '--safe-mode', '--setting-sources', '', '--output-format', 'json', '--tools', '',
                  '--no-session-persistence', '--strict-mcp-config', '--system-prompt', 'You write the next assistant reply of the conversation you are given.',
                  *(['--model=' + b['api_model']] if b['api_model'] else []), *(['--effort', b['effort']] if b.get('effort') else [])],
-                '', dict(os.environ, DISABLE_AUTOUPDATER='1'))
+                '', claude_accounts.env(b.get('claude_dir')))
     return ([exe or pinning.exe('codex'), 'exec', '--skip-git-repo-check', '--ephemeral', '--strict-config', '--ignore-rules',
              '--ignore-user-config', *[x for setting in CODEX_CFG for x in ('-c', setting)],
              '-s', 'read-only', *[x for f in CODEX_OFF for x in ('--disable', f)], '-C', work,
@@ -186,18 +186,48 @@ def agy_reply(out, err, usage):
     return o['response']
 
 
-def quota(b):
+def quota(b, wait=True):
     """What's left of a subscription, from its CLI or local status reading: {'five': remaining % of the 5-hour limit,
     'week': remaining % of the weekly one, 'month': remaining % of the monthly one (OpenCode), 'resets',
     'week_resets', 'month_resets' (epoch seconds)}. A window the account doesn't have is None. None for a connection
-    that can't say. agy's Claude and GPT budgets are ignored: only its Gemini Models limits count."""
+    that can't say. agy's Claude and GPT budgets are ignored: only its Gemini Models limits count. wait=False: while a call
+    holds the CLI, the last reading taken, never a wait for that call to end."""
     if b['connect'] not in ('claude-cli', 'codex-cli', 'agy-cli', 'opencode-cli'):
         return None
-    with cli_limits.request(b):
-        return read_quota(b)
+    try:
+        with cli_limits.request(b, secs=2000 if wait else 0):
+            return read_quota(b)
+    except pinning.LockBusy:
+        if not wait and (last := last_reading(b['connect'])):
+            return last
+        raise
+
+
+def reading_file(connect):
+    return os.path.join(config.STATE, connect + '-usage.json')
+
+
+def last_reading(connect):
+    """The last quota() of Antigravity or OpenCode that any process of this fleet took ('at': when), or None."""
+    try:
+        with open(reading_file(connect), encoding='utf-8') as f:
+            last = json.load(f)
+        return last if isinstance(last, dict) and last.get('at') else None
+    except (OSError, ValueError):
+        return None
 
 
 def read_quota(b):
+    """quota() without the CLI's lock or its pause."""
+    q = _read_quota(b)
+    if q and b['connect'] in ('agy-cli', 'opencode-cli'):
+        q = dict(q, at=time.time())
+        with contextlib.suppress(OSError):   # only the card's copy
+            config.write(reading_file(b['connect']), q)
+    return q
+
+
+def _read_quota(b):
     if b['connect'] == 'agy-cli':
         with cli_home('agy-cli') as home, tempfile.TemporaryDirectory(prefix='lsc4-usage-') as work:
             r = subprocess.run([pinning.exe('agy'), 'usage'], stdin=subprocess.DEVNULL, cwd=work,
@@ -207,7 +237,8 @@ def read_quota(b):
             cli_failure(b['connect'], r.stdout, r.stderr)
         return agy_quota(r.stdout, b['api_model'])
     if b['connect'] == 'claude-cli':
-        return claude_quota()
+        claude_usage.refresh(b.get('claude_dir'))
+        return claude_quota(b.get('claude_dir'))
     if b['connect'] == 'opencode-cli':
         return opencode_quota()
     return codex_quota(codex_home())
@@ -257,6 +288,37 @@ def epoch_seconds(value):
 CLAUDE_OWN = '/portal-cli-usage.json'   # in the Claude home: what the fleet's own Claude CLI calls last reported
 
 
+def account_id(d):
+    """Which account a .claude.json (its contents) is signed in to, as a short hash; '' when it doesn't say."""
+    uuid = (d.get('oauthAccount') or {}).get('accountUuid') if isinstance(d, dict) else ''
+    return hashlib.sha256(str(uuid).encode()).hexdigest()[:16] if uuid else ''
+
+
+def signed_in(folder=''):
+    """account_id of the sign-in in use now. folder: an extra account's config folder."""
+    try:
+        with open(folder + '/.claude.json' if folder else CLAUDE_CONFIG, encoding='utf-8') as f:
+            return account_id(json.load(f))
+    except (OSError, ValueError):
+        return ''
+
+
+def save_claude_usage(windows, folder=''):
+    """Keep a reading Claude CLI gave the fleet, with the account it is of: a later sign-in to another one drops it."""
+    config.write((folder or CLAUDE_DIR) + CLAUDE_OWN,
+                 {'at': time.time(), 'account': signed_in(folder), 'windows': windows})
+
+
+def claude_saved_at(folder=''):
+    """When save_claude_usage last kept a reading of the account signed in now; 0 for none."""
+    try:
+        with open((folder or CLAUDE_DIR) + CLAUDE_OWN, encoding='utf-8') as f:
+            own = json.load(f)
+        return float(own['at']) if own.get('account', '') == signed_in(folder) else 0
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return 0
+
+
 def claude_rate_event(event, home=None):
     """Save the 5-hour and weekly use that Claude CLI reports in a stream-json rate_limit_event. It comes with every
     reply, from the account the fleet uses, so it is the reading the cutoffs trust most."""
@@ -276,21 +338,24 @@ def claude_rate_event(event, home=None):
         out[name] = {'used': round(used, 1), 'resets': epoch_seconds(w.get('resetsAt'))}
     if out:
         try:
-            config.write((home or CLAUDE_DIR) + CLAUDE_OWN, {'at': time.time(), 'windows': out})
+            save_claude_usage(out, home or '')
         except Exception:
             pass   # a reading lost is only a reading lost: never the reply
 
 
-def claude_own(home, out, now=None):
+def claude_own(home, out, now=None, account=''):
     """Lay the fleet's own Claude CLI reading over Claude Code's (cache or status line). A Claude Code reading wins a
     window only when it is the same window (same reset) and shows more use, so read later on this account: an idle
     session's old figures, or a session signed in to another account, can't hide the fleet's own. Once the fleet's
-    reading of a window has reset, Claude Code's is all there is."""
+    reading of a window has reset, Claude Code's is all there is. account: the one signed in now; a reading of another is
+    ignored."""
     try:
         own = json.load(open(home + CLAUDE_OWN, encoding='utf-8'))
         mine = own['windows']
         at = float(own['at'])
     except (OSError, ValueError, KeyError, TypeError):
+        return out
+    if account and own.get('account') and own['account'] != account:
         return out
     now = time.time() if now is None else now
     took = []
@@ -338,12 +403,13 @@ def claude_account(home, cfg):
                    windows={'five': win(rl.get('five_hour'), 'used_percentage'),
                             'week': win(rl.get('seven_day'), 'used_percentage')},
                    model=(st.get('model') or {}).get('display_name'), cost=(st.get('cost') or {}).get('total_cost_usd'))
-    return claude_own(home, out)
+    return claude_own(home, out, account=account_id(d))
 
 
-def claude_quota():
-    """quota() for Claude Code: claude_account's reading, as percent left."""
-    a = claude_account(CLAUDE_DIR, CLAUDE_CONFIG)
+def claude_quota(folder=None):
+    """quota() for Claude Code: claude_account's reading, as percent left. folder: an extra account's config folder, which
+    holds its .claude.json too."""
+    a = claude_account(folder, folder + '/.claude.json') if folder else claude_account(CLAUDE_DIR, CLAUDE_CONFIG)
     left = lambda w: None if w is None else max(0.0, min(100.0, 100.0 - w['used']))
     five, week = a['windows']['five'], a['windows']['week']
     return dict(five=left(five), week=left(week), resets=five['resets'] if five else 0,
@@ -459,8 +525,9 @@ def cli_failure(connect, *parts):
     raise RuntimeError('%s: %s' % (connect, config.scrub(config.paths(message))[-300:]))
 
 
-def stream_event(connect, line, first, schema):
-    """Reject tool activity as soon as it appears. Only assistant text counts toward first output."""
+def stream_event(connect, line, first, schema, folder=None):
+    """Reject tool activity as soon as it appears. Only assistant text counts toward first output. folder: the config folder
+    of an extra Claude account, where its usage is kept."""
     try:
         event = json.loads(line)
     except ValueError:
@@ -477,7 +544,7 @@ def stream_event(connect, line, first, schema):
             first()
     elif connect == 'claude-cli':
         if kind == 'rate_limit_event':
-            claude_rate_event(event)
+            claude_rate_event(event, folder)
         partial = event.get('event')
         if not isinstance(partial, dict):   # a system event has a name there (ui.render, since 2.1.352)
             partial = {}
@@ -537,7 +604,7 @@ def headless(b, cmd, prompt, tmp, env, usage, first):
 
     def observe(line):
         nonlocal final
-        obj = stream_event(connect, line, first, schema)
+        obj = stream_event(connect, line, first, schema, b.get('claude_dir'))
         if obj is not None:
             final = obj
 
@@ -643,7 +710,7 @@ def ask_cli(b, messages, usage):
                 raise RuntimeError('This agy CLI does not support --effort')
         session = None
         if connect == 'claude-cli' and claude_sessions.usable(b, caps, messages):
-            cmd, prompt, session, resumed = claude_sessions.start(cmd, messages, transcript)
+            cmd, prompt, session, resumed = claude_sessions.start(cmd, messages, transcript, b.get('claude_dir') or '')
             metrics['session'] = 'resumed' if resumed else 'new'
         generation_flags(cmd, connect, caps, schema, home)
         try:
@@ -657,3 +724,7 @@ def ask_cli(b, messages, usage):
         if schema is not None:
             json.loads(reply)   # schema enforced by the CLI, never accepted as free-form prose
         return reply
+
+
+# Last: it uses this module's names, and this one uses it only when called
+from lsc4fleet.matching import claude_usage
