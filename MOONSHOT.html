@@ -1,841 +1,177 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MOONSHOT · LSC4 Fleet research</title>
+<title>Moonshot · Fleet results</title>
 <style>
-:root{--ink:#142d31;--teal:#086758;--paper:#f6f5ef;--line:#cdd6ce;--mint:#b7f5cd}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}main,header>div,nav>div{width:min(1120px,92%);margin:auto}header{background:#102f33;color:white;padding:36px 0 44px}header>div{position:relative;overflow:hidden}svg{position:absolute;right:0;top:5%;width:31%;height:90%}h1{font:800 clamp(42px,8vw,102px)/1 system-ui;letter-spacing:-.068em;margin:32px 0 16px}header p{max-width:64%;font-size:19px;color:#dcf0e9;margin:0}.tag,small,button,code,summary{font:600 13px/1.55 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}.tag,small{letter-spacing:.065em;text-transform:uppercase;color:var(--teal)}header .tag{color:var(--mint)}nav{background:white;border-bottom:1px solid var(--line)}nav>div,.filters,.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px 22px}nav>div{padding:14px 0}a{color:var(--teal);font-weight:650;text-underline-offset:4px}nav a{text-decoration:none;font-size:14px}section{margin:48px 0}h2{font-size:clamp(26px,4vw,38px);line-height:1.16;letter-spacing:-.035em;margin:8px 0 20px}h3{font-size:20px;line-height:1.25;margin:8px 0}p{margin:10px 0} .grid,.metrics{display:grid;gap:14px;grid-template-columns:repeat(2,1fr)}.metrics{grid-template-columns:repeat(4,1fr);margin:20px 0}.metrics div,.panel,article{background:white;border:1px solid var(--line);padding:20px;border-radius:10px;min-width:0}.metrics b{display:block;font-size:34px;letter-spacing:-.05em;color:var(--teal)}.note{background:#e2efe6;border-left:4px solid var(--teal);padding:16px 22px}.muted,footer{color:#496369;font-size:14px}button{cursor:pointer;border:1px solid #78938c;border-radius:6px;color:var(--teal);background:white;padding:7px 12px}button:hover,button[aria-pressed=true]{background:var(--teal);color:white}.filters{gap:8px;margin:20px 0}article{margin:12px 0;display:grid;grid-template-columns:66px 1fr;gap:12px}article>div{min-width:0}.rank{font:700 26px ui-monospace,monospace;color:var(--teal)}.row{justify-content:space-between;gap:4px 12px}.owner{font-size:14px;font-weight:700}details{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}summary{cursor:pointer;color:var(--teal)}.prompt{background:#f1f5f2;padding:15px;overflow-wrap:anywhere}article[hidden]{display:none}footer{padding:24px 0 60px;border-top:1px solid var(--line)}li{margin-bottom:8px}code{font-weight:500} @media(max-width:720px){svg{display:none}header p{max-width:100%}.grid{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr}.metrics div,article{padding:14px}article{grid-template-columns:1fr}.rank{font-size:17px}}
-@media print{nav,button,.filters,svg{display:none}article[hidden]{display:block}article,.panel{break-inside:avoid}header,header .tag,header p{background:white;color:black}section{margin:20px 0}}
+*{box-sizing:border-box}body{margin:auto;max-width:1000px;padding:24px 5% 48px;background:#f6f6f0;color:#173633;font:16px/1.5 system-ui,sans-serif}
+header,nav,.stats{display:flex;gap:16px;justify-content:space-between;flex-wrap:wrap}header{align-items:center;border-bottom:1px solid #bccfc5;padding-bottom:14px}
+a{color:#006553;text-underline-offset:3px}h1{font-size:clamp(28px,5vw,44px);line-height:1.1;letter-spacing:-.04em;margin:22px 0 8px}h2{font-size:22px;margin:30px 0 8px}
+.stats{color:#fff;background:#123e39;border-radius:10px;padding:18px 22px}.stats b{display:block;color:#b7f5cd;font-size:28px}.stats div{flex:1;min-width:120px}
+p,li{margin:8px 0 14px}ol{padding-left:22px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px;text-align:right;font-variant-numeric:tabular-nums}
+th,td{padding:10px;border-bottom:1px solid #c5d3ca}th:first-child,tbody th,td:first-child{text-align:left}thead,tfoot{background:#e0ebe3}summary{cursor:pointer;font-weight:600}
+small{color:#47625e}select{max-width:100%;font:inherit}details{margin:14px 0}#results th:nth-child(2){min-width:180px;text-align:left}#results td{white-space:nowrap}
 </style></head><body>
-<header><div><div class="tag">LSC4 Fleet &nbsp; / &nbsp; Research notebook &nbsp; 01</div>
-<h1>MOONSHOT</h1><p>How can Flash match more functions per hour, from tiny getters to 2 KiB and beyond?</p>
-<svg viewBox="0 0 320 230" aria-hidden="true"><g fill="none" stroke="#55847b"><circle cx="171" cy="115" r="106"/><circle cx="171" cy="115" r="86"/><path d="M0 115H320M171 0V230"/><ellipse cx="171" cy="115" rx="163" ry="41" transform="rotate(-28 171 115)" stroke="#b7f5cd"/></g><circle cx="171" cy="115" r="65" fill="#b7f5cd"/><circle cx="194" cy="102" r="58" fill="#102f33"/><circle cx="274" cy="27" r="6" fill="#ffb76e"/></svg></div></header>
-<nav><div><a href="#results">Results</a><a href="#evidence">01 Evidence</a><a href="#cohort1">01B Contributor</a><a href="#cohort2">01C Ember</a><a href="#queue">02 Ranked work</a><a href="#playbooks">03 Frontier playbooks</a><a href="#trial">04 Trial design</a><a href="#sources">05 Data notes</a></div></nav>
-<main><section id="results">
-<style>
-#results .scroll{overflow:auto;background:white;border:1px solid var(--line);border-radius:10px}
-#results table{border-collapse:collapse;width:100%;text-align:right;font-variant-numeric:tabular-nums;font-size:14px;white-space:nowrap}
-#results th,#results td{padding:10px 14px;border-bottom:1px solid var(--line)}
-#results th:nth-child(2){text-align:left;white-space:normal;min-width:225px}
-#results thead,#results tfoot{background:var(--ink);color:white}
-#results tfoot{font-weight:650}
-#results .gain{color:#086758;background:#e2efe6}
-#results .loss{color:#923d21;background:#fff1ec}
-#results select{font:inherit;padding:5px;max-width:100%}
-</style>
-<div class="tag">Scoreboard / Verified matches per fleet hour</div>
-<h2>Which experiments improved throughput?</h2>
-<p>Ranked by change in unique EXACT matches per hour against the same control. The <a href="#queue">implementation priorities</a> stay fixed as results arrive.</p>
-<label id="picker" hidden>Benchmark <select id="cohort"></select></label>
-<div class="metrics"><div><small>Measured</small><b id="measured">—</b>individual ideas</div><div><small>Control</small><b id="controlRate">—</b>EXACT / hour</div><div><small>Combined</small><b id="combinedRate">—</b>EXACT / hour</div><div><small>Total change</small><b id="lift">—</b><span id="delta">Combined vs control</span></div></div>
-<p id="sample" class="note" aria-live="polite">No paired benchmark yet. Earlier fleet logs provide context only.</p>
-<details open><summary>Second round &middot; Seven merged changes &middot; 170 integrated tests passed</summary>
-<p>For enrolled agents on <code>moonshot</code>, Search assigns functions of 2 KiB or larger by address. Group 0 keeps the branch defaults. Groups 1 through 4 each opt into one additional feature. The <code>trial_group</code> field records assignment even when a feature falls back. Compare actual activations and row difficulty before interpreting rates. These groups cover different functions and cannot establish paired gains.</p>
-<ul><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/97">M04 &middot; Regional assembly</a> &mdash; Group 1 on eligible cold starts</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/102">M05 &middot; Digest-bound edits</a> &mdash; Group 2 after a valid baseline, except on M13 cold starts</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/100">M06 &middot; Revisit scheduling</a> &mdash; Offline only. Replay delayed 1 of 8 wins and 66 improvements.</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/99">M08 &middot; Cross-visit memory</a> &mdash; Shared branch default. Six builds avoided in a 24-build simulation.</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/98">M10 &middot; Structural challengers</a> &mdash; Group 3 on eligible proposal turns</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/101">M12 &middot; Adaptive budgets</a> &mdash; Group 4 with up to eight extra builds. Replay funded only 2 of 40 requested builds at equal spend.</li><li><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/96">M13 &middot; Compact first drafts</a> &mdash; Shared on eligible cold starts outside regional assembly</li></ul></details>
-<details><summary>M01 · 36 metadata recoveries in 1,691 saved replies · Live impact unmeasured</summary>
-<p>At <a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/93">PR #93</a> commit <code>a075040</code>, replaying 211 local conversation files with recovery off and on yielded 36 recovered suffixes, one ambiguous rejection and 1,654 unchanged parser outputs. All 36 recoveries had compiler errors in the next original message. The expanded batch 13 sample had 23 recoveries across 224 large-row replies.</p>
-<p>Six focused tests passed, including repeated outside metadata. This replay compared parser outputs only. Recompile the recovered sources before crediting any valid builds or EXACT gains.</p></details>
-<details><summary>M02 · 12 offline tests passed · Live impact unmeasured</summary>
-<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/92">PR #92</a> adds opt-in feedback on missing behavior. At commit <code>7aa132e</code>, both loops reached 80% anchor coverage in 3.0 simulated seconds versus 7.5 on six synthetic large rows per loop. Search reached the simulated verdict on 6/6 versus 0/6. The single-file loop reached 6/6 in both arms. Short fixtures stayed at 6/6 in both loops.</p>
-<p>The stub explicitly advances on the new wording and can stall on register advice. These tests verify the feedback path. They cannot estimate actual Flash performance. Keep M02 unranked until a paired live run with stock verification.</p></details>
-<details><summary>M03 · 44 offline tests passed · Legacy calls preserved on replay</summary>
-<p>At <a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/91">PR #91</a> commit <code>2a7d201</code>, six exporter tests and 38 helper tests passed. The new reader requires attempt IDs and terminal outcomes. On a read-only snapshot of the local cappu call log it skipped 57,250 rows and retained only 1,388 queue events. Raw logs remain intact.</p>
-<p>Follow-up <code>b69bcb3</code> retained all 58,777 records in a later read. It marks legacy requests as unpaired and assigns unknown terminal outcomes, excluding them from termination rates. Mixed-log regression tests passed. No live improvement measured.</p></details>
-<details><summary>M07 · 9 of 12 synthetic targets solved without a model · Live impact unmeasured</summary>
-<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/94">PR #94</a> passed five focused tests. In a repeat of the synthetic evaluation, 13 probes produced nine accepted fixtures and four misses. Changing the pinned image prevented all probes.</p>
-<p>The test substitutes a scripted model and compiler, assumes ten seconds per reply and half a second per probe, and compares standard with combined beta. To isolate M07, compare combined beta with and without family probes on the same real targets up to 128 bytes, using the stock verifier.</p>
-<p>Follow-up <code>cffd939</code> limits family source lookups to four per allowed probe, at most 12. A regression fixture checks that even a large family with duplicate candidates respects the bound.</p></details>
-<details><summary>M09 · 46 focused checks passed · Live impact unmeasured</summary>
-<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/95">PR #95</a> adds lifetime and typed initialization edits. Set <code>LSC4_FOCUSED_VARIANTS=1</code> for combined-beta Search. Repeated register evidence guides selection. The tests cover routing and a one-build budget.</p>
-<p>Compare the same seeded rows with the switch on and off. Hold other experiments fixed. Count verified wins by builds 10 and 60, invalid candidates and CPU seconds per win. A combined run cannot establish M09’s individual contribution.</p></details>
-<details><summary>M11 · No duplicate cache misses · Skip additional caching</summary>
-<p><a href="https://github.com/MaliceDevelops/lsc4-fleet/pull/90">PR #90</a> passed nine focused tests. The replay reproduced 490 alignment calls, 80 unique keys and 80 misses. The existing cache handled every repeat in this workload. No runtime change was made.</p>
-<p>First-pass alignment remains worth profiling. An 8 KiB repeated-opcode fixture took about 234 ms for alignment in a three-iteration rerun. This excludes model and compiler latency. Measure first-pass cost on real rows before changing the algorithm.</p></details>
-<div class="scroll" tabindex="0" role="region" aria-label="Experiment results">
-<table><thead><tr><th>Rank</th><th>Experiment</th><th>EXACT</th><th>Gained / lost</th><th>EXACT / h</th><th>Δ per hour</th><th>Change</th></tr></thead>
+<header><strong>MOONSHOT / LSC4 Fleet</strong><nav><a href="#next">Next work</a><a href="#results">Scoreboard</a><a href="MOONSHOT.md">Model handoff</a></nav></header>
+<h1>Zero new matches on 80 large functions</h1>
+<p>Cappu · December 19–20, 2026 · 9:10 PM–7:42 AM Eastern · DeepSeek Flash 1017 · 2,380–4,016 bytes</p>
+<div class="stats"><div><b>0.00</b>EXACT per hour</div><div><b>73 / 80</b>Scored a build</div><div><b>150</b>Finished visits</div><div><b>3,283</b>Build attempts</div></div>
+<p>Batch 13 settled after 10½ hours. Both earlier wins were under 300 bytes. On the large functions, 70 visits returned to a previously finished address. Every group ended with zero new EXACTs.</p>
+<details><summary>Which functions reached a scored build?</summary>
+<table><thead><tr><th>Assignment</th><th>Targets</th><th>Scored</th><th>Visits</th></tr></thead>
+<tbody id="groups"></tbody></table>
+<p>Address determined assignment. Each group saw different functions and different starting sources. A scored build produced a whole-file comparison. The group counts include fallbacks.</p></details>
+<h2 id="next">What to do next</h2>
+<ol><li><b>Find where M04 breaks.</b> Replay <code>82542F80</code>, which finished six of seven regions. Compare its last rejection with skeleton failure <code>823139F8</code>. Track the first failed check and whether a complete file reaches the compiler.</li>
+<li id="inverse-route"><b>Define the inverse route.</b> A teammate suggested this for large functions. One possible approach reconstructs control flow, dependencies and declarations from the listing before generating C++. Confirm the intended algorithm, then compare it with M04 and M13 on identical cold targets.</li>
+<li><b>Measure cost per win.</b> Pair M05 edits with full replies on identical seeds. Include input tokens and elapsed time. Replay M06 against the 70 repeat visits to estimate the cost of delaying improvements.</li></ol>
+<h2 id="results">Verified gains by experiment</h2>
+<p id="sample" aria-live="polite"></p><select id="cohort" aria-label="Benchmark" hidden></select>
+<div class="scroll"><table><thead><tr><th>Rank</th><th>Experiment</th><th>EXACT</th><th>Gained / lost</th><th>EXACT/h</th><th>Δ/h</th><th>Lift</th></tr></thead>
 <tbody id="standings"></tbody><tfoot id="total"></tfoot></table></div>
-<p class="muted">Gained and lost count addresses matched in only one arm. The total uses a separate run with the listed ideas enabled together. Adding individual gains would double-count overlapping wins. A dash means unmeasured or undefined. A zero control rate allows only an absolute change.</p>
-<details><summary>How to add a benchmark</summary>
-<p>Append one object to <code>moonshot-data.benchmarks</code> per frozen cohort, newest last. Record a unique <code>label</code>, an <code>evidence</code> reference to the run report and <code>targets</code> as an array of eight-digit hex addresses. Supply <code>control</code> and an <code>ideas</code> object keyed by MXX. Each arm contains positive wall-clock <code>seconds</code> and an <code>exact</code> array of verified addresses. For a combined test add <code>combined</code> with the same fields and an <code>enabled</code> list of at least two IDs.</p>
-<p>Follow the <a href="#trial">paired trial design</a>. Include all failures and retries in elapsed time. Keep model, seeds, budget, concurrency and target set fixed. Split size bands and loop modes into separate cohorts. Omit missing arms. Never substitute a test pass, alignment score or estimated gain for a benchmark.</p></details>
-</section>
-<section id="evidence"><div class="tag">01 / Preliminary · 19 December 2026</div><h2>Get a complete first draft before tuning registers.</h2>
-<p>Start with <a href="#M01">reply parsing</a>, <a href="#M02">coverage feedback</a> and <a href="#M03">token telemetry</a>. Compare <a href="#M04">section-by-section generation</a> with <a href="#M13">one complete draft</a> at equal spend. The goal is a 10–100× increase in unique verified matches per hour. The sample cannot predict that gain.</p>
-<div class="metrics"><div><small>Large targets</small><b>15</b>2,352–3,632 bytes</div><div><small>Model replies</small><b>222</b>9 rows finished</div><div><small>EXACT so far</small><b>0</b>6 still open at capture</div><div><small>Median best</small><b>11.4%</b>14 saved conversations</div></div>
-<div class="grid"><div class="panel"><small>Large rows / cold starts</small><h3>Most drafts were short</h3><p>In 12 of 14 saved conversations, even the longest candidate visible in comparison feedback emitted fewer than half the target instructions. At <code>82294E90</code> one draft declared its inputs and returned zero. At <code>82242910</code> a 579-word draft for a 595-word target reached 64.3% rank.</p><p class="muted">Length is a clue. Optimizations and wrong control flow can both distort it. Rank combines alignment and positional equality.</p></div>
-<div class="panel"><small>Generation / Flash 1017 configured</small><h3>Little evidence of a 24K ceiling</h3><p>Median input was 53,836 tokens. Median reported completion was 1,769 and the maximum was 6,952. No finish reasons were logged, so provider truncation remains possible.</p><p>20 of 118 saved assistant messages included <code>symbol:</code> inside the selected code block. All 20 were followed by compiler errors. A replay must isolate how many the parser can fix.</p></div></div>
-<p class="note"><strong>Small rows have a different problem.</strong> Across 165 addresses, 1,580 scored finishes produced five unique EXACT wins. Of 22,408 tagged compile events, 12,553 repeated an address and listing ID. Different sources can emit identical code. That 56% is an opportunity to investigate, not a forecast of savings.</p></section>
-<section id="cohort1"><div class="tag">01B / Contributor 01 · cd4eb496 · 19 December 2026 ET</div>
-<h2>Try a different edit before repeating a stalled run.</h2>
-<p>Three addresses the local worker missed were exact here. The clearest example is <code>82447B88</code> (272 B). Local results show 12 misses and a best rank of 98.53%. The contributor's Search worker also started at 98.53%. Its successful visit took one reply and three builds. The full history includes nine starts and six errors, so that one reply understates the cost.</p>
-<div class="metrics"><div><small>Addresses</small><b>69</b>36–1,048 bytes</div><div><small>Finished</small><b>63</b>64 finish records</div><div><small>Distinct EXACT</small><b>14</b>6 at 1,028–1,048 B</div><div><small>Replies</small><b>891</b>Both workers, all visits</div></div>
-<div class="grid"><div class="panel"><small>Search / 11 finished visits</small><h3>Four winning replies needed multiple builds</h3><p>Six wins in 11 finishes. The winning replies took 3, 2, 1, 4, 3 and 1 builds. Search stops on EXACT, so four wins came after the first build. The logs cannot distinguish a source variant from an alternate compiler flag.</p><p>Across those 11 visits, 69 replies funded 240 runs. At <code>82566928</code>, 31 runs yielded only three distinct listings and no win. Count new listings alongside builds.</p></div>
-<div class="panel"><small>Near misses / 13 targets around 1 KiB</small><h3>Strong seeds still stall</h3><p>All 13 started at 80.2% rank or better. Six matched. Of the 12 outside Search, five matched, including three on replies 11–13. Two misses started at 98.85%. A universal early cutoff would discard some late wins.</p><p>All 11 wins on the CLI worker span two loop types. Its current configuration says Opus 5.5. Historical models are unverified. The other worker recorded three wins across 40 completed addresses, all under 256 bytes.</p></div></div>
-<p class="note"><strong>Next paired test for <a href="#M05">M05</a>, <a href="#M06">M06</a> and <a href="#M09">M09</a>.</strong> On held-out seeded rows, compare one full-file answer with up to four independent builds per reply at equal spend. Record winning candidate index, edit family, flags, unique listings and failed-call time. After repeated identical listings, switch edit family before stopping. Compare against existing Search separately to isolate the effect of patch-only replies.</p>
-<details><summary>Overlap, errors and sample limits</summary><p>45 addresses also appear locally. Three contributor wins followed local cappu misses in the comparison set: <code>82447B88</code>, <code>8278BCC8</code> (two local misses, 83.33% best) and <code>82334918</code> (two misses, 50% best). A fourth win, <code>82632878</code>, had local activity without a finish. Address overlap does not establish identical source, pins or chronology.</p>
-<p>There were 10 CLI timeouts, three malformed CLI responses and seven credit failures. Keep these separate from algorithm misses. The inventory lists 6,409 functions, but only 69 had activity. Six had no finish. Neither worker supplies a 2 KiB trial or verified Flash baseline. Different target sizes, seeds and budgets prevent a model or loop ranking.</p>
-<p>Derived records are saved locally in <code>state/moonshot/cd4eb496.json</code>. The embedded summary records the archive digest and repository revisions. Counts come from event and call records, with wins deduplicated by address. These are reported EXACT outcomes without independent recompilation.</p></details></section>
-<section id="cohort2"><div class="tag">01C / Contributor 02 · 8c26d08d · 19 December 2026 ET</div>
-<h2>Eleven of 16 large wins started within five points of EXACT.</h2>
-<p>Six workers associated with Muse Ember 1.1 account for 26,448 of 29,048 attempts. Names come from settings snapshots. Individual requests lack verified model revisions. The archive covers multiple checkouts and retries. These results do not measure Moonshot lift.</p>
-<div class="metrics"><div><small>2 KiB and up</small><b>390</b>Distinct targets tried</div><div><small>Completed</small><b>237</b>At least one finish</div><div><small>EXACT</small><b>16</b>All with /O2</div><div><small>Largest win</small><b>4,044 B</b>Started at 84.98%</div></div>
-<div class="grid"><div class="panel"><h3>Give improving rows another chance</h3>
-<p>Ten winning visits reported over 30 builds, sometimes including earlier work. Nine winning replies used multiple builds. Compiler flags and variants share that count. Test extra builds on improving rows against the same total spend allocated to fresh starts.</p>
-<p>Four wins started without a score. At <code>82A5F8D0</code> (2,708 B), rank rose from 6.39% to 35.81% to 48.21% before EXACT on reply eight. At <code>82470180</code> the first reply failed formatting and the second scored 0.34%. Reply ten succeeded.</p></div>
-<div class="panel"><h3>Watch long replies for missing code</h3>
-<p>7,964 of 12,037 large replies reported over 24,000 output tokens. Of 1,788 paired replies reporting exactly 64,000, 1,493 were empty, 278 failed formatting and 17 reached a compile event. No provider finish reasons establish why. Reported tokens can include reasoning.</p>
-<p>For <a href="#M03">M03</a>, measure visible source length separately from reasoning. Search already requests a single file after a blank. Test a shorter retry prompt that preserves the best source and missing behavior while dropping stale comparisons. Keep total spend equal.</p></div></div>
-<details><summary>Size breakdown and comparison with Cappu</summary>
-<p>Distinct EXACT / attempted by bytes, including unfinished work. 1–128 B 658/1313 · 129–512 B 1673/3004 · 513–1024 B 437/1458 · 1025–2047 B 130/918 · 2048–4095 B 16/305 · 4096+ B 0/85.</p>
-<p>On Cappu’s first seven large finishes after launch, neither cohort solved any of those addresses. Looking back across the first five logged reply events per address, Ember led on five, Cappu on one, and one remained unscored on both. This includes pre-update work, different budgets and restarts. A controlled rerun needs identical starting source and compiler settings.</p>
-<p>Reply audit pairs events by ordinal within attempts with equal reply and event counts, requiring an event within ten seconds after the reply. Counts include compile, empty, format, repeat and banned events. Rank is a search heuristic. Only EXACT counts as a win.</p></details></section>
-<section id="queue"><div class="tag">02 / Experiment backlog</div><h2>Ranked by likely benefit and cost to test</h2>
-<p>Owners implement the experiments. Flash 1017 remains the evaluation model. M01–M03, M07, M09 and M11 landed in the first round. M04–M06, M08, M10 and the two Ember follow-ups below were assigned in round two. IDs stay fixed across rounds. The ranking favors low-cost fixes, then larger algorithm changes.</p>
-<div class="filters" id="filters" hidden></div><article id="M01" data-scope="Fleet"><span class="rank">M01</span><div><div class="row"><small>Fleet · Independent</small><span class="owner">Claude 5.5 Haiku</span></div><h3>Recover misplaced reply metadata</h3><p>20 of 118 saved replies put symbol metadata inside the selected code fence. All 20 had compiler errors afterward. Some also had unrelated C++ errors.</p><code>lsc4fleet/matching/harness.py · parse_reply</code><p><strong>Test.</strong> Count recovered valid builds, unchanged valid replies and ambiguous rejects. Require zero changes to already-valid source.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on recover misplaced reply metadata. Start with lsc4fleet/matching/harness.py · parse_reply. Accept a single unambiguous trailing symbol and optional flags pair inside the final C++ fence using the existing grammars. Remove only that suffix. Reject conflicts with outside metadata. Preserve labels, comments, strings, raw strings and variants. Run the ordinary checks on reconstructed source. Add regression fixtures for both loops and replay locally without model calls. Count recovered valid builds, unchanged valid replies and ambiguous rejects. Require zero changes to already-valid source. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M02" data-scope="2 KiB+"><span class="rank">M02</span><div><div class="row"><small>2 KiB+ · Independent</small><span class="owner">Gemini Hydrogen</span></div><h3>Tell Flash which behavior is missing</h3><p>12 of 14 saved conversations never showed a candidate half as long as the target. Register advice comes too early for these rows.</p><code>lsc4fleet/matching/harness.py · one_round / lsc4fleet/matching/compile_compare.py · feedback</code><p><strong>Test.</strong> Compare time to first compiling source covering 80% of anchored calls and exits. Also report cold-start EXACT and regressions on short rows.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on tell flash which behavior is missing. Start with lsc4fleet/matching/harness.py · one_round / lsc4fleet/matching/compile_compare.py · feedback. Add optional coverage feedback to both loops. From the stock listing report emitted versus target instruction counts, missing anchored calls, exits and store groups, and the earliest uncovered region. Below 50% length with corroborating missing anchors, request completion before tuning. Treat unknown targets as unknown. Never reward padding or use length as a verdict. Test tiny stubs, inlining, repeated calls, switches and full-length wrong code. Compare time to first compiling source covering 80% of anchored calls and exits. Also report cold-start EXACT and regressions on short rows. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M03" data-scope="Fleet"><span class="rank">M03</span><div><div class="row"><small>Fleet · Independent</small><span class="owner">DeepSeek 4.1 Flash 1214</span></div><h3>Record why generation stopped</h3><p>The largest reported output used 6,952 of 24,000 tokens. The logs omit finish reasons and separate reasoning usage.</p><code>lsc4fleet/matching/model_calls.py · ask / moonshot_export.py</code><p><strong>Test.</strong> Require one attributable outcome per request and an explicit unknown bucket. Only raise the default if matched yield per cost improves.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on record why generation stopped. Start with lsc4fleet/matching/model_calls.py · ask / moonshot_export.py. Log allowlisted termination categories, requested limit, reported reasoning usage, model revision when known, attempt ID and size. Cover streaming and nonstreaming responses, missing usage and provider errors. Extend the sanitized exporter with strict validation. Use mock responses only. If length stops occur, design a paired 24K versus 48K trial where supported. Keep effort fixed. Require one attributable outcome per request and an explicit unknown bucket. Only raise the default if matched yield per cost improves. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M04" data-scope="2 KiB+"><span class="rank">M04</span><div><div class="row"><small>2 KiB+ · After M02 + M03</small><span class="owner">Gemini 4 Neon</span></div><h3>Build large functions in sections</h3><p>A 2,048-byte target contains 512 instruction words. A body with dozens of branches and shared declarations is hard to reconstruct in one response.</p><code>lsc4fleet/matching/search.py · work_row / lsc4fleet/matching/structural_feedback.py</code><p><strong>Test.</strong> Compare against coverage feedback alone on the same cold rows. Track complete compilations, preserved anchors, tokens, time and verified wins.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on build large functions in sections. Start with lsc4fleet/matching/search.py · work_row / lsc4fleet/matching/structural_feedback.py. Prototype a feature-flagged large-row path. Extract a conservative block map from proven branches and calls. Ask Flash for a shared declaration table and control-flow skeleton, then fill one complete loop, switch arm group or straight-line region per reply. Preserve cross-region values, labels and exits. Keep unresolved regions explicit and ineligible for submission. Assemble and check the whole file, track damage to completed regions, and fall back on ambiguous flow. Test nested loops and jump tables. Compare against coverage feedback alone on the same cold rows. Track complete compilations, preserved anchors, tokens, time and verified wins. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M05" data-scope="2 KiB+"><span class="rank">M05</span><div><div class="row"><small>2 KiB+ · After M03</small><span class="owner">Claude 5.5 Sonnet</span></div><h3>Patch the best source without reprinting it</h3><p>Search supports replacement variants, yet the primary answer still requires a whole file. On large rows that repeats declarations and risks losing prior work.</p><code>lsc4fleet/matching/search.py · candidates, Talk, Search.add</code><p><strong>Test.</strong> Measure valid distinct listings per minute, rejected edits and output tokens per EXACT against full-file Search.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on patch the best source without reprinting it. Start with lsc4fleet/matching/search.py · candidates, Talk, Search.add. After the first valid baseline, offer a compact edit-only reply referencing the exact source digest. Give the model the relevant region plus declarations. Apply alternatives independently. Reject stale, ambiguous and overlapping replacements. Preserve ordinary checks and budget accounting. Restore full-file mode on failure. Test restarts, folded history and repeated statements. Measure valid distinct listings per minute, rejected edits and output tokens per EXACT against full-file Search. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M06" data-scope="Fleet"><span class="rank">M06</span><div><div class="row"><small>Fleet · After M03</small><span class="owner">Claude 5.5 Sonnet</span></div><h3>Rotate stalled rows without losing late wins</h3><p>The small-row sample had 1,580 scored finishes for 165 addresses. Four of five wins came after the first visit. One arrived on visit 14.</p><code>lsc4fleet/fleet/fleet.py · worker / lsc4fleet/fleet/routing.py · visit</code><p><strong>Test.</strong> Report displaced attempts and delayed wins. Confirm net unique EXACT per fleet hour in a prospective trial before rollout.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on rotate stalled rows without losing late wins. Start with lsc4fleet/fleet/fleet.py · worker / lsc4fleet/fleet/routing.py · visit. Trace each repeat to a restart, route, helper, claim or intentional revisit before changing scheduling. In shadow mode simulate deferral after two visits without a new best or structural signature. Reopen on changed seed, guide, tools or strategy. Reserve 10% of visits for exploration. Respect pending claims, stop, release and recovery. Replay chronological outcomes and identify delayed wins explicitly. Report displaced attempts and delayed wins. Confirm net unique EXACT per fleet hour in a prospective trial before rollout. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M07" data-scope="Small"><span class="rank">M07</span><div><div class="row"><small>Small · Independent</small><span class="owner">Gemini Hydrogen</span></div><h3>Generate tiny functions from matched families</h3><p>A getter or forwarding thunk may have only a handful of unknowns. The existing sibling seed already handles a narrow direct-call substitution case.</p><code>lsc4fleet/matching/beta_sibling_seed.py · candidate / lsc4fleet/matching/seeds.py</code><p><strong>Test.</strong> Measure zero-model EXACT, total wins per hour and failed-probe overhead. Check wrong-target and changed-pin controls.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on generate tiny functions from matched families. Start with lsc4fleet/matching/beta_sibling_seed.py · candidate / lsc4fleet/matching/seeds.py. For straight-line functions up to 128 bytes, index approved pinned examples by opcode and operand roles. Bind observed offsets, widths, signedness and callees. Reject ambiguous side effects. Test at most three candidates within the normal budget, then fall back. Evaluate on held-out families and exclude the target itself. Measure zero-model EXACT, total wins per hour and failed-probe overhead. Check wrong-target and changed-pin controls. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M08" data-scope="Fleet"><span class="rank">M08</span><div><div class="row"><small>Fleet · After M03</small><span class="owner">Gemini Hydrogen</span></div><h3>Remember experiments across visits</h3><p>56% of tagged small-row compile events repeated an address and listing fingerprint. A repeated listing can come from a new source.</p><code>lsc4fleet/matching/search.py · Search.add / lsc4fleet/matching/harness_feedback.py · fingerprint</code><p><strong>Test.</strong> Separate avoided builds from reduced output duplication. Count missed improvements and memory overhead.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on remember experiments across visits. Start with lsc4fleet/matching/search.py · Search.add / lsc4fleet/matching/harness_feedback.py · fingerprint. Persist a bounded ledger of edit family, listing fingerprint and score delta. Feed a short list of fruitless edits to the next visit. Separately deduplicate identical failed sources only when target, source bytes, flags, symbol, toolchain, headers and policy pins all agree. Never cache transient errors or accept cached wins. Test invalidation and concurrent writers. Separate avoided builds from reduced output duplication. Count missed improvements and memory overhead. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M09" data-scope="Both sizes"><span class="rank">M09</span><div><div class="row"><small>Both sizes · Independent</small><span class="owner">Claude 5.5 Haiku</span></div><h3>Turn frontier fixes into focused variants</h3><p>The two verified finishes below changed source-level variable use or ordering after reaching a strong baseline.</p><code>lsc4fleet/matching/cpu_preflight.py / lsc4fleet/matching/stall_ladder.py / lsc4fleet/matching/beta_variants.py</code><p><strong>Test.</strong> Measure wins within 10 and 60 builds, CPU seconds per win and invalid candidate rate. Review source semantics separately.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on turn frontier fixes into focused variants. Start with lsc4fleet/matching/cpu_preflight.py / lsc4fleet/matching/stall_ladder.py / lsc4fleet/matching/beta_variants.py. Audit existing transformations first. Prioritize lifetime and use-count alternatives for consistent register swaps, and typed initialization alternatives for store-order mismatches. Change one factor per candidate. Require evidence of independent operations and preserve aliasing, volatile access and side effects. Skip uncertain cases. Compare with current order using identical budgets. Measure wins within 10 and 60 builds, CPU seconds per win and invalid candidate rate. Review source semantics separately. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M10" data-scope="2 KiB+"><span class="rank">M10</span><div><div class="row"><small>2 KiB+ · After M02</small><span class="owner">Gemini Hydrogen</span></div><h3>Keep structurally distinct challengers</h3><p>Search keeps five unique high-ranked listings. Several can share the same wrong loop or frame, and a correct structural change may temporarily lower alignment.</p><code>lsc4fleet/matching/search.py · Search.add / lsc4fleet/matching/compile_compare.py · rank</code><p><strong>Test.</strong> Compare exact wins and losses against the current top five. Track additional memory and time per row.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on keep structurally distinct challengers. Start with lsc4fleet/matching/search.py · Search.add / lsc4fleet/matching/compile_compare.py · rank. Keep the champion and up to three distinct alternatives grouped by frame shape, call order and branch structure. Give every fourth proposal to a promising alternative and retire it after two stagnant turns. Preserve existing rank and compile caps. Test ties, a synthetic local optimum and replay determinism. Compare exact wins and losses against the current top five. Track additional memory and time per row. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M11" data-scope="Fleet"><span class="rank">M11</span><div><div class="row"><small>Fleet · Independent</small><span class="owner">DeepSeek 4.1 Flash 1214</span></div><h3>Profile alignment on repeated instructions</h3><p>Alignment is used by rank and gap. Repeated sequences may be expensive, but the end-to-end cost is unknown.</p><code>lsc4fleet/matching/compile_compare.py · aligned / lsc4fleet/matching/search.py · gap</code><p><strong>Test.</strong> Report median and p95 CPU and wall time. Skip caching if end-to-end savings are below 2%.</p><details><summary>Starter prompt</summary><p class="prompt">Work in the LSC4 fleet root on profile alignment on repeated instructions. Start with lsc4fleet/matching/compile_compare.py · aligned / lsc4fleet/matching/search.py · gap. Benchmark 64 B through 8 KiB fixtures with repeated opcodes. Measure alignment share of total worker time. Only if material, reuse immutable alignment facts within a trial, preserving decoder context. Differential-test relocation notes, malformed output and branches. Report median and p95 CPU and wall time. Skip caching if end-to-end savings are below 2%. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback.</p></details></div></article>
-<article id="M12" data-scope="2 KiB+"><span class="rank">M12</span><div><div class="row"><small>2 KiB+ · After M02 + M03</small><span class="owner">Claude 5.5 Sonnet</span></div><h3>Adapt compile budgets to recent progress</h3><p>Ten of 16 Ember-associated large wins reported over 30 builds. Carried work can inflate those counts.</p><code>lsc4fleet/matching/search.py · STRETCH, RISING and work_row</code><p><strong>Test.</strong> Replay against existing Search at equal spend. Count late wins retained, displaced wins, compiles and time per verified match.</p><details><summary>Starter prompt</summary><p class="prompt">Audit current stretch and rising limits first. On 2 KiB+ rows use recent material improvements, anchor progress and fresh listings to allocate bounded extra work within user caps. Count carried builds, seeds, probes and variants. Honor time and reply ceilings. Test flat and rising rows, repeats, restarts, tiny budgets and disabled parity. Leave cross-visit scheduling to M06. Replay against existing Search at equal spend. Count late wins retained, displaced wins, compiles and time per verified match. Use offline tests and opt-in changes. Preserve stock match.py EXACT, pinned tools and source restrictions. Leave live workers and settings alone. Report tests, limitations and rollback.</p></details></div></article>
-<article id="M13" data-scope="2 KiB+"><span class="rank">M13</span><div><div class="row"><small>2 KiB+ · After M02 + M03</small><span class="owner">DeepSeek 4.1 Flash 1214</span></div><h3>Get a complete first draft and shorten retries</h3><p>Of 1,788 paired Ember replies reporting exactly 64,000 tokens, 1,771 were empty or malformed. Flash has different output behavior.</p><code>lsc4fleet/matching/search.py · first prompt and retry path</code><p><strong>Test.</strong> Compare with M02 alone on identical cold rows. Track time to first compile and 80% anchor coverage, prompt size, failures and verified wins.</p><details><summary>Starter prompt</summary><p class="prompt">For cold 2 KiB+ rows request one complete source using proven calls, exits, stores and control flow. Avoid extra planning calls. After blank or malformed output try a shorter single-file prompt retaining checked target, declarations, best source and missing behavior. Drop stale comparisons. Test uncertain targets, truncation, switches, actual routing and unchanged short and seeded paths. Keep token and compile limits fixed. Leave sectional assembly to M04. Compare with M02 alone on identical cold rows. Track time to first compile and 80% anchor coverage, prompt size, failures and verified wins. Use offline tests and opt-in changes. Preserve stock match.py EXACT, pinned tools and source restrictions. Leave live workers and settings alone. Report tests, limitations and rollback.</p></details></div></article></section>
-<section id="playbooks"><div class="tag">03 / Frontier playbooks</div><h2>What worked once the source was close</h2>
-<div class="grid"><div class="panel"><small>Opus worker · 822D7188 · 3,544 B</small><h3>Change the lifetime of one value</h3><p>The winning reply moved two byte-array clears to a shared point after a conditional. The model reasoned that naming each array once would change register priority relative to pool addresses. The primary candidate matched the saved source.</p><strong>84.3% saved-run start → 886/886 EXACT</strong></div>
-<div class="panel"><small>Gemini worker · 82312750 · 2,332 B</small><h3>Isolate the ordering of stores</h3><p>After exploring vector initialization, the winning reply moved field assignments at offsets 0x10 and 0x14 ahead of 0x08 and 0x0C. The primary candidate matched the saved source. Try this only where operation order is semantically safe.</p><strong>99.5% saved-run start → 583/583 EXACT</strong></div></div>
-<p class="muted">Both conversations used Search variants. Their winning runs inherited strong source. These cases show useful finishing tactics, with no controlled evidence that variants or model choice caused the wins. The Flash sample started without scored seeds.</p></section>
-<section id="trial"><div class="tag">04 / Trial design</div><h2>Count new matches, once each</h2>
-<ol><li><strong>Freeze a baseline.</strong> Pin target image, compiler, headers, guide, donor revision, model and effort. Split cold starts from inherited sources. Use size bands ≤100, 101–200, 201–512, 513–1,024, 1,025–2,047, 2,048–4,095 and ≥4,096 bytes. Hold out whole sibling families.</li>
-<li><strong>Pair the trials.</strong> Replay parsing first. Compare baseline with one feature at a time on the same rows, randomizing order and isolating caches. Use equal total wall time, concurrency and spend caps. Include failed calls and CPU work. Keep helper wins separate.</li>
-<li><strong>Measure throughput.</strong> Divide distinct target addresses with fresh stock EXACT by elapsed fleet hours. Also report paid tokens per win, first valid build time, score progression, CPU time and paired wins and losses by band. Count retries in cost. Show open rows separately. With zero control wins, report absolute changes only.</li>
-<li><strong>Decide on held-out data.</strong> Repeat on a fresh contributor cohort. Report uncertainty by resampling families. Require no validation regressions and a reproducible throughput gain before changing defaults. Roll back by disabling the experiment.</li></ol></section>
-<section id="sources"><div class="tag">05 / Provenance</div><h2>Keep future runs comparable</h2>
-<p>Local snapshot from <code>state/cappu/harness/{events,calls}.jsonl</code> and saved conversations, joined by address to batch 13 in <code>state/fleet-state-cappu.json</code>. The large sample covers the first 222 replies on its 15 large targets. Saved conversations are partial and can be overwritten. Counts reflect adjacent reads of live files. Model names come from settings and may differ from historical routing.</p>
-<p>The earlier small sample uses the first 29,464 event lines, positive-total done events and distinct address/listing pairs for tagged compiles. Largest score denominator was 78 words. All scored finishes used combined beta. Frontier examples use the saved conversations, exact records and sources under <code>state/{opus,agycli}/harness/</code>.</p>
-<p>For each contributor ZIP, record an anonymous cohort ID, date range, model provenance, version, size coverage and missing fields. Deduplicate overlapping exports before pooling. Revision 1 remains the local baseline. Revision 2 adds contributor 01 separately. No raw logs or source files are embedded.</p>
-<p class="note"><strong>For agents</strong> · Read <code>script#moonshot-data</code> as JSON. Each task has a stable ID, numerical rank, scope, owner, dependencies, evidence, entry points, prompt and success measure. Select a task explicitly before implementing it.</p></section>
-<footer>LSC4 / MOONSHOT &nbsp; · &nbsp; Revision 4 &nbsp; · &nbsp; Static research snapshot &nbsp; · &nbsp; <a href="#results">Back to results ↑</a></footer></main>
-<script id="moonshot-data" type="application/json">{
-  "version": 5,
-  "trial": {
-  "minBytes": 2048,
-  "groups": [
-    "defaults",
-    "M04",
-    "M05",
-    "M10",
-    "M12"
+<p><small>Expand an experiment for observations and its PR. Only paired runs earn a rank. The total requires a separate combined run. A dash means unavailable.</small></p>
+<script id="moonshot-data" type="application/json">
+{
+ "version": 7,
+ "run": {
+  "batch": 13,
+  "start": "2026-12-19T21:10:36-05:00",
+  "end": "2026-12-20T07:42:42-05:00",
+  "commits": [
+   "7f9d0e5",
+   "6968cbd"
   ],
-  "assignment": "(address // 4) % 5",
-  "integratedTestsPassed": 170,
+  "model": "deepseek-v4-1-flash-1017",
+  "exact": 0,
+  "builds": 3283,
   "eligibleForRanking": false,
-  "merged": [
-    {
-      "id": "M04",
-      "pr": 97,
-      "name": "Regional assembly",
-      "notes": "Group 1 on eligible cold starts"
-    },
-    {
-      "id": "M05",
-      "pr": 102,
-      "name": "Digest-bound edits",
-      "notes": "Group 2 after a valid baseline, except on M13 cold starts"
-    },
-    {
-      "id": "M06",
-      "pr": 100,
-      "name": "Revisit scheduling",
-      "notes": "Offline only. Replay delayed 1 of 8 wins and 66 improvements."
-    },
-    {
-      "id": "M08",
-      "pr": 99,
-      "name": "Cross-visit memory",
-      "notes": "Shared branch default. Six builds avoided in a 24-build simulation."
-    },
-    {
-      "id": "M10",
-      "pr": 98,
-      "name": "Structural challengers",
-      "notes": "Group 3 on eligible proposal turns"
-    },
-    {
-      "id": "M12",
-      "pr": 101,
-      "name": "Adaptive budgets",
-      "notes": "Group 4 with up to eight extra builds. Replay funded only 2 of 40 requested builds at equal spend."
-    },
-    {
-      "id": "M13",
-      "pr": 96,
-      "name": "Compact first drafts",
-      "notes": "Shared on eligible cold starts outside regional assembly"
-    }
+  "columns": [
+   "assignment",
+   "targets",
+   "scored",
+   "visits"
+  ],
+  "groups": [
+   [
+    "0 · Defaults",
+    23,
+    23,
+    46
+   ],
+   [
+    "1 · M04",
+    15,
+    14,
+    19
+   ],
+   [
+    "2 · M05",
+    15,
+    13,
+    21
+   ],
+   [
+    "3 · M10",
+    16,
+    13,
+    44
+   ],
+   [
+    "4 · M12",
+    11,
+    10,
+    20
+   ]
   ]
-},
-  "benchmarks": [],
-  "offlineTests": [
-    {
-      "id": "M09",
-      "pr": 95,
-      "commit": "b5cf6901cf8b7f4d8103df5686181190e64e40d9",
-      "testsPassed": 46,
-      "kind": "variant, Search and line length tests",
-      "eligibleForRanking": false
-    },
-    {
-      "id": "M07",
-      "pr": 94,
-      "commit": "771cad7f872605602d940e962840e91e8de11c61",
-      "testsPassed": 5,
-      "kind": "synthetic targets with a mocked compiler and scripted model",
-      "eligibleForRanking": false,
-      "rows": 12,
-      "zeroModelFixtureWins": 9,
-      "probes": 13,
-      "failedProbes": 4,
-      "followUp": {"commit":"cffd939","maxFamilyBlobReads":12}
-    },
-    {
-      "id": "M11",
-      "pr": 90,
-      "commit": "2b2a20a47cf9648fa79c258731cc8ec6f9f401b4",
-      "testsPassed": 9,
-      "kind": "offline alignment cache benchmark",
-      "eligibleForRanking": false,
-      "calls": 490,
-      "uniqueKeys": 80,
-      "misses": 80,
-      "duplicateMisses": 0,
-      "decision": "Skip additional caching for this workload"
-    },
-    {
-      "id": "M01",
-      "pr": 93,
-      "commit": "a075040e2e5c24baaf909df2727deb3c88adf6bf",
-      "testsPassed": 6,
-      "kind": "saved reply parser replay",
-      "eligibleForRanking": false,
-      "replies": 1691,
-      "recovered": 36,
-      "unchanged": 1654,
-      "ambiguous": 1
-    },
-    {
-      "id": "M03",
-      "pr": 91,
-      "commit": "2a7d2015436dc9cac07d8fb57e1f168cd3b5661d",
-      "testsPassed": 44,
-      "kind": "exporter and helper tests",
-      "eligibleForRanking": false,
-      "legacyRead": {"skipped": 57250, "queueOnly": 1388},
-      "followUp": {"commit":"b69bcb3","read":58777,"skipped":0}
-    },
-    {
-      "id": "M02",
-      "pr": 92,
-      "commit": "7aa132e107dae833df677a80d96dad489977d0da",
-      "testsPassed": 12,
-      "kind": "scripted model and compiler simulation",
-      "eligibleForRanking": false,
-      "largeRowsPerLoop": 6,
-      "controlSecondsTo80": 7.5,
-      "treatmentSecondsTo80": 3.0
-    }
-  ],
-  "date": "2026-12-19",
-  "status": "preliminary",
-  "target": "DeepSeek V4.1 Flash 1017 (configured)",
-  "large": {
-    "worker": "cappu",
-    "batch": 13,
-    "addresses": 15,
-    "min_bytes": 2352,
-    "max_bytes": 3632,
-    "replies": 222,
-    "median_input": 53835.5,
-    "median_output": 1769,
-    "max_output": 6952,
-    "limit": 24000,
-    "finished": 9,
-    "exact": 0,
-    "saved_conversations": 14,
-    "below_half_length": 12,
-    "median_best_rank_pct": 11.4,
-    "assistant_messages": 118,
-    "metadata_inside_fence": 20
+ },
+ "followUp": "inverse-route",
+ "tasks": [
+  {
+   "id": "M01",
+   "pr": 93,
+   "title": "Reply metadata",
+   "note": "36 suffixes recovered in 1,691 replies in an earlier replay."
   },
-  "small": {
-    "worker": "cappu",
-    "events_prefix": 29464,
-    "scored_finishes": 1580,
-    "unique_addresses": 165,
-    "exact_addresses": 5,
-    "tagged_compiles": 22408,
-    "repeat_listings": 12553
+  {
+   "id": "M02",
+   "pr": 92,
+   "title": "Coverage feedback",
+   "note": "Measure time to first compiling draft with 80% of call and exit anchors."
   },
-  "frontier": [
-    {
-      "address": "822D7188",
-      "worker": "opus",
-      "bytes": 3544,
-      "start": 0.843,
-      "exact": "886/886"
-    },
-    {
-      "address": "82312750",
-      "worker": "agycli",
-      "bytes": 2332,
-      "start": 0.995,
-      "exact": "583/583"
-    }
-  ],
-  "tasks": [
-    {
-      "rank": 1,
-      "id": "M01",
-      "title": "Recover misplaced reply metadata",
-      "scope": "Fleet",
-      "owner": "Claude 5.5 Haiku",
-      "evidence": "20 of 118 saved replies put symbol metadata inside the selected code fence. All 20 had compiler errors afterward. Some also had unrelated C++ errors.",
-      "where": "lsc4fleet/matching/harness.py · parse_reply",
-      "measure": "Count recovered valid builds, unchanged valid replies and ambiguous rejects. Require zero changes to already-valid source.",
-      "depends_on": [],
-      "prompt": "Work in the LSC4 fleet root on recover misplaced reply metadata. Start with lsc4fleet/matching/harness.py · parse_reply. Accept a single unambiguous trailing symbol and optional flags pair inside the final C++ fence using the existing grammars. Remove only that suffix. Reject conflicts with outside metadata. Preserve labels, comments, strings, raw strings and variants. Run the ordinary checks on reconstructed source. Add regression fixtures for both loops and replay locally without model calls. Count recovered valid builds, unchanged valid replies and ambiguous rejects. Require zero changes to already-valid source. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 2,
-      "id": "M02",
-      "title": "Tell Flash which behavior is missing",
-      "scope": "2 KiB+",
-      "owner": "Gemini Hydrogen",
-      "evidence": "12 of 14 saved conversations never showed a candidate half as long as the target. Register advice comes too early for these rows.",
-      "where": "lsc4fleet/matching/harness.py · one_round / lsc4fleet/matching/compile_compare.py · feedback",
-      "measure": "Compare time to first compiling source covering 80% of anchored calls and exits. Also report cold-start EXACT and regressions on short rows.",
-      "depends_on": [],
-      "prompt": "Work in the LSC4 fleet root on tell flash which behavior is missing. Start with lsc4fleet/matching/harness.py · one_round / lsc4fleet/matching/compile_compare.py · feedback. Add optional coverage feedback to both loops. From the stock listing report emitted versus target instruction counts, missing anchored calls, exits and store groups, and the earliest uncovered region. Below 50% length with corroborating missing anchors, request completion before tuning. Treat unknown targets as unknown. Never reward padding or use length as a verdict. Test tiny stubs, inlining, repeated calls, switches and full-length wrong code. Compare time to first compiling source covering 80% of anchored calls and exits. Also report cold-start EXACT and regressions on short rows. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 3,
-      "id": "M03",
-      "title": "Record why generation stopped",
-      "scope": "Fleet",
-      "owner": "DeepSeek 4.1 Flash 1214",
-      "evidence": "The largest reported output used 6,952 of 24,000 tokens. The logs omit finish reasons and separate reasoning usage.",
-      "where": "lsc4fleet/matching/model_calls.py · ask / moonshot_export.py",
-      "measure": "Require one attributable outcome per request and an explicit unknown bucket. Only raise the default if matched yield per cost improves.",
-      "depends_on": [],
-      "prompt": "Work in the LSC4 fleet root on record why generation stopped. Start with lsc4fleet/matching/model_calls.py · ask / moonshot_export.py. Log allowlisted termination categories, requested limit, reported reasoning usage, model revision when known, attempt ID and size. Cover streaming and nonstreaming responses, missing usage and provider errors. Extend the sanitized exporter with strict validation. Use mock responses only. If length stops occur, design a paired 24K versus 48K trial where supported. Keep effort fixed. Require one attributable outcome per request and an explicit unknown bucket. Only raise the default if matched yield per cost improves. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 4,
-      "id": "M04",
-      "title": "Build large functions in sections",
-      "scope": "2 KiB+",
-      "owner": "Gemini 4 Neon",
-      "evidence": "A 2,048-byte target contains 512 instruction words. A body with dozens of branches and shared declarations is hard to reconstruct in one response.",
-      "where": "lsc4fleet/matching/search.py · work_row / lsc4fleet/matching/structural_feedback.py",
-      "measure": "Compare against coverage feedback alone on the same cold rows. Track complete compilations, preserved anchors, tokens, time and verified wins.",
-      "depends_on": [
-        "M02",
-        "M03"
-      ],
-      "prompt": "Work in the LSC4 fleet root on build large functions in sections. Start with lsc4fleet/matching/search.py · work_row / lsc4fleet/matching/structural_feedback.py. Prototype a feature-flagged large-row path. Extract a conservative block map from proven branches and calls. Ask Flash for a shared declaration table and control-flow skeleton, then fill one complete loop, switch arm group or straight-line region per reply. Preserve cross-region values, labels and exits. Keep unresolved regions explicit and ineligible for submission. Assemble and check the whole file, track damage to completed regions, and fall back on ambiguous flow. Test nested loops and jump tables. Compare against coverage feedback alone on the same cold rows. Track complete compilations, preserved anchors, tokens, time and verified wins. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 5,
-      "id": "M05",
-      "title": "Patch the best source without reprinting it",
-      "scope": "2 KiB+",
-      "owner": "Claude 5.5 Sonnet",
-      "evidence": "Search supports replacement variants, yet the primary answer still requires a whole file. On large rows that repeats declarations and risks losing prior work.",
-      "where": "lsc4fleet/matching/search.py · candidates, Talk, Search.add",
-      "measure": "Measure valid distinct listings per minute, rejected edits and output tokens per EXACT against full-file Search.",
-      "depends_on": [
-        "M03"
-      ],
-      "prompt": "Work in the LSC4 fleet root on patch the best source without reprinting it. Start with lsc4fleet/matching/search.py · candidates, Talk, Search.add. After the first valid baseline, offer a compact edit-only reply referencing the exact source digest. Give the model the relevant region plus declarations. Apply alternatives independently. Reject stale, ambiguous and overlapping replacements. Preserve ordinary checks and budget accounting. Restore full-file mode on failure. Test restarts, folded history and repeated statements. Measure valid distinct listings per minute, rejected edits and output tokens per EXACT against full-file Search. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 6,
-      "id": "M06",
-      "title": "Rotate stalled rows without losing late wins",
-      "scope": "Fleet",
-      "owner": "Claude 5.5 Sonnet",
-      "evidence": "The small-row sample had 1,580 scored finishes for 165 addresses. Four of five wins came after the first visit. One arrived on visit 14.",
-      "where": "lsc4fleet/fleet/fleet.py · worker / lsc4fleet/fleet/routing.py · visit",
-      "measure": "Report displaced attempts and delayed wins. Confirm net unique EXACT per fleet hour in a prospective trial before rollout.",
-      "depends_on": [
-        "M03"
-      ],
-      "prompt": "Work in the LSC4 fleet root on rotate stalled rows without losing late wins. Start with lsc4fleet/fleet/fleet.py · worker / lsc4fleet/fleet/routing.py · visit. Trace each repeat to a restart, route, helper, claim or intentional revisit before changing scheduling. In shadow mode simulate deferral after two visits without a new best or structural signature. Reopen on changed seed, guide, tools or strategy. Reserve 10% of visits for exploration. Respect pending claims, stop, release and recovery. Replay chronological outcomes and identify delayed wins explicitly. Report displaced attempts and delayed wins. Confirm net unique EXACT per fleet hour in a prospective trial before rollout. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 7,
-      "id": "M07",
-      "title": "Generate tiny functions from matched families",
-      "scope": "Small",
-      "owner": "Gemini Hydrogen",
-      "evidence": "A getter or forwarding thunk may have only a handful of unknowns. The existing sibling seed already handles a narrow direct-call substitution case.",
-      "where": "lsc4fleet/matching/beta_sibling_seed.py · candidate / lsc4fleet/matching/seeds.py",
-      "measure": "Measure zero-model EXACT, total wins per hour and failed-probe overhead. Check wrong-target and changed-pin controls.",
-      "depends_on": [],
-      "prompt": "Work in the LSC4 fleet root on generate tiny functions from matched families. Start with lsc4fleet/matching/beta_sibling_seed.py · candidate / lsc4fleet/matching/seeds.py. For straight-line functions up to 128 bytes, index approved pinned examples by opcode and operand roles. Bind observed offsets, widths, signedness and callees. Reject ambiguous side effects. Test at most three candidates within the normal budget, then fall back. Evaluate on held-out families and exclude the target itself. Measure zero-model EXACT, total wins per hour and failed-probe overhead. Check wrong-target and changed-pin controls. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 8,
-      "id": "M08",
-      "title": "Remember experiments across visits",
-      "scope": "Fleet",
-      "owner": "Gemini Hydrogen",
-      "evidence": "56% of tagged small-row compile events repeated an address and listing fingerprint. A repeated listing can come from a new source.",
-      "where": "lsc4fleet/matching/search.py · Search.add / lsc4fleet/matching/harness_feedback.py · fingerprint",
-      "measure": "Separate avoided builds from reduced output duplication. Count missed improvements and memory overhead.",
-      "depends_on": [
-        "M03"
-      ],
-      "prompt": "Work in the LSC4 fleet root on remember experiments across visits. Start with lsc4fleet/matching/search.py · Search.add / lsc4fleet/matching/harness_feedback.py · fingerprint. Persist a bounded ledger of edit family, listing fingerprint and score delta. Feed a short list of fruitless edits to the next visit. Separately deduplicate identical failed sources only when target, source bytes, flags, symbol, toolchain, headers and policy pins all agree. Never cache transient errors or accept cached wins. Test invalidation and concurrent writers. Separate avoided builds from reduced output duplication. Count missed improvements and memory overhead. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 9,
-      "id": "M09",
-      "title": "Turn frontier fixes into focused variants",
-      "scope": "Both sizes",
-      "owner": "Claude 5.5 Haiku",
-      "evidence": "The two verified finishes below changed source-level variable use or ordering after reaching a strong baseline.",
-      "where": "lsc4fleet/matching/cpu_preflight.py / lsc4fleet/matching/stall_ladder.py / lsc4fleet/matching/beta_variants.py",
-      "measure": "Measure wins within 10 and 60 builds, CPU seconds per win and invalid candidate rate. Review source semantics separately.",
-      "depends_on": [],
-      "prompt": "Work in the LSC4 fleet root on turn frontier fixes into focused variants. Start with lsc4fleet/matching/cpu_preflight.py / lsc4fleet/matching/stall_ladder.py / lsc4fleet/matching/beta_variants.py. Audit existing transformations first. Prioritize lifetime and use-count alternatives for consistent register swaps, and typed initialization alternatives for store-order mismatches. Change one factor per candidate. Require evidence of independent operations and preserve aliasing, volatile access and side effects. Skip uncertain cases. Compare with current order using identical budgets. Measure wins within 10 and 60 builds, CPU seconds per win and invalid candidate rate. Review source semantics separately. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 10,
-      "id": "M10",
-      "title": "Keep structurally distinct challengers",
-      "scope": "2 KiB+",
-      "owner": "Gemini Hydrogen",
-      "evidence": "Search keeps five unique high-ranked listings. Several can share the same wrong loop or frame, and a correct structural change may temporarily lower alignment.",
-      "where": "lsc4fleet/matching/search.py · Search.add / lsc4fleet/matching/compile_compare.py · rank",
-      "measure": "Compare exact wins and losses against the current top five. Track additional memory and time per row.",
-      "depends_on": [
-        "M02"
-      ],
-      "prompt": "Work in the LSC4 fleet root on keep structurally distinct challengers. Start with lsc4fleet/matching/search.py · Search.add / lsc4fleet/matching/compile_compare.py · rank. Keep the champion and up to three distinct alternatives grouped by frame shape, call order and branch structure. Give every fourth proposal to a promising alternative and retire it after two stagnant turns. Preserve existing rank and compile caps. Test ties, a synthetic local optimum and replay determinism. Compare exact wins and losses against the current top five. Track additional memory and time per row. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 11,
-      "id": "M11",
-      "title": "Profile alignment on repeated instructions",
-      "scope": "Fleet",
-      "owner": "DeepSeek 4.1 Flash 1214",
-      "evidence": "Alignment is used by rank and gap. Repeated sequences may be expensive, but the end-to-end cost is unknown.",
-      "where": "lsc4fleet/matching/compile_compare.py · aligned / lsc4fleet/matching/search.py · gap",
-      "measure": "Report median and p95 CPU and wall time. Skip caching if end-to-end savings are below 2%.",
-      "depends_on": [],
-      "prompt": "Work in the LSC4 fleet root on profile alignment on repeated instructions. Start with lsc4fleet/matching/compile_compare.py · aligned / lsc4fleet/matching/search.py · gap. Benchmark 64 B through 8 KiB fixtures with repeated opcodes. Measure alignment share of total worker time. Only if material, reuse immutable alignment facts within a trial, preserving decoder context. Differential-test relocation notes, malformed output and branches. Report median and p95 CPU and wall time. Skip caching if end-to-end savings are below 2%. Keep stock match.py EXACT, pinned tools and all source restrictions intact. Use offline tests and opt-in changes. Do not change live settings, claims or workers. Report files changed, tests, limitations and rollback."
-    },
-    {
-      "rank": 12,
-      "id": "M12",
-      "title": "Adapt compile budgets to recent progress",
-      "scope": "2 KiB+",
-      "owner": "Claude 5.5 Sonnet",
-      "evidence": "Ten of 16 Ember-associated large wins reported over 30 builds. Carried work can inflate those counts.",
-      "where": "lsc4fleet/matching/search.py · STRETCH, RISING and work_row",
-      "measure": "Replay against existing Search at equal spend. Count late wins retained, displaced wins, compiles and time per verified match.",
-      "depends_on": [
-        "M02",
-        "M03"
-      ],
-      "prompt": "Audit current stretch and rising limits first. On 2 KiB+ rows use recent material improvements, anchor progress and fresh listings to allocate bounded extra work within user caps. Count carried builds, seeds, probes and variants. Honor time and reply ceilings. Test flat and rising rows, repeats, restarts, tiny budgets and disabled parity. Leave cross-visit scheduling to M06. Replay against existing Search at equal spend. Count late wins retained, displaced wins, compiles and time per verified match. Use offline tests and opt-in changes. Preserve stock match.py EXACT, pinned tools and source restrictions. Leave live workers and settings alone. Report tests, limitations and rollback."
-    },
-    {
-      "rank": 13,
-      "id": "M13",
-      "title": "Get a complete first draft and shorten retries",
-      "scope": "2 KiB+",
-      "owner": "DeepSeek 4.1 Flash 1214",
-      "evidence": "Of 1,788 paired Ember replies reporting exactly 64,000 tokens, 1,771 were empty or malformed. Flash has different output behavior.",
-      "where": "lsc4fleet/matching/search.py · first prompt and retry path",
-      "measure": "Compare with M02 alone on identical cold rows. Track time to first compile and 80% anchor coverage, prompt size, failures and verified wins.",
-      "depends_on": [
-        "M02",
-        "M03"
-      ],
-      "prompt": "For cold 2 KiB+ rows request one complete source using proven calls, exits, stores and control flow. Avoid extra planning calls. After blank or malformed output try a shorter single-file prompt retaining checked target, declarations, best source and missing behavior. Drop stale comparisons. Test uncertain targets, truncation, switches, actual routing and unchanged short and seeded paths. Keep token and compile limits fixed. Leave sectional assembly to M04. Compare with M02 alone on identical cold rows. Track time to first compile and 80% anchor coverage, prompt size, failures and verified wins. Use offline tests and opt-in changes. Preserve stock match.py EXACT, pinned tools and source restrictions. Leave live workers and settings alone. Report tests, limitations and rollback."
-    }
-  ],
-  "contributors": [
-    {
-      "id": "8c26d08d",
-      "sha256": "14e176a5f2b3158d3bc74c36b9ca2f35c8e9201e656ae5d695ed8d6a29c5de9f",
-      "eligibleForRanking": false,
-      "model": "muse-ember-1.1",
-      "attribution": "settings snapshots only",
-      "workers": [
-        "agent-01",
-        "agent-02",
-        "agent-07",
-        "agent-08",
-        "agent-09",
-        "agent-10"
-      ],
-      "attempts": 26448,
-      "bands": [
-        {
-          "minBytes": 1,
-          "maxBytes": 128,
-          "attempted": 1313,
-          "completed": 1312,
-          "exact": 658
-        },
-        {
-          "minBytes": 129,
-          "maxBytes": 512,
-          "attempted": 3004,
-          "completed": 2984,
-          "exact": 1673
-        },
-        {
-          "minBytes": 513,
-          "maxBytes": 1024,
-          "attempted": 1458,
-          "completed": 1400,
-          "exact": 437
-        },
-        {
-          "minBytes": 1025,
-          "maxBytes": 2047,
-          "attempted": 918,
-          "completed": 649,
-          "exact": 130
-        },
-        {
-          "minBytes": 2048,
-          "maxBytes": 4095,
-          "attempted": 305,
-          "completed": 189,
-          "exact": 16
-        },
-        {
-          "minBytes": 4096,
-          "maxBytes": null,
-          "attempted": 85,
-          "completed": 48,
-          "exact": 0
-        }
-      ],
-      "winVisits": [
-        {
-          "addr": "821537B8",
-          "size": 2128,
-          "start_best": -1.0,
-          "runs": 80,
-          "replies": 26,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "821F2360",
-          "size": 2520,
-          "start_best": 0.961,
-          "runs": 179,
-          "replies": 20,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "821C4148",
-          "size": 2244,
-          "start_best": 0.9857,
-          "runs": 162,
-          "replies": 12,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "8227C1F8",
-          "size": 2168,
-          "start_best": 0.9982,
-          "runs": 33,
-          "replies": 9,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "825FF008",
-          "size": 2452,
-          "start_best": 0.9918,
-          "runs": 77,
-          "replies": 2,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "8272D728",
-          "size": 2204,
-          "start_best": -1.0,
-          "runs": 14,
-          "replies": 5,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "82A5F8D0",
-          "size": 2708,
-          "start_best": -1.0,
-          "runs": 24,
-          "replies": 8,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "82725250",
-          "size": 4044,
-          "start_best": 0.8498,
-          "runs": 81,
-          "replies": 27,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "82724790",
-          "size": 2748,
-          "start_best": 0.9881,
-          "runs": 38,
-          "replies": 2,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "82615A80",
-          "size": 3864,
-          "start_best": 0.9938,
-          "runs": 19,
-          "replies": 1,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "82470180",
-          "size": 2340,
-          "start_best": -1.0,
-          "runs": 21,
-          "replies": 10,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "824227F0",
-          "size": 2068,
-          "start_best": 0.969,
-          "runs": 4,
-          "replies": 1,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "828EAD60",
-          "size": 3508,
-          "start_best": 0.9909,
-          "runs": 120,
-          "replies": 22,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "823151D0",
-          "size": 2932,
-          "start_best": 0.9804,
-          "runs": 34,
-          "replies": 3,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "821DC630",
-          "size": 3140,
-          "start_best": 0.9975,
-          "runs": 52,
-          "replies": 2,
-          "final_flags": "/O2"
-        },
-        {
-          "addr": "824CA7F0",
-          "size": 2056,
-          "start_best": 0.961,
-          "runs": 27,
-          "replies": 4,
-          "final_flags": "/O2"
-        }
-      ],
-      "replyPairs": [
-        {
-          "at64000": false,
-          "event": "compile",
-          "count": 7059
-        },
-        {
-          "at64000": true,
-          "event": "empty",
-          "count": 1493
-        },
-        {
-          "at64000": true,
-          "event": "format",
-          "count": 278
-        },
-        {
-          "at64000": false,
-          "event": "repeat",
-          "count": 45
-        },
-        {
-          "at64000": true,
-          "event": "compile",
-          "count": 17
-        },
-        {
-          "at64000": false,
-          "event": "format",
-          "count": 17
-        },
-        {
-          "at64000": false,
-          "event": "banned",
-          "count": 1
-        }
-      ],
-      "firstFiveEvents": {
-        "columns": [
-          "address",
-          "ember",
-          "cappu"
-        ],
-        "unscored": -1,
-        "rows": [
-          [
-            "8266C400",
-            0.4352,
-            -1.0
-          ],
-          [
-            "8261EEC8",
-            0.6111,
-            0.1949
-          ],
-          [
-            "8245FDE0",
-            0.7804,
-            0.2424
-          ],
-          [
-            "822E8998",
-            -1.0,
-            -1.0
-          ],
-          [
-            "8250BCE8",
-            0.7054,
-            0.0116
-          ],
-          [
-            "8249DFD0",
-            -1.0,
-            0.2535
-          ],
-          [
-            "82998860",
-            0.1351,
-            0.0042
-          ]
-        ]
-      }
-    },
-    {
-      "id": "cd4eb496",
-      "sha256": "cbc9920953f177f3190824692d470e270bba69606a67756269ff0670ba6ac9d1",
-      "generated": "2026-12-20T00:05:57Z",
-      "repos": {
-        "cpp": "7f94eb32c12a379a493498944c7582c26dd9c794",
-        "fleet": "403a8a88884918b72af9b5bc15d063d704443f04"
-      },
-      "workers": [
-        {
-          "worker": "w_c70eca6b0f",
-          "current_model": null,
-          "historical_model": null,
-          "addresses": 43,
-          "done": 41,
-          "unique_done": 40,
-          "exact": [
-            "8247C768",
-            "823A05F0",
-            "828FF230"
-          ],
-          "replies": 641,
-          "failures": {
-            "credit_balance_low": 7
-          }
-        },
-        {
-          "worker": "w_e12ce8285e",
-          "current_model": "claude-opus-5-5",
-          "historical_model": null,
-          "addresses": 26,
-          "done": 23,
-          "unique_done": 23,
-          "exact": [
-            "8240C818",
-            "82533230",
-            "82632878",
-            "826588E8",
-            "826EF9F8",
-            "826B4F50",
-            "8295BF58",
-            "8278BCC8",
-            "821A00C8",
-            "82447B88",
-            "82334918"
-          ],
-          "replies": 250,
-          "failures": {
-            "cli_timeout": 10,
-            "cli_malformed_output": 3
-          }
-        }
-      ],
-      "local_overlap": 45,
-      "local_misses_won": [
-        "82334918",
-        "8278BCC8",
-        "82447B88"
-      ],
-      "addresses": 69,
-      "unique_finished": 63,
-      "exact": 14,
-      "bytes": [
-        36,
-        1048
-      ],
-      "search": {
-        "done": 11,
-        "wins": 6,
-        "runs": 240,
-        "replies": 69,
-        "winning_reply_builds": [
-          3,
-          2,
-          1,
-          4,
-          3,
-          1
-        ]
-      },
-      "near_1k": {
-        "done": 13,
-        "wins": 6,
-        "min_initial_rank": 0.8021
-      },
-      "test": [
-        "M05",
-        "M06",
-        "M09"
-      ]
-    }
-  ]
-}</script>
-<script>
-const {tasks,benchmarks}=JSON.parse(document.getElementById('moonshot-data').textContent);
+  {
+   "id": "M03",
+   "pr": 91,
+   "title": "Stop telemetry",
+   "note": "2,089 normal stops, 20 errors, zero length stops. Keep 24K for now."
+  },
+  {
+   "id": "M04",
+   "pr": 97,
+   "title": "Regional assembly",
+   "note": "13 decisions. Six skipped, three skeleton failures, four region failures. Zero complete assemblies."
+  },
+  {
+   "id": "M05",
+   "pr": 102,
+   "title": "Source edits",
+   "note": "134 edit replies from 145 offers. 292 accepted edits and 21 rejected. Median output was 638 tokens for edits and 2,730 for the 11 full files. Flash chose the format."
+  },
+  {
+   "id": "M06",
+   "pr": 100,
+   "title": "Revisit scheduling",
+   "note": "70 repeat visits. Replay deferrals offline and check for delayed wins."
+  },
+  {
+   "id": "M07",
+   "pr": 94,
+   "title": "Tiny families",
+   "note": "No tiny rows overnight. Earlier synthetic tests solved 9 of 12 fixtures without model calls."
+  },
+  {
+   "id": "M08",
+   "pr": 99,
+   "title": "Experiment memory",
+   "note": "43 cross-visit listing repeats detected. Zero builds avoided."
+  },
+  {
+   "id": "M09",
+   "pr": 95,
+   "title": "Focused variants",
+   "note": "Compare wins within 10 and 60 builds on identical near misses."
+  },
+  {
+   "id": "M10",
+   "pr": 98,
+   "title": "Structural challengers",
+   "note": "37 challenger turns across 16 latest results."
+  },
+  {
+   "id": "M11",
+   "pr": 90,
+   "title": "Alignment profiling",
+   "note": "Earlier replay found zero duplicate cache misses. Defer extra caching."
+  },
+  {
+   "id": "M12",
+   "pr": 101,
+   "title": "Adaptive budgets",
+   "note": "Three visits used 14 extra builds in total. None reached EXACT."
+  },
+  {
+   "id": "M13",
+   "pr": 96,
+   "title": "Compact drafts",
+   "note": "Of 22 latest results with fallback telemetry, 12 restored full context after failed builds. Seven of those later compiled."
+  }
+ ],
+ "benchmarks": []
+}
+</script><script>
+const el=id=>document.getElementById(id);
+const {tasks,benchmarks,run}=JSON.parse(el('moonshot-data').textContent);
+for(const group of run.groups){
+ const row=el('groups').insertRow();
+ for(const value of group)row.insertCell().textContent=value;
+}
 function scoreboard(tasks,trial){
  const ids=new Set(tasks.map(t=>t.id));
  const check=ok=>{if(!ok)throw Error('Invalid benchmark. Check cohort, IDs, elapsed seconds and addresses.')};
@@ -871,60 +207,48 @@ function scoreboard(tasks,trial){
  }
  return {rows,combined,control,size:targets.size};
 }
-const el=id=>document.getElementById(id);
 const fmt=(value,suffix='')=>value==null?'—':(value>0?'+':'')+value.toFixed(2)+suffix;
 function renderResults(trial){
  let board;
  try{board=scoreboard(tasks,trial)}
  catch(error){el('sample').textContent=error.message;board=scoreboard(tasks);trial=null}
  const {rows,combined,control,size}=board;
- el('measured').textContent=rows.filter(r=>r.result).length+' / '+rows.length;
- el('controlRate').textContent=control?.rate.toFixed(2)??'—';
- el('combinedRate').textContent=combined?.rate.toFixed(2)??'—';
- el('lift').textContent=fmt(combined?.pct,'%');
- el('delta').textContent=combined?fmt(combined.diff)+' EXACT / hour':'Awaiting combined run';
- if(trial)el('sample').textContent=trial.label+' · '+size+' targets · '+control.exact.size+' control wins · '+trial.evidence;
- el('standings').replaceChildren();el('total').replaceChildren();
- function row(parent,title,r,rank,id){
-  const tr=document.createElement('tr');
-  const cells=[rank??'—',title,r?.count??'—',r?r.gained+' / '+r.lost:'—',
-   r?.rate.toFixed(2)??'—',fmt(r?.diff),r?fmt(r.pct,'%'):'Unmeasured'];
-  cells.forEach((value,i)=>{
-   const cell=document.createElement(i===1?'th':'td');
-   if(i===1&&id){
-    const link=document.createElement('a');link.href='#'+id;link.textContent=value;cell.append(link);
-   }else cell.textContent=value;
-   if(i===5&&r?.diff)cell.className=r.diff>0?'gain':'loss';
-   tr.append(cell);
-  });
-  el(parent).append(tr);
+
+ if(trial)el('sample').textContent=trial.label+' · '+size+' targets · Control '+control.rate.toFixed(2)+' EXACT/h · '+trial.evidence;
+ el('standings').replaceChildren();
+ el('total').replaceChildren();
+ function row(parent,title,r,rank,task){
+  const tr=parent.insertRow();
+  tr.insertCell().textContent=rank??'—';
+  const label=document.createElement('th');
+  tr.append(label);
+  if(task){
+   tr.id=task.id;
+   const box=document.createElement('details'),summary=document.createElement('summary'),link=document.createElement('a');
+   summary.textContent=title;
+   link.href='https://github.com/MaliceDevelops/lsc4-fleet/pull/'+task.pr;
+   link.textContent='PR #'+task.pr;
+   box.append(summary,task.note+' ',link);
+   label.append(box);
+  }else label.textContent=title;
+  for(const value of [r?.count,r&&r.gained+' / '+r.lost,r?.rate.toFixed(2),fmt(r?.diff),fmt(r?.pct,'%')])
+   tr.insertCell().textContent=value??'—';
  }
- for(const {task,result,place} of rows)row('standings',task.id+' · '+task.title,result,place,task.id);
- row('total',combined?'Combined · '+trial.combined.enabled.join(' + '):'Combined total',combined);
+ for(const {task,result,place} of rows)row(el('standings'),task.id+' · '+task.title,result,place,task);
+ row(el('total'),combined?'Combined · '+trial.combined.enabled.join(' + '):'Combined total',combined);
 }
-benchmarks.forEach((trial,i)=>el('cohort').add(new Option(trial.label,i)));
-el('picker').hidden=benchmarks.length<2;
-el('cohort').selectedIndex=benchmarks.length-1;
-el('cohort').onchange=()=>renderResults(benchmarks[el('cohort').selectedIndex]);
+const picker=el('cohort');
+benchmarks.forEach((trial,i)=>picker.add(new Option(trial.label,i)));
+picker.hidden=benchmarks.length<2;
+picker.selectedIndex=benchmarks.length-1;
+picker.onchange=()=>renderResults(benchmarks[picker.selectedIndex]);
+el('sample').textContent='Awaiting a paired benchmark. The overnight run shows how often features ran and where they failed.';
 renderResults(benchmarks.at(-1));
-const bar=document.getElementById('filters');
-bar.hidden=false;
-function show(scope){
- for(const t of tasks) document.getElementById(t.id).hidden=scope!=='All'&&t.scope!==scope&&!(t.scope==='Both sizes'&&scope!=='Fleet');
- for(const button of bar.children)button.setAttribute('aria-pressed',String(button.textContent===scope));
+function reveal(){
+ const target=el(location.hash.slice(1));
+ const box=target?.querySelector('details');
+ if(box){box.open=true;target.scrollIntoView()}
 }
-for(const scope of ['All','2 KiB+','Small','Fleet']){
- const b=document.createElement('button');b.textContent=scope;b.onclick=()=>show(scope);bar.append(b);
-}
-show('All');
-document.addEventListener('click',event=>{if(event.target.closest('a[href^="#M"]'))show('All')});
-for(const t of tasks){
- const box=document.getElementById(t.id).querySelector('details');
- const b=document.createElement('button');b.textContent='Copy prompt';
- b.onclick=async()=>{try{await navigator.clipboard.writeText(t.prompt);b.textContent='Copied'}catch{
- const range=document.createRange();range.selectNodeContents(box.querySelector('.prompt'));
- const sel=window.getSelection();sel.removeAllRanges();sel.addRange(range);b.textContent='Selected · copy manually'}
- setTimeout(()=>b.textContent='Copy prompt',2500)};
- box.append(b);
-}
+addEventListener('hashchange',reveal);
+reveal();
 </script></body></html>
