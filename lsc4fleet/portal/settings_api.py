@@ -3,7 +3,7 @@ hide, program and map OKs, the long jobs (set up, check, test an agent, dry run)
 the fleet."""
 import hashlib, json, os, re, subprocess, threading, time
 from lsc4fleet.core import acls, browsers, config, function_sizes, pinning, runner
-from lsc4fleet.matching import cli_limits, litellm_proxies, stack_search
+from lsc4fleet.matching import claude_accounts, cli_limits, litellm_proxies, stack_search
 from lsc4fleet.batches import tools_hold
 from lsc4fleet.portal import page_state, sessions
 from lsc4fleet.map import board_payload, map_commands, map_keylock, map_pairing
@@ -218,7 +218,8 @@ def drop_key(agent, name):
 
 AGENT_FIELDS = ('preset', 'connect', 'base_url', 'api_model', 'model', 'litellm_model', 'litellm_params',
                 'max_tokens', 'jobs', 'batch', 'enabled', 'helps', 'loop', 'harness_profile', 'runs', 'early_stop', 'max_bytes', 'pr_rows',
-                'ramp', 'rolling', 'cpu_preflight', 'stack_search', 'cli_session', 'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',
+                'ramp', 'rolling', 'cpu_preflight', 'stack_search', 'cli_session', 'claude_alias',
+                'share_near', 'near_pct', 'near_priority', 'adaptive', 'stream', 'effort',
                 'usd_per_hour', *HELP)
 
 
@@ -230,7 +231,7 @@ def _updated_agent(agent, patch):
     for key in ('enabled', 'rolling', 'adaptive', 'share_near', 'stream', 'cpu_preflight', 'cli_session'):
         if key in patch and not isinstance(patch[key], bool):
             raise ValueError('%s: %s must be true or false.' % (agent['name'], key))
-    for key in ('api_model', 'model', 'litellm_model', 'base_url', 'preset', 'connect', 'helps'):
+    for key in ('api_model', 'model', 'litellm_model', 'base_url', 'preset', 'connect', 'helps', 'claude_alias'):
         if key in patch and not isinstance(patch[key], str):
             raise ValueError('%s: %s must be text.' % (agent['name'], key))
     result = {**agent, **patch}
@@ -379,6 +380,7 @@ def _save_settings(new):
                 # Preserve unmentioned settings, including hand-edited options and key references.
                 fields = set(updates[name])
                 b = {**{k: v for k, v in old[name].items() if k not in fields}, **{k: v for k, v in b.items() if k in fields}}
+            claude_accounts.apply(b, old.get(name, {}))
             agents.append(b)
         for a, b in zip(new['agents'], agents):
             before = old.get(b['name'], {})

@@ -4,7 +4,7 @@ import json, os, subprocess, threading, time
 from datetime import datetime, timezone
 from lsc4fleet.core import config, pinning
 from lsc4fleet.portal import page_state, sessions
-from lsc4fleet.matching import cli_agents, cli_limits
+from lsc4fleet.matching import claude_accounts, cli_agents, cli_limits
 
 
 MUSE_FREE_UNTIL = datetime(2026, 12, 16, 7, 59, tzinfo=timezone.utc).timestamp()  # muse-ember-1.1 free until 2026-12-15 23:59 PT
@@ -147,7 +147,10 @@ def usage():
         except Exception as e:
             u[name] = {'err': str(e)}
             subs.append(_entry('codex-cli', 'Codex', None, 'Codex CLI', now, [], cut, error=str(e)))
-    for name, (home, cfg) in sessions.CLAUDE_HOMES.items():
+    claudes = [(name, home, cfg, {}) for name, (home, cfg) in sessions.CLAUDE_HOMES.items()]
+    claudes += [('Claude (%s)' % alias, home, home + '/.claude.json', {'claude_dir': home, 'claude_alias': alias})
+                for home, alias in claude_accounts.named(s.get('agents', [])).items()]
+    for name, home, cfg, extra in claudes:
         cut = cuts['claude-cli']
         try:
             cl = claude_limits(home, cfg)
@@ -155,12 +158,12 @@ def usage():
             continue   # not used on this PC
         except Exception as e:
             u[name] = {'err': str(e)}
-            subs.append(_entry('claude-cli', 'Claude', None, 'Claude Code', now, [], cut, error=str(e)))
+            subs.append(_entry('claude-cli', name, None, 'Claude Code', now, [], cut, error=str(e)))
             continue
         u[name] = cl
-        hold = cli_limits.paused({'connect': 'claude-cli'})
+        hold = cli_limits.paused({'connect': 'claude-cli', **extra})
         at = cl.get('read') or now
-        subs.append(_entry('claude-cli', 'Claude', cl.get('plan'), cl.get('src') or 'Claude Code', at,
+        subs.append(_entry('claude-cli', name, cl.get('plan'), cl.get('src') or 'Claude Code', at,
                            _from_claude(cl, cut, now), cut, hold))
     if 'agy-cli' in conns:
         cut = cuts['agy-cli']

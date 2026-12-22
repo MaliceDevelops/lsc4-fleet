@@ -17,36 +17,37 @@ PREFIX = 'lsc4-row-'
 NEEDS = {'--session-id', '--resume', '--system-prompt-file'}
 STALE = 2 * 86400   # seconds after which a session folder nobody deleted is a killed fleet's
 LOCAL = threading.local()   # .on: this thread works on a row; .session: its open one
-SWEPT = threading.Lock()   # taken once a process, by the first session
+SWEPT, SWEEP = set(), threading.Lock()   # the accounts (config folders) this process has swept, each by its first session
 
 
-def projects():
-    """Where Claude Code saves sessions: one folder for each folder it was started in."""
-    return os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'projects')
+def projects(home=''):
+    """Where Claude Code saves sessions: one folder for each folder it was started in. home: an extra account's config
+    folder (claude_accounts)."""
+    return os.path.join(home or os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'projects')
 
 
-def saved(folder):
+def saved(folder, home=''):
     """The folders under projects() named after a working folder of ours: its path with every odd character a dash."""
     name = re.sub(r'[^A-Za-z0-9]', '-', folder)
-    return [p for p in glob.glob(os.path.join(glob.escape(projects()), '*-' + name)) if os.path.isdir(p)]
+    return [p for p in glob.glob(os.path.join(glob.escape(projects(home)), '*-' + name)) if os.path.isdir(p)]
 
 
-def sweep(now=None):
-    for p in glob.glob(os.path.join(glob.escape(projects()), '*-%s*' % PREFIX)):
+def sweep(now=None, home=''):
+    for p in glob.glob(os.path.join(glob.escape(projects(home)), '*-%s*' % PREFIX)):
         with contextlib.suppress(OSError):
             if (now or time.time()) - os.path.getmtime(p) > STALE:
                 shutil.rmtree(p, ignore_errors=True)
 
 
 class Session:
-    def __init__(self, key, system):
-        self.key, self.id, self.sent = key, str(uuid.uuid4()), []
+    def __init__(self, key, system, home=''):
+        self.key, self.id, self.sent, self.home = key, str(uuid.uuid4()), [], home
         self.cwd = tempfile.mkdtemp(prefix=PREFIX)
         self.system = Path(self.cwd, 'system.txt')
         self.system.write_text(system, encoding='utf-8', newline='\n')
 
     def close(self):
-        for p in (*saved(os.path.basename(self.cwd)), self.cwd):
+        for p in (*saved(os.path.basename(self.cwd), self.home), self.cwd):
             shutil.rmtree(p, ignore_errors=True)
 
 
@@ -75,18 +76,21 @@ def usable(b, caps, messages):
             and len(messages) > 1 and messages[0]['role'] == 'system' and messages[-1]['role'] == 'user')
 
 
-def start(cmd, messages, transcript):
+def start(cmd, messages, transcript, home=''):
     """(cmd for a session, the text to send, the session, whether it was open already). transcript: cli_agents.transcript,
-    for a new session that begins in the middle of a conversation."""
+    for a new session that begins in the middle of a conversation. home: an extra account's config folder."""
     cmd, now = list(cmd), [(m['role'], m['content']) for m in messages]
-    key = tuple(cmd[:1] + [x for x in cmd if x.startswith('--model=')])
+    key = tuple(cmd[:1] + [home] + [x for x in cmd if x.startswith('--model=')])
     s = getattr(LOCAL, 'session', None)
     resumed = bool(s and s.key == key and len(now) == len(s.sent) + 1 and now[:-1] == s.sent)
     if not resumed:
         end()
-        if SWEPT.acquire(blocking=False):
-            sweep()
-        s = LOCAL.session = Session(key, messages[0]['content'])
+        with SWEEP:
+            fresh = home not in SWEPT
+            SWEPT.add(home)
+        if fresh:
+            sweep(home=home)
+        s = LOCAL.session = Session(key, messages[0]['content'], home)
     cmd.remove('--no-session-persistence')
     at = cmd.index('--system-prompt')
     cmd[at:at + 2] = ['--system-prompt-file', str(s.system), *(['--resume', s.id] if resumed else ['--session-id', s.id])]

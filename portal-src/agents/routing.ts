@@ -23,7 +23,8 @@ function models(view: WorkersView) {
 }
 
 function agentForm(agent: AgentNow, view: WorkersView): string {
-  const peers = view.agents.filter(a => a.connect === 'claude-cli' && a.name !== agent.name);
+  const peers = view.agents.filter(a => a.connect === 'claude-cli' && a.name !== agent.name &&
+    (a.account ?? '') === (agent.account ?? ''));
   const link = `settings.html${demo ? '?demo' : ''}#edit/${encodeURIComponent(agent.name)}`;
   const shared = agent.connect === 'claude-cli' && peers.length
     ? `<p class="sharedLogin">Shares the Claude CLI sign-in and subscription limits with ${esc(peers.map(a => a.name).join(', '))}.</p>` : '';

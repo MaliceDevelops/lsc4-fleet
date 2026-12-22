@@ -72,6 +72,14 @@ test('a second Claude model has its own name, uses the same connection and gets 
   assert.doesNotMatch(html, /value="opus"/);
 });
 
+test('another model on an extra Claude account stays on that account', () => {
+  const preset = { connect: 'claude-cli', api_model: 'claude-opus-5-6' };
+  const extra = newAgent('claude-cli', preset, new Set(), 'claude-sonnet-5-6', 'claude-work');
+  assert.equal(extra.claude_alias, 'claude-work');
+  assert.equal('claude_alias' in newAgent('claude-cli', preset, new Set()), false);
+  assert.equal(fieldDefaults(extra, preset).claude_alias, '');
+});
+
 test('routing previews include the owner between the first try and escalation', () => {
   assert.deepEqual(routeOrder('opus', { first: 'fable' }), ['fable', 'opus']);
   assert.deepEqual(routeOrder('opus', { miss: 'fable' }), ['opus', 'fable']);
