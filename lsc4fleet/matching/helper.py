@@ -414,7 +414,7 @@ def step(ag, w):
         note(w, 'waiting for a close miss of %s' % ag.name.capitalize())
     if holds.on_hold() or not pick(ag, w, take=False):
         return 15
-    if pause := cli_limits.paused(harness.BACKENDS[w]):
+    if pause := cli_limits.recheck(harness.BACKENDS[w]):
         note(w, pause)
         return 30
     if low := too_little(w):

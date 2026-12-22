@@ -241,7 +241,7 @@ class SubscriptionView(unittest.TestCase):
                                    {'name': 'o', 'connect': 'opencode-cli', 'api_model': ''}],
                         'usage_cutoffs': {'claude-cli': {'five': 15}}}
             codex = {'plan': 'Plus', 'windows': [{'pct': 25, 'resets': 1800005000, 'mins': 10080}, None]}
-            quota = lambda b: (dict(five=70, week=80, resets=0, week_resets=0) if b['connect'] == 'agy-cli' else
+            quota = lambda b, wait: (dict(five=70, week=80, resets=0, week_resets=0) if b['connect'] == 'agy-cli' else
                                dict(five=90, week=91, month=92, resets=0, week_resets=0, month_resets=0,
                                     limited={}, plan='Personal', src='OpenCode CLI', at=99))
             with patch.object(usage_limits.config, 'load', return_value=settings), \

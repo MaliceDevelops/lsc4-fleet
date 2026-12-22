@@ -182,7 +182,7 @@ def worker(ag, key):
     while True:
         while 'cpp' in holds.on_hold():   # no compiles while the C++ team's changed tools/ waits for your OK (a Rust one: no claims)
             time.sleep(30)
-        if pause := cli_limits.paused(harness.BACKENDS[key]):
+        if pause := cli_limits.recheck(harness.BACKENDS[key]):
             last_pause = pause
             if common.ACTIVITY.get(ag.name, [''])[0] != pause:
                 common.doing(ag, pause)

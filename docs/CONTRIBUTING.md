@@ -78,6 +78,7 @@ The fleet, `lsc4fleet/`, one job per file, in six folders. Each names another's 
 | `harness.py` | Matching one row: the model writes C++, `tools/match.py` compiles it, the verdict goes back |
 | `model_calls.py`, `cli_agents.py` | Asking the model: over HTTP, or through the Codex, OpenCode and Antigravity CLIs |
 | `claude_accounts.py` | Extra Claude accounts: from an agent's `claude_alias` to the config folder its CLI runs with |
+| `claude_usage.py` | Claude's 5-hour and weekly use, from Claude Code's own `/usage` |
 | `provider.py` | What some model providers need beyond one plain request |
 | `litellm_proxies.py` | The LiteLLM proxies some workers need, in a venv of their own |
 | `compile_compare.py`, `harness_feedback.py` | A compile's verdict, what lines up with the game, and the feedback the model gets |
