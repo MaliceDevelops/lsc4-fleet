@@ -31,7 +31,7 @@ class Bundle(unittest.TestCase):
         self.assertEqual(pinning.root(d + '/' + PROGRAM), d)   # hashes and clean-up cover the copy, not just MacOS/
 
     def test_only_its_programs_need_a_signature(self):
-        with mock.patch.object(pinning, 'signers', return_value={}) as signers:
+        with mock.patch.object(pinning, 'signers', return_value={}) as signers, mock.patch.object(pinning.os, 'name', 'posix'):
             pinning.unsigned('claude', 'base', [PROGRAM, *REST])
         self.assertEqual(signers.call_args[0][0], ['base/' + PROGRAM])
 
