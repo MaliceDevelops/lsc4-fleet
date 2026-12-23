@@ -29,7 +29,7 @@ type TextField = typeof TEXT_FIELDS[number];
 
 /** The fields shown as on/off switches. */
 const SWITCH_FIELDS = [
-  'enabled', 'share_near', 'stream', 'adaptive', 'rolling', 'cpu_preflight', 'cli_session',
+  'enabled', 'share_near', 'stream', 'adaptive', 'rolling', 'cpu_preflight', 'cli_session', 'register_search',
 ] as const satisfies readonly (keyof AgentSettings)[];
 type SwitchField = typeof SWITCH_FIELDS[number];
 
@@ -120,6 +120,9 @@ const hints: Record<TextField | SwitchField | 'connect', string> = {
   stack_search: 'When the model gives up on a function, try thousands of small code changes on its best version, using ' +
     'only this PC. No model calls. Quick finds about 7 in 10 of what Standard finds, for a third of the work. Thorough ' +
     'runs Standard twice, in another order. The CPU share is set under You and your files.',
+  register_search: 'After a miss where only saved registers (r14 to r31) are swapped, search again in a way that ' +
+    'follows how the compiler picks registers. No model calls; at most four minutes, on the CPU share set under You ' +
+    'and your files and at least two cores. Windows only, and not in the Docker sandbox.',
   cli_session: 'Keep one Claude chat open per function instead of sending the whole conversation again for every reply. ' +
     'Claude sees the same messages, and most of them are billed as cached input. Claude Code saves each chat on this PC ' +
     'while the function runs; Fleet deletes it afterwards.',
@@ -240,6 +243,7 @@ function runSettings(agent: AgentSettings, preset: Preset | undefined, cli: bool
       ['off', 'Off'], ['quick', 'Quick (1,000 compiles)'], ['standard', 'Standard (3,000 compiles)'],
       ['thorough', 'Thorough (Standard twice, other order)'],
     ]) : '',
+    loop ? switchHtml(agent, 'register_search', 'Register search on misses') : '',
     agent.connect === 'claude-cli' && loop ? switchHtml(agent, 'cli_session', 'One chat per function (beta)') : '',
     variants ? fieldHtml(agent, 'runs', 'Compile limit per function', 'type="number" min="1" max="1000"') : '',
     variants && !helper ? fieldHtml(agent, 'early_stop', 'Stop after stalled tries', 'type="number" min="0" max="1000"') : '',
@@ -394,6 +398,11 @@ function describeFields(form: HTMLElement, agent: AgentSettings, view: SettingsV
     const prefix = key === 'api_model' && agent.connect.endsWith('-cli') ? 'Preset default' : 'Default';
     query('.defaultHint', HTMLElement, label).textContent =
       prefix + ' \u00b7 ' + defaultLabel(agent, key, value, option ?? undefined);
+  }
+  const registers = form.querySelector<HTMLInputElement>('[data-k="register_search"]');
+  if (registers && view.registers_off) {   // (its saved choice stays: a disabled box keeps its tick)
+    registers.disabled = true;
+    query('.defaultHint', HTMLElement, registers.closest<HTMLElement>('.f')!).textContent = view.registers_off;
   }
   updateRunStatus(form);
   query('.runOptions', HTMLElement, form).addEventListener('input', () => updateRunStatus(form));

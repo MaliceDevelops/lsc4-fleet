@@ -360,6 +360,7 @@ def workers(s=None):
                      runs=int(a.get('runs') or 0), early_stop=int(a.get('early_stop') or 0), local_tries=int(a.get('local_tries', 0)),
                      cpu_preflight=a.get('cpu_preflight', True) is True,
                      stack_search=a.get('stack_search', ''),   # stack_search.level: '' its default
+                     register_search=a.get('register_search') is True,   # stack_search._registers
                      cli_session=a.get('cli_session') is True,   # claude_sessions.py
                      claude_alias=a.get('claude_alias', ''), claude_dir=a.get('claude_dir', ''),   # claude_accounts.py
                      rolling=a.get('rolling') is True, pr_rows=int(a.get('pr_rows') or 0),   # rolling_claims.advance

@@ -58,6 +58,7 @@ it, with or without Docker.
 | Setting | Where | Choices |
 |---|---|---|
 | **Deep search on misses** (`stack_search`) | each agent's Run settings | `off`; `quick`, 1,000 compiles; `standard`, 3,000 (default); `thorough`, two passes of 3,000 in different orders |
+| **Register search on misses** (`register_search`) | each agent's Run settings | off (default) or on |
 | **CPU for deep search** (`stack_cpu`) | You and your files | `auto`, a quarter of your cores and at most 8 (default); `25`, `50` or `75` percent |
 
 Of 38 matches `stack.py` found, 26 came within 1,000 compiles and 37 within 3,000. On 6 cores of one PC, 1,000 compiles
@@ -72,7 +73,12 @@ took about 10 seconds, or 35 in Docker.
 - Only an EXACT source is used, and only after Fleet's own source checks and a normal compile agree. The PR names it and
   asks for a read, because such a source can be odd code. A source that only came closer is not kept; the near miss's
   `tried:` lines say what the search reached.
-- The same source isn't searched twice, unless `stack.py` itself changed.
+- The same source isn't searched twice, unless `stack.py`, `reword.py` or the rewordings changed.
+- A register search (`stack.py --registers`) follows a miss only where `match.py` says swapped saved registers (r14 to r31) are
+  what is left, about 1 in 13 open near misses. It watches how the compiler ranks its registers and closed 6 such functions
+  in the C++ repository, each within 2,100 compiles. Fleet gives it 4,000 compiles, 4 minutes and at least 2 cores, after
+  the deep search or without it (`stack_search` off). It uses a Windows debugger on `cl.exe`, so it needs Windows and compiles
+  on this PC: with the Docker sandbox on, the switch is greyed out.
 
 ### What closed each match
 

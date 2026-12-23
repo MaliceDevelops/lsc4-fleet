@@ -19,6 +19,7 @@ WANT = stock.GAME
 NEAR = [*WANT[:3], 'li r6, 5', WANT[-1]]
 SEED = 'void f() {\n    consume(1);\n}'
 FIXED = 'void f() {\n    consume(2);\n}'
+SWAPPED = 'next: saved registers (reg_saved 7) -> python tools/stack.py --registers --file 82000004 x.cpp'
 
 
 def found(status='EXACT', text=FIXED, **more):
@@ -39,16 +40,19 @@ class LastTry(unittest.TestCase):
         with open(self.wt + '/tools/stack.py', 'w', encoding='utf-8') as f:
             f.write(text)
 
-    def go(self, *answers, level='standard', src=SEED, verdict=True, was=NEAR, lock=None, flags='/O2'):
+    def go(self, *answers, level='standard', src=SEED, verdict=True, was=NEAR, lock=None, flags='/O2', registers=None, swapped=False):
         answers = list(answers)
 
         def stack(wt, addr, text, args, cores, secs, s=None):
-            self.runs.append(dict(zip(args[::2], args[1::2])))
+            self.runs.append(dict(zip(args[::2], args[1::2]), cores=cores, registers=args[-1] == '--registers'))
             return subprocess.CompletedProcess([], 0, answers.pop(0) + '\n', '')
 
         def build(wt, text, addr, sym, flags):
             return stock.compiled(stock.listing(WANT if verdict and 'consume(2)' in text else NEAR, WANT))
-        out = stock.compiled(stock.listing(was, WANT))
+        listing = stock.listing(was, WANT)
+        if swapped:   # match.py's advice stands just above its verdict
+            listing = SWAPPED + '\n' + listing
+        out = stock.compiled(listing)
         best = compile_compare.rank(out), src, 'Sub_' + ADDR, flags, out
         with (patch.object(config, 'STATE', self.state.name.replace('\\', '/')), patch.object(config, 'load', return_value={}),
               patch.object(pinning, 'compiler_changed', return_value=''), patch.object(runner, 'stack', stack),
@@ -57,7 +61,7 @@ class LastTry(unittest.TestCase):
               patch.object(compile_compare, 'team_refused', return_value=''),
               patch.object(stack_search.model_calls, 'log_event', lambda a, what, *r, **k: self.events.append(what))):
             return best, *stack_search.last_try(types.SimpleNamespace(wt=self.wt, worker='w', issue=1), ('1', ADDR, 64, ''),
-                                                best, {'stack_search': level} if level else {})
+                                                best, {k: v for k, v in (('stack_search', level), ('register_search', registers)) if v})
 
     def test_an_exact_source_that_fleet_confirms_wins(self):
         _, best, more = self.go(found())
@@ -115,6 +119,69 @@ class LastTry(unittest.TestCase):
             f.write('changed')
         stack_search._passes(self.wt, ADDR, 'int f();', done=1)
         self.assertEqual(stack_search._passes(self.wt, ADDR, 'int f();'), 1)
+
+    def register_tool(self):
+        self.tool('"--json" "--registers"')
+        with open(self.wt + '/tools/stack_registers.py', 'w', encoding='utf-8') as f:
+            f.write('one')
+
+    @patch.object(stack_search, 'registers_off', lambda s=None: '')
+    def test_a_register_search_follows_a_miss_when_it_is_on(self):
+        self.register_tool()
+        _, best, more = self.go(found('no'), found(), registers=True, swapped=True)
+        self.assertEqual([r['registers'] for r in self.runs], [False, True])
+        self.assertEqual(self.runs[1]['--budget'], str(stack_search.REGISTER_BUDGET))
+        self.assertGreaterEqual(self.runs[1]['cores'], 2)
+        self.assertEqual((best[1], more['stack'], more['stack_compiles']), (FIXED, ['constref a'], 1400))
+
+    @patch.object(stack_search, 'registers_off', lambda s=None: '')
+    def test_a_register_search_only_when_asked_and_only_for_swapped_registers(self):
+        self.register_tool()
+        for i, kw in enumerate((dict(swapped=True), dict(registers=True), dict(registers='yes', swapped=True))):
+            with self.subTest(kw=kw):
+                self.runs.clear()
+                self.go(found('no'), src=SEED + '// %d' % i, **kw)
+                self.assertEqual([r['registers'] for r in self.runs], [False])
+
+    @patch.object(stack_search, 'registers_off', lambda s=None: '')
+    def test_a_register_search_needs_no_deep_search(self):
+        self.register_tool()
+        far = [*WANT, *['nop'] * stack_search.MAX_COST]   # (match.py's advice decides here, not how far off it is)
+        for level, was in (('off', NEAR), ('standard', far)):
+            with self.subTest(level=level):
+                self.runs.clear()
+                _, _, more = self.go(found('no'), level=level, was=was, registers=True, swapped=True, src=SEED + '// ' + level)
+                self.assertEqual([r['registers'] for r in self.runs], [True])
+                self.assertIn('stack.py --registers', more['stack_note'])
+
+    @patch.object(stack_search, 'registers_off', lambda s=None: '')
+    def test_the_same_source_gets_one_register_search(self):
+        self.register_tool()
+        self.go(found('no'), found('no'), registers=True, swapped=True)
+        self.go(registers=True, swapped=True)
+        self.assertEqual(len(self.runs), 2)
+        with open(self.wt + '/tools/stack_registers.py', 'w', encoding='utf-8') as f:
+            f.write('two')
+        self.go(found('no'), registers=True, swapped=True)   # a new register search, the same deep search
+        self.assertEqual([r['registers'] for r in self.runs], [False, True, True])
+
+    def test_where_a_register_search_cannot_run(self):
+        self.register_tool()
+        for why in ('nt', 'posix'):
+            boxed = 'box' if why == 'nt' else ''
+            with (self.subTest(why=why), patch.object(stack_search, 'WINDOWS', why == 'nt'),
+                  patch.object(runner, 'boxed', return_value=boxed)):
+                self.assertTrue(stack_search.registers_off({}))
+                self.runs.clear()
+                self.go(found('no'), registers=True, swapped=True, src=SEED + '// ' + why)
+                self.assertEqual([r['registers'] for r in self.runs], [False])
+        with patch.object(stack_search, 'WINDOWS', True), patch.object(runner, 'boxed', return_value=''):
+            self.assertEqual(stack_search.registers_off({}), '')
+
+    @patch.object(stack_search, 'registers_off', lambda s=None: '')
+    def test_an_older_cpp_repo_has_no_register_search(self):
+        self.go(found('no'), registers=True, swapped=True)
+        self.assertEqual([r['registers'] for r in self.runs], [False])
 
     def test_a_source_with_all_its_passes_done_is_logged_as_skipped(self):
         self.go(found('no'))
