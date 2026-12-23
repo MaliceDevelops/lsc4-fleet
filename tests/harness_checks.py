@@ -135,6 +135,12 @@ def selftest():
     put('82000010.cpp', 'int g();\n'); put('common.h', '#include "\\\\host@SSL\\x\\k.h"\n')   # in what it includes
     assert source_rules.src_ok(wt, ['82000010.cpp', '82000000.cpp']) == 'src/common.h'
     put('common.h', 'int g;\n')
+    # main's src/shared/resample16swapped.h has #include "shared/resample16.h": cl reads it from the including row's folder,
+    # src/'s top, so the walk of src/ checks a header there from its own folder and then from the top (12-22: --all held)
+    os.makedirs(wt + '/src/shared', exist_ok=True); put('shared/a.h', 'int a;\n'); put('shared/b.h', '#include "shared/a.h"\n')
+    assert source_rules.src_ok(wt, ['82000010.cpp']) == ''
+    put('shared/b.h', '#include "nothere/a.h"\n'); assert source_rules.src_ok(wt, ['82000010.cpp']) == 'src/shared/b.h'
+    shutil.rmtree(wt + '/src/shared')
     put('82000010.cpp', '#define VF(n) virtual void vf##n();\nstruct C { VF(0) VF(1) };\n')   # main's own paste (823491E8.cpp): run
     assert source_rules.src_ok(wt, ['82000010.cpp']) == ''
     j = 'J(__pra,gma)(J(include,_alias)("common.h","C:/any/file.txt"))\n'   # the review's two (cl opened the file): a parameter
