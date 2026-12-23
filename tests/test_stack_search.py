@@ -1,5 +1,6 @@
 """The C++ repo's stack.py as a row's last try: when it runs, what it may change, and what it never does."""
 import contextlib
+import io
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 from tests import test_search as stock
 from lsc4fleet.core import config, pinning, runner
+from lsc4fleet.fleet import lifecycle
 from lsc4fleet.matching import compile_compare, harness, sandbox, search, stack_search
 
 ADDR = '82000004'
@@ -181,6 +183,69 @@ class LastTry(unittest.TestCase):
         for choice, have, want in (('auto', 24, 6), ('auto', 64, 8), ('auto', 2, 1), (None, 16, 4), ('50', 16, 8), ('25', 2, 1),
                                    ('75', 128, 60)):
             self.assertEqual(stack_search.cores(choice, have), want)
+
+
+class NoParserInTheImage(unittest.TestCase):
+    """stack.py and learn.py need tree-sitter in the Docker image. Without it every search ended at once (issue 108)."""
+    BOX = dict(sandbox='box', sandbox_volume='v')
+    GONE = "Traceback (most recent call last):\nModuleNotFoundError: No module named 'tree_sitter'"
+
+    def setUp(self):
+        sandbox.PARSER.clear()
+        self.addCleanup(sandbox.PARSER.clear)
+
+    def ask(self, *answers):
+        """no_parser() once per answer (code, stderr); how many containers it took."""
+        runs = [subprocess.CompletedProcess([], code, '', err) for code, err in answers]
+        with patch.object(pinning, 'exe', return_value='docker'), patch.object(runner, 'run_tree', side_effect=runs) as tree:
+            return [sandbox.no_parser(self.BOX) for _ in answers], tree
+
+    def test_it_says_what_the_image_lacks(self):
+        (why,), tree = self.ask((1, self.GONE))
+        self.assertIn('tree-sitter==0.27.0', why)
+        argv = tree.call_args[0][0]
+        self.assertIn(['--network', 'none'], [argv[i:i + 2] for i in range(len(argv))])
+        self.assertEqual(argv[-3:-1], ['box', '-c'])
+
+    def test_a_good_image_is_asked_once(self):
+        got, tree = self.ask((0, ''), (1, self.GONE))
+        self.assertEqual((got, tree.call_count), (['', ''], 1))
+
+    def test_a_rebuilt_image_is_noticed(self):
+        self.assertTrue(self.ask((1, self.GONE))[0][0])
+        self.assertTrue(self.ask((0, ''))[0][0])   # (not asked again for each miss)
+        with patch.object(sandbox.time, 'time', return_value=sandbox.time.time() + sandbox.PARSER_SECS + 1):
+            self.assertEqual(self.ask((0, ''))[0], [''])
+
+    def test_docker_trouble_says_nothing_about_the_parser(self):
+        self.assertEqual(self.ask((125, 'the daemon is not running'), (0, ''))[0], ['', ''])
+        self.assertEqual(self.ask()[0], [])
+
+    def test_nothing_is_asked_without_the_sandbox(self):
+        with patch.object(runner, 'run_tree', side_effect=AssertionError('no container')):
+            self.assertEqual(sandbox.no_parser({}), '')
+
+    def test_a_miss_is_not_searched_and_the_log_says_so_once(self):
+        t = LastTry('go')
+        t.setUp()
+        self.addCleanup(t.doCleanups)
+        said = io.StringIO()
+        with patch.object(sandbox, 'no_parser', return_value='no parser'), contextlib.redirect_stdout(said):
+            for _ in range(2):
+                was, best, more = t.go()
+        self.assertEqual((best, more, t.runs, t.events), (was, {}, [], ['stack_no_parser'] * 2))
+        self.assertEqual(said.getvalue().count('no parser'), 1)
+        self.assertIn('error', said.getvalue())   # what fleet.py --status looks for
+        t.go(found('no'))   # the image has it now: the source still has its pass
+        self.assertEqual(len(t.runs), 1)
+
+    def test_status_says_it_too(self):
+        said = io.StringIO()
+        with (patch.object(sandbox, 'no_parser', return_value='no parser'), patch.object(lifecycle, 'fleets', return_value=[]),
+              patch.object(lifecycle.glob, 'glob', return_value=[]), patch.object(lifecycle, 'port_up', return_value=False),
+              contextlib.redirect_stdout(said)):
+            lifecycle.status()
+        self.assertIn('no parser', said.getvalue())
 
 
 class InBothLoops(unittest.TestCase):

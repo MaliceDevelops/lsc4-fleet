@@ -19,6 +19,7 @@ DEFAULT = 'standard'
 CPU = ('auto', '25', '50', '75')   # `stack_cpu`: auto is a quarter of the cores, at most 8
 MAX_COST = 90   # stack.py's own measure of how far off a source is; past it nothing has closed yet
 SECS = 600   # one pass at most
+SAID = set()   # what last_try has printed once
 REG = re.compile(r'\b(?:[rfv]|vs|cr)\d+\b')
 
 
@@ -143,6 +144,13 @@ def last_try(args, row, best, info):
         return best, {}
     if cost(was) > MAX_COST:   # stack.py would only say so too, after taking the slot from a row it could help
         model_calls.log_event(args, 'stack_far', addr, n, best=best)
+        return best, {}
+    from lsc4fleet.matching import sandbox
+    if why := sandbox.no_parser(config.load()):   # (stack.py would end at once, for every miss)
+        model_calls.log_event(args, 'stack_no_parser', addr, n, best=best)
+        if why not in SAID:
+            SAID.add(why)
+            print('%s error: no deep search runs: %s' % (time.strftime('%H:%M:%S'), why), flush=True)
         return best, {}
     used, note = 0, ''
     try:

@@ -231,6 +231,31 @@ def missing(s):
     return '' if r.returncode == 0 else r.stderr.strip()[-200:] or 'the volume %s has no XDK' % s['sandbox_volume']
 
 
+PARSER, PARSER_LOCK, PARSER_SECS = {}, threading.Lock(), 600   # image -> (what no_parser said, when)
+
+
+def no_parser(s):
+    """What the image lacks for the C++ repo's stack.py and learn.py (they read C++ with tree-sitter), or ''. An image that
+    has it is asked once, one that doesn't again after PARSER_SECS: it may have been built again under the same name."""
+    if not (image := runner.boxed(s)):
+        return ''
+    with PARSER_LOCK:
+        why, at = PARSER.get(image, ('', None))
+        if at is not None and (not why or time.time() - at < PARSER_SECS):
+            return why
+        try:
+            r = runner.run_tree([pinning.exe('docker'), 'run', '--pull=never', '--rm', *LIMITS, '--entrypoint', 'python3', image,
+                                 '-c', 'import tree_sitter, tree_sitter_cpp'], 120)
+        except (OSError, RuntimeError):
+            return ''   # docker's trouble, which compiles report: it says nothing about the image
+        if r.returncode and 'ModuleNotFoundError' not in r.stderr and 'ImportError' not in r.stderr:
+            return ''
+        why = ('the Docker image %s has no C++ parser: add tree-sitter==0.27.0 and tree-sitter-cpp==0.23.4 to it (docs/DOCKER.md)'
+               % image) if r.returncode else ''
+        PARSER[image] = why, time.time()
+        return why
+
+
 def match(s, wt, args, secs=runner.COMPILE_SECS, only_fresh=False):
     """match.py with args (a .cpp's path may be anywhere) in the sandbox. Raises when a source could not be compiled at
     all (Docker is down, the XDK is missing): that says nothing about the source, so it must not reach the model."""
