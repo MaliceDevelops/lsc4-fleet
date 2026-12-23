@@ -18,8 +18,11 @@ def main():
     pathlib.Path('/wine/xbox-cl').write_text(cl)
     os.chmod('/wine/xbox-cl', 0o755)
     prefix = os.environ.get('WINEPREFIX') or os.path.expanduser('~/.wine')   # the image's own, made when it was built
+    # match.py reads the whole game image on every compile: from the PC's mount that is ~20 MB through Docker's file
+    # share each time, which a dozen open containers saturate; a copy in this container's RAM is read in a few ms
+    shutil.copyfile('/game/image.bin', '/wine/image.bin')
     os.environ.update(HOME='/tmp', WINEPREFIX='/wine/prefix', TMPDIR='/tmp', PYTHONDONTWRITEBYTECODE='1',
-                      XBOX_CL='/wine/xbox-cl', GTA4_IMAGE='/game/image.bin')
+                      XBOX_CL='/wine/xbox-cl', GTA4_IMAGE='/wine/image.bin')
     shutil.copytree(prefix, '/wine/prefix', symlinks=True)
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     subprocess.run(['wineserver', '-p'], timeout=15, **quiet)
